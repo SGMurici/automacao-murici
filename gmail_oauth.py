@@ -42,7 +42,8 @@ GMAIL_PROCESSING_CONSENT_SUMMARY = (
     "persiste somente contagens agregadas por categoria/prioridade — nunca "
     "corpo, assunto, remetente, snippet ou identificadores das mensagens. "
     "A revogação bloqueia novos acessos e apaga os resumos agregados; "
-    "desconectar a conta Google é uma operação separada."
+    "desconectar a conta Google também revoga o consentimento de processamento. "
+    "O usuário pode excluir o resumo sem desconectar a conta."
 )
 
 
@@ -371,7 +372,7 @@ def gmail_sync_summary(external_connection_id):
         with _db_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    """SELECT external_connection_id,messages_scanned,summary,synced_at
+                    """SELECT external_connection_id,messages_scanned,summary,synced_at,expires_at
                          FROM public.kappa_read_gmail_sync_summary_for_session(%s,%s,%s)""",
                     (_session_hash(raw_token), tenant_id, external_connection_id),
                 )
@@ -384,9 +385,29 @@ def gmail_sync_summary(external_connection_id):
             "messages_scanned": row[1],
             "summary": row[2],
             "synced_at": row[3].isoformat() if row[3] else None,
+            "expires_at": row[4].isoformat() if row[4] else None,
         })
     except Exception:
         return _json_error("Não foi possível consultar o resumo de sincronização Gmail.", 503)
+
+
+@gmail_oauth_bp.delete("/api/v1/gmail/connections/<uuid:external_connection_id>/summary")
+def gmail_sync_summary_delete(external_connection_id):
+    raw_token, tenant_id = _bearer_and_tenant()
+    if not raw_token:
+        return _json_error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
+    try:
+        with _db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT public.kappa_delete_gmail_sync_summary_for_session(%s,%s,%s)""",
+                    (_session_hash(raw_token), tenant_id, external_connection_id),
+                )
+                deleted = bool(cur.fetchone()[0])
+            conn.commit()
+        return jsonify({"status": "ok", "deleted": deleted})
+    except Exception:
+        return _json_error("Não foi possível excluir o resumo Gmail.", 503)
 
 
 @gmail_oauth_bp.get("/api/v1/gmail/connections")
