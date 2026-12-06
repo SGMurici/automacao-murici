@@ -318,7 +318,7 @@ class GmailOAuthAdapterTests(unittest.TestCase):
             "unclassified_signals": {},
         }
         cursor = FakeCursor(fetchone_values=[(
-            connection_id, 2, summary, None
+            connection_id, 2, summary, None, None
         )])
         conn = FakeConnection(cursor)
         with patch.object(gmail_oauth, "_db_connection", return_value=conn):
@@ -335,6 +335,27 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         statement, params = cursor.calls[0]
         self.assertIn("kappa_read_gmail_sync_summary_for_session", statement)
         self.assertEqual(params[2], connection_id)
+
+    def test_sync_summary_delete_requires_session_and_uses_session_bound_capability(self):
+        connection_id = __import__("uuid").UUID("22222222-2222-4222-8222-222222222222")
+        unauthenticated = self.client.delete(
+            f"/api/v1/gmail/connections/{connection_id}/summary"
+        )
+        self.assertEqual(unauthenticated.status_code, 401)
+
+        cursor = FakeCursor(fetchone_values=[(True,)])
+        conn = FakeConnection(cursor)
+        with patch.object(gmail_oauth, "_db_connection", return_value=conn):
+            response = self.client.delete(
+                f"/api/v1/gmail/connections/{connection_id}/summary",
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["deleted"])
+        statement, params = cursor.calls[0]
+        self.assertIn("kappa_delete_gmail_sync_summary_for_session", statement)
+        self.assertEqual(params[2], connection_id)
+        self.assertTrue(conn.committed)
 
     def test_sync_summary_endpoint_requires_session_and_hides_missing_summary(self):
         connection_id = __import__("uuid").UUID("22222222-2222-4222-8222-222222222222")
