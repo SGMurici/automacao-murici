@@ -1,6 +1,7 @@
 """Unit tests for Gmail worker process isolation and runtime identity."""
 import unittest
 from types import SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import gmail_event_worker_service as service
