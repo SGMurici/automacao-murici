@@ -29,10 +29,10 @@ def run_once(connection_factory, batch_size=1, adapter=None):
         try:
             payload = outbox.decrypt_payload(job["ciphertext"])
             if payload["challenge_id"] != job["challenge_id"]:
-                raise otp_email_outbox.OutboxPayloadError("OTP challenge mismatch")
-        except otp_email_outbox.OutboxPayloadError:
+                raise outbox.OutboxPayloadError("OTP challenge mismatch")
+        except outbox.OutboxPayloadError:
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_failure(
+                finalized = outbox.mark_failure(
                     conn, job["challenge_id"], job["lease_token"],
                     job["attempts"], True, "payload_invalid",
                 )
@@ -40,9 +40,9 @@ def run_once(connection_factory, batch_size=1, adapter=None):
             if finalized:
                 stats["failed"] += 1
             continue
-        except otp_email_outbox.OutboxConfigurationError:
+        except outbox.OutboxConfigurationError:
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_failure(
+                finalized = outbox.mark_failure(
                     conn, job["challenge_id"], job["lease_token"],
                     job["attempts"], False, "configuration",
                 )
@@ -54,7 +54,7 @@ def run_once(connection_factory, batch_size=1, adapter=None):
         # Commit dispatching before touching SMTP. The database capability
         # revalidates challenge state and lease/attempt ownership atomically.
         with connection_factory() as conn:
-            dispatching = otp_email_outbox.mark_dispatching(
+            dispatching = outbox.mark_dispatching(
                 conn, job["challenge_id"], job["lease_token"], job["attempts"]
             )
             conn.commit()
@@ -69,7 +69,7 @@ def run_once(connection_factory, batch_size=1, adapter=None):
             )
         except email_delivery.EmailDeliveryUncertain:
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_uncertain(
+                finalized = outbox.mark_uncertain(
                     conn, job["challenge_id"], job["lease_token"], job["attempts"]
                 )
                 conn.commit()
@@ -80,7 +80,7 @@ def run_once(connection_factory, batch_size=1, adapter=None):
             # This exception is reserved for failures before SMTP DATA or an
             # explicit recipient refusal, where automatic retry cannot duplicate.
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_failure(
+                finalized = outbox.mark_failure(
                     conn, job["challenge_id"], job["lease_token"],
                     job["attempts"], False, "provider_transient",
                 )
@@ -91,7 +91,7 @@ def run_once(connection_factory, batch_size=1, adapter=None):
         except Exception:
             # Unknown send-phase failures are conservative: do not risk a duplicate.
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_uncertain(
+                finalized = outbox.mark_uncertain(
                     conn, job["challenge_id"], job["lease_token"], job["attempts"]
                 )
                 conn.commit()
@@ -102,7 +102,7 @@ def run_once(connection_factory, batch_size=1, adapter=None):
         # If SMTP returned success but DB finalization fails, let the lease expire.
         # expire_due will mark it uncertain; this code must never schedule a retry.
         with connection_factory() as conn:
-            finalized = otp_email_outbox.mark_sent(
+            finalized = outbox.mark_sent(
                 conn, job["challenge_id"], job["lease_token"],
                 job["attempts"], delivery["message_id"],
             )
