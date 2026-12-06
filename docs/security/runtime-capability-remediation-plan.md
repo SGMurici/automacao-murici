@@ -174,15 +174,17 @@ The route guards are not interchangeable with bearer-session authentication:
 
 - `require_session_secret()` only verifies that `FLASK_SECRET_KEY` is configured. It does not authenticate an application user. The LinkedIn OAuth login/callback use this guard and a browser-session identifier; no `Authorization: Bearer` session is validated.
 - Google OAuth login additionally requires `PUBLISH_SECRET`, then the Flask session-secret check. This is a server secret plus browser continuity, not a user/tenant identity.
-- `/internal/gmail/triage/run` uses `GMAIL_MONITOR_SECRET` and reads the fixed server-owned `SG` and `Drive1` accounts. It deliberately returns aggregate-only results. It is a platform worker endpoint, not a user-authorized tenant integration.
+- `/internal/gmail/triage/run` uses `GMAIL_MONITOR_SECRET` and the reviewed snapshot reads accounts labelled `SG` and `Drive1`. The user clarified that these are email accounts they intended to connect for their own personal automation, not platform-owned service accounts. The current fixed-account implementation therefore does not match the intended product ownership model.
+
+- Gmail/Google account ownership is user-supplied: each KAPPA customer connects their own account(s), including the project owner's own `SG` / `Drive1` addresses when setting up personal use. Each connection must be scoped to the authenticated user and active tenant, with independent consent, token storage, refresh, status and revocation. No global shared mailbox or platform-wide Gmail account is implied.
 - `/analytics/prepare`, `/analytics/record`, and `/analytics/collect` use `PUBLISH_SECRET`; the automatic collector is feature-flagged off in the reviewed snapshot. These paths are not bearer-session/tenant scoped.
 - The new `/api/v1` authentication flow does validate Bearer sessions in Python, but that context is not propagated to the legacy OAuth or analytics routes.
 
-Therefore, do not retrofit user/tenant-owned OAuth connections by merely adding a caller-supplied user ID or by mapping `SG`, `Drive1`, or `Drive5` to a tenant. There are two distinct ownership models to settle:
-1. **User/tenant-owned connection:** require a validated Bearer session, derive the user and active tenant membership from the session hash inside the SQL capability, and store tokens in `external_connections` under that derived principal.
-2. **Platform-owned service account:** retain a separate non-user workload principal and narrowly scoped service capability for fixed server accounts; do not model these as a user's OAuth connection or grant a user runtime role access to them.
+The correct Gmail/Google model for these accounts is user/tenant-owned, not platform-owned. Do not map `SG`, `Drive1`, or `Drive5` to a tenant by their labels; bind them only when their owner explicitly connects them through an authenticated account flow.
 
-The Gmail monitor and current LinkedIn/Google account labels appear to follow the platform-owned model in the reviewed code. A product/architecture decision is required before migration: which accounts are genuinely personal/tenant connections, which remain platform-owned, and whether both models must coexist. No route cutover, token migration, or role grant is authorized by this inventory.
+Require a validated Bearer session, derive the user and active tenant membership from the session hash inside the SQL capability, and store each encrypted token in `external_connections` under that derived principal. Each customer can connect their own account(s); the project owner's personal accounts follow the same flow. Connections need independent scopes, status, refresh, reauthorization and revocation. No global shared mailbox is part of the target design.
+
+The legacy fixed-account monitor must be replaced by a tenant-scoped adapter that selects only connections belonging to the authenticated workload/user context. Its current `GMAIL_MONITOR_SECRET` must not authorize access to arbitrary customer mailboxes by itself. No route cutover, token migration, or role grant is authorized by this inventory.
 ### 6.3 OAuth lifecycle capability gaps (migrations 0030–0035)
 
 Further static review of the recovered SQL sources found that the tenant OAuth lifecycle is not yet a complete, session-authenticated path:
