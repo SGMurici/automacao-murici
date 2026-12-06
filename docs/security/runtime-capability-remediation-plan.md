@@ -156,6 +156,18 @@ For every wrapper:
 - Grant only the specific wrapper to the corresponding API workload.
 - Test tenant A/B access, state replay, expiry, revocation, token ownership, and pool reuse.
 
+
+### 6.1 Legacy route-to-capability gap (PR #34 reviewed snapshot)
+
+Static review of `app.py` in the PR #34 snapshot found that the current legacy route path is not wired to the recovered OAuth/external-connection capabilities:
+
+- `create_server_oauth_state` deletes expired rows and inserts directly into `oauth_states`; `consume_server_oauth_state` consumes that same table with direct SQL. The four migration 0034 creators target client-specific Google Gmail, Microsoft, LinkedIn, and LinkedIn Analytics OAuth state tables, not this generic `oauth_states` path.
+- `google_tokens_from_database` reads `google_accounts`; the refresh path updates `google_accounts` directly. Migration 0035 capabilities operate on `external_connections` and are not a drop-in replacement for the legacy account table without a deliberate data and route migration.
+- A static scan of the reviewed `app.py` did not find calls to the migration 0033 calendar enqueue capability or the migration 0034/0035 OAuth/external-connection wrappers.
+- Consequently, creating grants or changing runtime connection strings would not complete the cutover. The API layer needs explicit adapters and a controlled transition for legacy state/token storage, with backward-compatibility, ownership, tenant-binding, token encryption, refresh, revocation, and replay tests.
+
+Do not simply point the existing routes at the new wrappers or map a legacy account name to a tenant/user without an approved ownership model. Preserve the existing provider callback contracts while designing a tenant-bound migration path; no data migration or route switch is authorized by this finding.
+
 ## 7. Consent-event semantics
 
 The schema value `acknowledged` represents receipt/awareness, not affirmative consent. Do not map it to `granted` or use it as authorization for processing.
