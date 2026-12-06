@@ -43,6 +43,15 @@ Migration 0047 refuses to run if the Gmail executor already has runtime members.
 
 `GET /api/v1/gmail/connections/{external_connection_id}/summary` returns only the aggregate summary for the active user/tenant with current processing consent. It does not return message content or identifiers.
 
+## Homologation role preparation (not executed)
+
+Two no-secret SQL preparation scripts are maintained separately from the migrations:
+
+- `ops/homologation/provision_kappa_capability_roles.sql` creates the NOLOGIN/NOINHERIT, non-admin owner/executor roles required by the event, OTP-outbox, and OAuth capability migrations. It does not grant memberships or privileges.
+- `ops/homologation/provision_runtime_login_roles.sql` includes the dedicated `kappa_gmail_integrations_runtime_login` alongside the existing web/scheduler/OTP/analytics logins. It creates no password and grants no executor membership or table access.
+
+These scripts are for the disposable homologation branch named in their headers only. They have not been run. The event migration still requires an explicit membership reconciliation (including Neon-managed `neondb_owner/cloud_admin` membership exceptions) before application. After migrations and review, the Gmail login must receive only the Gmail executor membership with `INHERIT TRUE, SET FALSE, ADMIN FALSE`; no password or Render secret is created by these scripts.
+
 ## Release gates
 
 1. Approve the full user-facing privacy/consent notice, including purpose, data fields, retention, and subprocessors (if any).
