@@ -73,7 +73,7 @@ BEGIN
         p_external_connection_id,p_delivery_id,p_delivery_lease_token,
         p_refresh_lease_token,v_expires,v_lease_expires
     )
-    ON CONFLICT (external_connection_id) DO UPDATE SET
+    ON CONFLICT ON CONSTRAINT google_gmail_refresh_leases_pkey DO UPDATE SET
         delivery_id=EXCLUDED.delivery_id,
         delivery_lease_token=EXCLUDED.delivery_lease_token,
         refresh_lease_token=EXCLUDED.refresh_lease_token,
