@@ -197,6 +197,13 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
             self.assertEqual(len(jobs), 1)
             job = jobs[0]
             worker_conn.commit()
+            with psycopg.connect(DATABASE_URL) as verify_lease:
+                lease_state = verify_lease.execute(
+                    """SELECT status, lease_token, attempts, lease_expires_at > pg_catalog.now()
+                       FROM public.otp_email_outbox WHERE challenge_id = %s""",
+                    (challenge_id,),
+                ).fetchone()
+            self.assertEqual(lease_state, ("processing", uuid.UUID(job["lease_token"]), 1, True))
 
             # A separate application transaction consumes/revokes the
             # challenge after claim but before dispatch authorization.
@@ -213,10 +220,10 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
                     (challenge_id,),
                 ).fetchone()[0])
 
-            with self.assertRaises(psycopg.errors.RaiseException):
-                capabilities.mark_dispatching(
-                    worker_conn, job["challenge_id"], job["lease_token"], job["attempts"]
-                )
+            dispatch_authorized = capabilities.mark_dispatching(
+                worker_conn, job["challenge_id"], job["lease_token"], job["attempts"]
+            )
+            self.assertFalse(dispatch_authorized, "consumed challenge must not authorize SMTP")
             worker_conn.rollback()
 
             # Recovery clears the still-processing payload and lease. No
