@@ -3,6 +3,21 @@
 -- The caller supplies only a SHA-256 Bearer-session digest and a tenant selector.
 -- No user ID, role, or caller-controlled GUC is used as authorization evidence.
 
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 DO $$
 BEGIN
     IF NOT EXISTS (
