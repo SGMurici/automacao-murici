@@ -26,6 +26,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0044_google_gmail_oauth_completion_event_outbox.sql",
     ROOT / "migrations" / "0045_consent_events_append_only.sql",
     ROOT / "migrations" / "0046_gmail_processing_consent_gate.sql",
+    ROOT / "migrations" / "0047_gmail_aggregate_sync_summary.sql",
 )
 
 
@@ -266,10 +267,56 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
             cls.conn.execute(source, prepare=False)
 
+        cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login"
+        cls.gmail_runtime_password = "kappa-test-gmail-runtime-only"
+        cls.conn.execute(
+            sql.SQL(
+                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
+            ).format(
+                sql.Identifier(cls.gmail_runtime_role),
+                sql.Literal(cls.gmail_runtime_password),
+            )
+        )
+        cls.conn.execute(
+            sql.SQL(
+                "GRANT kappa_event_gmail_integrations_executor TO {} "
+                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+            ).format(sql.Identifier(cls.gmail_runtime_role))
+        )
+        cls.conn.commit()
+        cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
+            DATABASE_URL,
+            user=cls.gmail_runtime_role,
+            password=cls.gmail_runtime_password,
+        )
+
     @classmethod
     def tearDownClass(cls):
-        cls.conn.rollback()
-        cls.conn.close()
+        try:
+            cls.conn.execute(
+                sql.SQL("REVOKE kappa_event_gmail_integrations_executor FROM {}").format(
+                    sql.Identifier(cls.gmail_runtime_role)
+                )
+            )
+            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(
+                sql.Identifier(cls.gmail_runtime_role)
+            ))
+            cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(
+                sql.Identifier(cls.schema)
+            ))
+            for role in (
+                "kappa_event_gmail_integrations_executor",
+                "kappa_event_worker_executor",
+                cls.executor_role,
+                cls.owner_role,
+            ):
+                cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(
+                    sql.Identifier(role)
+                ))
+            cls.conn.commit()
+        finally:
+            cls.conn.close()
 
     def setUp(self):
         self.conn.execute("SAVEPOINT test_case")
