@@ -45,20 +45,21 @@ Hosting and database regions, international-transfer mechanism, contractual term
 - Revocation, membership deactivation, account inactivation and connection deactivation cancel pending deliveries/leases and purge summaries.
 - Raw message content, message IDs and raw tokens are not logged or persisted by the worker.
 
-## Retention state
+## Retention and user controls — approved product decisions
 
-The current migration purges summaries when processing consent is denied/revoked, the connection becomes inactive, tenant membership is deactivated/deleted, or the account becomes inactive/deleted.
+The approved retention period for aggregate summaries is **90 days after the latest successful synchronization**. Each summary stores an `expires_at` timestamp computed from the latest `synced_at`; a database capability purges expired summaries during each dedicated Gmail worker cycle. The summary read capability also suppresses expired records, so an overdue cleanup run does not expose expired data.
 
-**No time-based retention/expiry is currently implemented for active summaries or active OAuth connections.** A retention period and automatic expiry policy must be chosen before release. A user-linked aggregate can still be personal data under LGPD even when the email body is not stored.
+Users can delete an aggregate summary without disconnecting the Google account through the authenticated summary-delete endpoint. This action deletes only the selected connection's aggregate; it does not change OAuth credentials or the processing-consent decision.
 
-## Decisions required before legal approval
+Disconnecting the Google account now also appends a `revoked` event for `gmail_message_processing` in the consent ledger. The existing consent and connection triggers cancel pending work, clear refresh leases and purge aggregate summaries. Explicit processing-consent revocation continues to work independently.
 
-1. Exact retention period for aggregate summaries while consent remains active.
-2. Whether disconnecting Google should also revoke the separate Gmail processing consent, or only deactivate the connection.
-3. Whether the user can manually delete a summary without disconnecting the account.
-4. Approved wording for the purpose, data categories, processing window (30 days), maximum 20 messages per sync, recipients, retention and user rights.
-5. Confirmation of Render/Neon/Google regions, contractual terms and international data-transfer requirements.
-6. Confirmation whether third-party personal data in emails is included in the user-facing notice.
-7. Explicit approval of the mailbox-wide read-only OAuth scope, or a decision to investigate a metadata-only alternative.
+A user-linked aggregate can still be personal data under LGPD even when the email body is not stored. The 90-day rule applies to aggregate summaries, not to OAuth credentials or the external connection record; those have separate lifecycle and revocation controls.
 
-The policy version currently referenced by the backend is `gmail-message-processing-v1`; it must not be treated as approved until the notice and these decisions are reviewed.
+## Remaining legal/security review gates
+
+1. Approve the complete user-facing notice wording for purpose, data categories, mailbox-wide read-only scope, 30-day processing window, 20-message cap, recipients, 90-day retention and user rights.
+2. Confirm how third-party personal data appearing in emails is disclosed and handled.
+3. Confirm Render/Neon/Google regions, contractual terms, subprocessors and international data-transfer mechanisms.
+4. Obtain independent legal and security review of the notice, migration 0047, consent/disconnect semantics, retention/purge behavior and Android consent UX.
+
+The user approved the mailbox-wide `gmail.readonly` scope. The 30-day query and 20-message cap remain application-side minimization controls, not technical restrictions on the Google OAuth grant. The policy version currently referenced by the backend is `gmail-message-processing-v1`; it must not be treated as legally approved until the remaining review gates are closed.
