@@ -594,7 +594,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     def test_gmail_worker_runtime_login_is_exact_restricted_principal(self):
         from gmail_event_worker_service import connect_worker
 
-        with connect_worker(self.gmail_runtime_conninfo) as conn:
+        with connect_worker(self.gmail_runtime_conninfo, require_tls=False) as conn:
             row = conn.execute("SELECT session_user,current_user").fetchone()
         self.assertEqual(
             row,
