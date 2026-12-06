@@ -6,17 +6,19 @@ import sys
 import psycopg
 
 import email_delivery
-import otp_email_outbox
+import otp_email_outbox_capabilities as otp_email_outbox
 
 
 def run_once(connection_factory, batch_size=1):
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size != 1:
+        raise ValueError("OTP worker processes exactly one claimed item per invocation")
+
     stats = {"claimed": 0, "sent": 0, "retrying": 0, "failed": 0, "uncertain": 0}
     with connection_factory() as conn:
         expired = otp_email_outbox.expire_due(conn)
-        if isinstance(expired, dict):
-            stats["uncertain"] += int(expired.get("uncertain", 0) or 0)
-            stats["failed"] += int(expired.get("failed", 0) or 0)
-        jobs = otp_email_outbox.claim_batch(conn, batch_size)
+        stats["uncertain"] += int(expired.get("uncertain", 0) or 0)
+        stats["failed"] += int(expired.get("failed", 0) or 0)
+        jobs = otp_email_outbox.claim_batch(conn, 1)
         conn.commit()
     stats["claimed"] = len(jobs)
 
@@ -47,15 +49,15 @@ def run_once(connection_factory, batch_size=1):
                 stats["retrying"] += 1
             continue
 
-        # Commit dispatching before touching SMTP. An expired dispatching lease
-        # becomes uncertain and is never reclaimed for another send.
+        # Commit dispatching before touching SMTP. The database capability
+        # revalidates challenge state and lease/attempt ownership atomically.
         with connection_factory() as conn:
             dispatching = otp_email_outbox.mark_dispatching(
-                conn, job["challenge_id"], job["lease_token"]
+                conn, job["challenge_id"], job["lease_token"], job["attempts"]
             )
             conn.commit()
         if not dispatching:
-            stats["uncertain"] += 1
+            # No SMTP call occurred; this is not an uncertain delivery.
             continue
 
         try:
@@ -66,7 +68,7 @@ def run_once(connection_factory, batch_size=1):
         except email_delivery.EmailDeliveryUncertain:
             with connection_factory() as conn:
                 finalized = otp_email_outbox.mark_uncertain(
-                    conn, job["challenge_id"], job["lease_token"]
+                    conn, job["challenge_id"], job["lease_token"], job["attempts"]
                 )
                 conn.commit()
             if finalized:
@@ -88,7 +90,7 @@ def run_once(connection_factory, batch_size=1):
             # Unknown send-phase failures are conservative: do not risk a duplicate.
             with connection_factory() as conn:
                 finalized = otp_email_outbox.mark_uncertain(
-                    conn, job["challenge_id"], job["lease_token"]
+                    conn, job["challenge_id"], job["lease_token"], job["attempts"]
                 )
                 conn.commit()
             if finalized:
@@ -100,7 +102,7 @@ def run_once(connection_factory, batch_size=1):
         with connection_factory() as conn:
             finalized = otp_email_outbox.mark_sent(
                 conn, job["challenge_id"], job["lease_token"],
-                delivery["message_id"],
+                job["attempts"], delivery["message_id"],
             )
             conn.commit()
         if finalized:
@@ -108,6 +110,7 @@ def run_once(connection_factory, batch_size=1):
         else:
             stats["uncertain"] += 1
     return stats
+
 
 def main():
     database_url = os.environ.get("DATABASE_URL")
