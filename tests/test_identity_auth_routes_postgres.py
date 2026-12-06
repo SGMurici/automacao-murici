@@ -11,6 +11,7 @@ from psycopg import sql
 
 import app as application
 import identity_lookup
+import otp_outbox_legacy_adapter
 
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -115,7 +116,6 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
                 }
             )
             import otp_email_outbox_worker
-import otp_outbox_legacy_adapter
             otp_email_outbox_worker.run_once(self._connection, adapter=otp_outbox_legacy_adapter)
             self.assertEqual(requested.status_code, 202)
             self.assertEqual(requested.get_json()["status"], "accepted")
