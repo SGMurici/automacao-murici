@@ -2,6 +2,23 @@
 -- This migration exposes metadata only to the authenticated owner. OAuth tokens
 -- remain inaccessible to the API executor; worker token retrieval is a separate
 -- capability and must be bound to an authorized event delivery.
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        -- Temporary migration-only membership: inherit the owner capabilities
+        -- while creating wrappers, then the migration's final block revokes it.
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 CREATE OR REPLACE FUNCTION public.kappa_read_google_gmail_connection_status_for_session(
     p_session_token_hash text,
     p_tenant_id uuid
