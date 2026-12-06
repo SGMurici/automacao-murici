@@ -636,7 +636,46 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             )
         ).fetchone()[0],1)
 
+    def test_gmail_oauth_event_idempotency_conflict_rolls_back_ticket_consumption(self):
+        idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
+        self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_domain_events
+                    (tenant_id,event_type,payload,idempotency_key)
+                VALUES (%s,'gmail.connection.delete.requested',
+                    '{"schema_version":1}'::jsonb,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.tenant_id,idempotency_key),
+        )
+        self.conn.execute("SAVEPOINT conflicting_event")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.tenant_id,self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT conflicting_event")
+        self.conn.execute("RELEASE SAVEPOINT conflicting_event")
+        self.conn.execute("RESET ROLE")
+        consumed_at = self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        ).fetchone()[0]
+        self.assertIsNone(consumed_at)
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_event_deliveries").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0],0)
+
     def test_api_executor_cannot_write_event_tables_directly(self):
+        schema = sql.Identifier(self.schema)
+        self.conn.execute("SAVEPOINT deny_event_insert")
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
             self.conn.execute(
@@ -644,10 +683,24 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                     INSERT INTO {}.kappa_domain_events
                         (tenant_id,event_type,payload,idempotency_key)
                     VALUES (%s,'gmail.connection.sync.requested',%s::jsonb,'forged')
-                """).format(sql.Identifier(self.schema)),
+                """).format(schema),
                 (self.tenant_id,"{}"),
             )
-        self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
+        self.conn.execute("ROLLBACK TO SAVEPOINT deny_event_insert")
+        self.conn.execute("RELEASE SAVEPOINT deny_event_insert")
+        self.conn.execute("SAVEPOINT deny_delivery_insert")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.conn.execute(
+                sql.SQL("""
+                    INSERT INTO {}.kappa_event_deliveries
+                        (event_id,consumer_key,status,attempts,available_at)
+                    VALUES (%s,'gmail_integrations','pending',0,NOW())
+                """).format(schema),
+                (uuid.uuid4(),),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT deny_delivery_insert")
+        self.conn.execute("RELEASE SAVEPOINT deny_delivery_insert")
         self.conn.execute("RESET ROLE")
 
     def test_ticket_cannot_be_consumed_for_another_tenant_or_inactive_connection(self):
