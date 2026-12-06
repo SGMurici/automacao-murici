@@ -174,6 +174,22 @@ class EventConsumerCapabilityPostgresTests(unittest.TestCase):
         conn.execute(f"SET ROLE kappa_event_{consumer}_executor")
         return conn
 
+    def test_migration_owner_membership_is_granted_before_wrappers_and_revoked(self):
+        root = __import__("pathlib").Path(__file__).resolve().parents[1]
+        migration = (root / "migrations" / "0037_event_consumer_fixed_capabilities.sql").read_text(
+            encoding="utf-8"
+        )
+        temporary_grant = migration.index(
+            "GRANT %I TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"
+        )
+        first_wrapper = migration.index(
+            "CREATE OR REPLACE FUNCTION public.kappa_event_delivery_matches_consumer"
+        )
+        final_cleanup = migration.rindex("REVOKE %I FROM %I")
+        self.assertLess(temporary_grant, first_wrapper)
+        self.assertGreater(final_cleanup, first_wrapper)
+        self.assertIn("REVOKE CREATE ON SCHEMA public", migration)
+
     def test_consumer_claim_is_fixed_and_generic_claim_is_denied(self):
         push_id, _, _ = self._create_delivery("push_notifications")
         analytics_id, _, _ = self._create_delivery("analytics")
