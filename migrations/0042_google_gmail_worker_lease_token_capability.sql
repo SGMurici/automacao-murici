@@ -1,6 +1,23 @@
 -- Gmail worker token retrieval is authorized by a live, consumer-scoped event lease.
 -- The event payload must identify exactly one customer connection. No API or
 -- generic worker role receives this capability.
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        -- Temporary migration-only membership: inherit the owner capabilities
+        -- while creating wrappers, then the migration's final block revokes it.
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 DO $$
 BEGIN
     IF NOT EXISTS (
