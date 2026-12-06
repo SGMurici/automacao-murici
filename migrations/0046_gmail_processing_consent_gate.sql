@@ -1,5 +1,22 @@
 -- Purpose-specific, append-only Gmail content-processing consent gate.
 -- Default is deny. OAuth connection consent is not content-processing consent.
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        -- Temporary migration-only membership: inherit the owner capabilities
+        -- while creating wrappers, then the migration's final block revokes it.
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 ALTER TABLE public.consent_events
     ADD COLUMN IF NOT EXISTS event_sequence bigint GENERATED ALWAYS AS IDENTITY;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_consent_events_event_sequence
