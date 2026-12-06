@@ -190,5 +190,25 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(revoke.status_code, 401)
 
 
+    def test_callback_allows_missing_refresh_token_only_for_sql_preservation_path(self):
+        verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
+        read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
+        write_cursor = FakeCursor(fetchone_values=[(True,)])
+        write_conn = FakeConnection(write_cursor)
+        with patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]), \
+             patch.object(gmail_oauth, "_google_post_form", return_value={
+                 "access_token": "new-access", "expires_in": 3600,
+                 "scope": gmail_oauth.GMAIL_SCOPE,
+             }), \
+             patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"), \
+             patch.object(gmail_oauth.secrets, "token_hex", return_value="c" * 64):
+            response = self.client.get(
+                "/api/v1/gmail/oauth/callback?state=" + ("d" * 43) + "&code=authorization-code"
+            )
+        self.assertEqual(response.status_code, 200)
+        params = write_cursor.calls[0][1]
+        self.assertIsNone(params[7])
+
+
 if __name__ == "__main__":
     unittest.main()
