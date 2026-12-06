@@ -74,19 +74,6 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             )
         """).format(schema))
         cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.consent_events (
-                id uuid PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid REFERENCES {}.tenants(id) ON DELETE SET NULL,
-                purpose varchar(80) NOT NULL,
-                policy_version varchar(40) NOT NULL,
-                decision varchar(12) NOT NULL CHECK (decision IN ('granted','denied','revoked')),
-                source varchar(30) NOT NULL,
-                decided_at timestamptz NOT NULL DEFAULT NOW(),
-                metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb
-            )
-        """).format(schema, schema, schema))
-        cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.auth_sessions (
                 token_hash char(64) PRIMARY KEY,
                 user_id uuid NOT NULL,
@@ -100,6 +87,19 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 id uuid PRIMARY KEY
             )
         """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.consent_events (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid REFERENCES {}.tenants(id) ON DELETE SET NULL,
+                purpose varchar(80) NOT NULL,
+                policy_version varchar(40) NOT NULL,
+                decision varchar(12) NOT NULL CHECK (decision IN ('granted','denied','revoked')),
+                source varchar(30) NOT NULL,
+                decided_at timestamptz NOT NULL DEFAULT NOW(),
+                metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb
+            )
+        """).format(schema, schema, schema))
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.tenant_memberships (
                 tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
