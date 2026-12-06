@@ -24,6 +24,8 @@ MIGRATIONS = (
     ROOT / "migrations" / "0042_google_gmail_worker_lease_token_capability.sql",
     ROOT / "migrations" / "0043_google_gmail_refresh_lease_capability.sql",
     ROOT / "migrations" / "0044_google_gmail_oauth_completion_event_outbox.sql",
+    ROOT / "migrations" / "0045_consent_events_append_only.sql",
+    ROOT / "migrations" / "0046_gmail_processing_consent_gate.sql",
 )
 
 
@@ -71,6 +73,19 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 deleted_at timestamptz
             )
         """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.consent_events (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid REFERENCES {}.tenants(id) ON DELETE SET NULL,
+                purpose varchar(80) NOT NULL,
+                policy_version varchar(40) NOT NULL,
+                decision varchar(12) NOT NULL CHECK (decision IN ('granted','denied','revoked')),
+                source varchar(30) NOT NULL,
+                decided_at timestamptz NOT NULL DEFAULT NOW(),
+                metadata jsonb NOT NULL DEFAULT '{}'::jsonb
+            )
+        """).format(schema, schema, schema))
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.auth_sessions (
                 token_hash char(64) PRIMARY KEY,
@@ -326,6 +341,18 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     def tearDown(self):
         self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
         self.conn.execute("RELEASE SAVEPOINT test_case")
+
+    def _grant_gmail_processing_consent(self):
+        return self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.consent_events
+                    (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
+                VALUES (%s,%s,%s,'gmail_message_processing',
+                        'gmail-message-processing-v1','granted','test_fixture',NOW(),'{}'::jsonb)
+                RETURNING event_sequence
+            """).format(sql.Identifier(self.schema)),
+            (uuid.uuid4(), self.user_id, self.tenant_id),
+        ).fetchone()[0]
 
     def _call_as_executor(self, state_hash, tenant_id=None):
         self.conn.execute(f"SET ROLE {self.executor_role}")
