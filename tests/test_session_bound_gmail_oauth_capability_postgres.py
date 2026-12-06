@@ -343,7 +343,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RELEASE SAVEPOINT test_case")
 
     def _grant_gmail_processing_consent(self):
-        return self.conn.execute(
+        self.consent_sequence = self.conn.execute(
             sql.SQL("""
                 INSERT INTO {}.consent_events
                     (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
@@ -353,6 +353,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             """).format(sql.Identifier(self.schema)),
             (uuid.uuid4(), self.user_id, self.tenant_id),
         ).fetchone()[0]
+        return self.consent_sequence
 
     def _call_as_executor(self, state_hash, tenant_id=None):
         self.conn.execute(f"SET ROLE {self.executor_role}")
@@ -623,7 +624,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
     def test_gmail_oauth_event_idempotency_reuses_only_exact_existing_event(self):
         self._grant_gmail_processing_consent()
-        idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
+        idempotency_key = "gmail-sync:" + str(self.connection_id) + ":" + str(self.consent_sequence)
         payload = {
             "schema_version": 1,
             "external_connection_id": str(self.connection_id),
@@ -668,7 +669,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
     def test_gmail_oauth_event_idempotency_conflict_rolls_back_ticket_consumption(self):
         self._grant_gmail_processing_consent()
-        idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
+        idempotency_key = "gmail-sync:" + str(self.connection_id) + ":" + str(self.consent_sequence)
         self.conn.execute(
             sql.SQL("""
                 INSERT INTO {}.kappa_domain_events
