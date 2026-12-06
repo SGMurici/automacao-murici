@@ -104,3 +104,15 @@ This directory is now the canonical source location. It is **not yet a blanket a
 5. Run the migration in an isolated disposable PostgreSQL database and the relevant integration tests.
 6. Prepare rollback/recovery steps and expected downtime/lock impact.
 7. Obtain explicit authorization for the exact target branch. Production always requires a separate explicit authorization.
+
+
+## Forward security correction 0041 — Gmail connection status and revocation (Draft)
+
+`0041_google_gmail_session_bound_connection_management.sql` adds two session-bound API capabilities:
+
+- `kappa_read_google_gmail_connection_status_for_session` derives the user and active tenant from the Bearer-session digest, returning only Gmail-read connection metadata. Access and refresh token ciphertext are not returned.
+- `kappa_revoke_google_gmail_connection_for_session` revokes only the caller's Gmail-read connection in the selected active tenant, clears local access/refresh ciphertext, records `revoked_at`, and is idempotent.
+
+The API executor receives EXECUTE only on these fixed-purpose wrappers. The NOLOGIN capability owner receives only the additional metadata SELECT columns required by the status view; existing 0040 column grants cover the revocation update. This does not call Google's remote token-revocation endpoint; remote revocation handling remains part of the Flask/service integration slice.
+
+The migration is included in the session-bound Gmail PostgreSQL integration test. It remains a forward-only Draft proposal; do not apply to Neon until exact target catalog, role ownership, ACL/RLS, migration provenance, and rollback are reconciled.
