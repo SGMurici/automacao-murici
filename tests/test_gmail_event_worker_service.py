@@ -91,7 +91,6 @@ class GmailWorkerServiceTests(unittest.TestCase):
             True, False, False, False, False, False, True,
             [service.EXPECTED_MEMBERSHIP],
             True,
-            [service.EXPECTED_RUNTIME_ROLE + "|inherit=t|set=f|admin=f"],
             True,
         )
         conn = FakeConnection(row)
@@ -99,7 +98,7 @@ class GmailWorkerServiceTests(unittest.TestCase):
             self.assertIs(service.connect_worker("postgresql://dedicated"), conn)
         connect.assert_called_once_with("postgresql://dedicated", connect_timeout=10, sslmode="require")
         self.assertFalse(conn.closed)
-        self.assertEqual(conn.cursor_instance.params, (service.EXPECTED_EXECUTOR_ROLE, service.EXPECTED_EXECUTOR_ROLE))
+        self.assertEqual(conn.cursor_instance.params, (service.EXPECTED_EXECUTOR_ROLE,))
 
     def test_rejects_owner_admin_or_extra_membership_and_closes_connection(self):
         cases = [
