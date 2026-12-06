@@ -603,7 +603,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             sql.SQL("""
                 INSERT INTO {}.kappa_domain_events
                     (id,tenant_id,event_type,payload,idempotency_key)
-                VALUES (%s,%s,'gmail.connection.sync.requested',%s,%s)
+                VALUES (%s,%s,'gmail.connection.sync.requested',%s::jsonb,%s)
             """).format(sql.Identifier(self.schema)),
             (event_id,self.tenant_id,__import__("json").dumps(payload),idempotency_key),
         )
