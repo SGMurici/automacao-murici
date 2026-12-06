@@ -1,0 +1,183 @@
+# Runtime capability remediation plan
+
+**Status:** design proposal / draft  
+**Date:** 2026-12-06  
+**Scope:** backend identity, OTP outbox, event workers, OAuth/calendar capabilities, and consent-event semantics.  
+**Non-goals:** applying migrations, changing roles/passwords/grants, enabling RLS, changing Render/Neon configuration, or deploying runtime code.
+
+This document translates approved product/architecture decisions into implementation contracts. It is not evidence that the proposed controls are implemented.
+
+## 1. Security invariants
+
+1. A caller-supplied `user_id`, `tenant_id`, `actor_role`, or custom PostgreSQL GUC is never proof of identity.
+2. Every protected database capability derives the principal from a validated session credential and checks the requested tenant membership in the same transaction as the protected operation.
+3. Runtime logins receive only explicit EXECUTE grants for the capabilities of their workload. They do not receive direct DML on protected tables.
+4. Worker capabilities are scoped to one consumer. A worker cannot select another consumer's queue by changing a function argument.
+5. OTP state transitions are atomic, lease-aware, and conservative about ambiguous SMTP outcomes.
+6. Consent acknowledgement and affirmative consent are distinct event semantics. Acknowledgement alone never authorizes processing.
+7. No runtime role is activated while its credential provenance remains unresolved.
+
+## 2. Database identity contract
+
+### 2.1 Trusted input
+
+The application may pass the SHA-256 bearer-token hash already used by the session subsystem. The raw bearer token must not be stored in the database or logs. A requested tenant identifier may be passed as a selector, but is not trusted until membership is checked.
+
+Do not accept a caller-supplied user identifier or role as an authorization input.
+
+### 2.2 Resolution and authorization
+
+Within the same transaction as the protected operation, the capability must:
+
+1. Resolve the session by token hash.
+2. Require an active user, non-revoked session, and unexpired session.
+3. Resolve an active membership for the requested tenant.
+4. Derive the effective role from the database membership.
+5. Enforce the minimum role and operation-specific ownership rules.
+6. Perform the mutation/read under the same validated principal and tenant context.
+
+An internal helper may centralize this logic, but it must not be directly executable by runtime logins as a generic identity oracle. Protected wrappers should invoke it internally and consume its result without depending on mutable caller-controlled state.
+
+### 2.3 GUC and SECURITY DEFINER rules
+
+Custom GUCs such as `app.user_id`, `app.tenant_id`, and `app.actor_role` must not be authorization sources. A caller can set or overwrite custom GUC values; setting them transaction-locally does not make them an identity boundary.
+
+For SECURITY DEFINER functions:
+
+- Fix `search_path` to `pg_catalog` and schema-qualify application objects.
+- Revoke EXECUTE from PUBLIC.
+- Assign ownership to dedicated NOLOGIN roles.
+- Grant only the specific wrapper functions needed by each runtime workload.
+- Keep internal principal-resolution helpers inaccessible directly to runtime logins.
+- Avoid generic setters that accept arbitrary principal/tenant/role values.
+
+If the existing HTTP contract cannot pass a session credential hash to every protected operation, do not release the capability until a non-forgeable workload identity contract is designed. Do not substitute custom GUCs.
+
+### 2.4 Required negative tests
+
+| Case | Expected result |
+|---|---|
+| Valid session A + active membership in tenant A | Allowed only for the derived role and requested capability |
+| Valid session A + tenant B without membership | Denied; no side effects |
+| Session A with GUC values claiming user/tenant/role B | Principal remains A; GUC values have no effect |
+| Missing, malformed, unknown, expired, or revoked session | Denied without disclosing account existence |
+| Inactive user | Denied |
+| Membership removed concurrently | Operation follows explicitly tested transaction semantics; no stale authorization beyond the transaction boundary |
+| Connection pool reuse after commit, rollback, or exception | No principal or tenant leaks between requests |
+
+## 3. OTP outbox adapter contract
+
+The Python adapter currently performs direct DML against OTP outbox/challenge tables. The target adapter must call the six OTP outbox capabilities introduced by the relevant SQL migration. The migration source must be revalidated against the target branch before implementation; this document does not authorize applying it.
+
+| Adapter operation | Target capability | Required contract |
+|---|---|---|
+| Expire due items | `kappa_otp_outbox_expire_due()` | Return and aggregate uncertain/failed counts |
+| Claim next item | `kappa_otp_outbox_claim_one()` | Claim one leased item; loop in Python up to configured execution limit |
+| Mark dispatching | `kappa_otp_outbox_mark_dispatching(challenge_id, lease_token, attempts)` | Commit before SMTP begins |
+| Mark sent | `kappa_otp_outbox_mark_sent(challenge_id, lease_token, attempts, provider_reference)` | Atomically finalize outbox and challenge |
+| Mark failure | `kappa_otp_outbox_mark_failure(challenge_id, lease_token, attempts, terminal, error_code)` | Preserve retry/terminal classification and validate error codes |
+| Mark uncertain | `kappa_otp_outbox_mark_uncertain(challenge_id, lease_token, attempts)` | Never automatically retry an ambiguous send |
+
+The exact SQL return types and argument types must be taken from the current migration source and represented in adapter contract tests. Do not infer them from names alone.
+
+### 3.1 State transition rules
+
+1. Claim a single item and commit the lease.
+2. Decrypt and validate payload before SMTP dispatch.
+3. If payload/configuration fails before SMTP, use the capability's explicitly defined safe retry/terminal semantics.
+4. Mark dispatching and commit before calling SMTP.
+5. A definitive pre-DATA transient failure or explicit recipient refusal may be retried according to policy.
+6. A timeout, unknown exception during send, or ambiguous provider response becomes `uncertain`; do not automatically resend.
+7. If SMTP succeeds but database finalization fails, do not schedule a retry. Allow lease recovery to mark the item uncertain.
+8. No direct DML is granted to the worker login.
+
+### 3.2 Adapter test matrix
+
+- Exact function name, argument order/types, and result decoding for all six wrappers.
+- No direct DML statements in the worker adapter.
+- Claim loop stops on no work and respects a bounded per-run limit.
+- Lease token mismatch cannot transition another worker's item.
+- SMTP success + DB finalization failure becomes uncertain, not retry.
+- Ambiguous SMTP failure never triggers automatic resend.
+- Concurrent workers cannot dispatch the same lease.
+- Challenge and outbox transitions remain atomic where the SQL contract requires it.
+
+## 4. OTP dispatch trigger and recovery
+
+The existing design has a 10-minute OTP TTL and a 15-minute recovery schedule. A request created just after a scheduled run can wait longer than its TTL before first dispatch.
+
+Target flow:
+
+1. Create challenge and outbox item in one transaction.
+2. Commit before acknowledging request acceptance.
+3. Emit an authenticated, idempotent signal for immediate worker wake-up after commit.
+4. Signal carries only an opaque work identifier; the worker performs its own database claim.
+5. If the signal fails, the existing scheduled worker recovers eligible work.
+6. Keep the current schedule as watchdog/recovery until immediate dispatch is implemented and proven.
+
+The immediate trigger must not be a public unauthenticated worker endpoint. Evaluate replay protection, request authentication, rate limits, concurrency, timeouts, and cost before changing infrastructure. Do not create another service or change the schedule as part of this design-only phase.
+
+## 5. Event worker isolation
+
+A shared executor that accepts a consumer key as a caller argument is not isolated merely because the key is allowlisted. A principal able to call it can select every allowed consumer.
+
+Target design:
+
+- Provide a wrapper per consumer with the consumer key fixed inside the function, or a dedicated executor role and wrapper set per consumer.
+- Scope claim, acknowledge, retry, and recovery operations to the same consumer boundary.
+- Do not grant a runtime login a generic executor that accepts arbitrary consumer keys.
+- Ensure ownership, `search_path`, PUBLIC grants, and table access are least-privilege.
+- Add a negative test where consumer A attempts claim/ack/retry/recovery for consumer B; the operation must fail with no side effects.
+
+The five current consumer categories identified in the migration review are push notifications, calendar sync, Gmail integrations, analytics, and Lyla assistant. Confirm exact identifiers against the target migration before coding.
+
+## 6. OAuth and calendar capabilities
+
+Apply the same database-derived identity contract to OAuth state/ticket creation and consumption, external connection lifecycle (connect, token update, refresh, revoke), and calendar sync enqueue.
+
+For every wrapper:
+
+- Resolve session and active membership inside the protected transaction.
+- Derive user and role from the database.
+- Scope every read/write to the validated tenant and ownership rules.
+- Do not trust matching caller-supplied GUC and parameter values as identity proof.
+- Grant only the specific wrapper to the corresponding API workload.
+- Test tenant A/B access, state replay, expiry, revocation, token ownership, and pool reuse.
+
+## 7. Consent-event semantics
+
+The schema value `acknowledged` represents receipt/awareness, not affirmative consent. Do not map it to `granted` or use it as authorization for processing.
+
+Before changing schema, copy, UX, or processing behavior, obtain legal review covering:
+
+- The purpose and legal basis for each processing activity.
+- Whether consent is actually the applicable legal basis.
+- Exact notice/policy version and scope shown to the user.
+- Evidence of an affirmative, specific, informed, unambiguous action where consent is required.
+- Timestamp, source, version, withdrawal, retention, and audit requirements.
+- Distinction between notice delivery/acknowledgement and consent granted/denied/withdrawn.
+
+Until legal review, this remains a modeling rule only; do not activate new collection or processing based on acknowledgement.
+
+## 8. Migration and credential gates
+
+- Reconcile migration source hashes, execution ledger, and actual target schema before any application.
+- Do not replay migrations solely because source files are present or hashes match.
+- Run upgrade tests against snapshots of each known legacy schema variant.
+- Preflight duplicate data before adding unique indexes and return controlled diagnostics.
+- Reconcile provenance of non-null password verifiers on runtime LOGIN roles before authenticating, rotating, or configuring them.
+- Test grants using the actual runtime roles in an isolated disposable database.
+- Validate RLS/FORCE RLS, owner bypass, tenant A/B, and connection pool reuse before release.
+
+## 9. Implementation order and release gates
+
+1. Build OTP adapter against the exact six-function contract; add unit/contract tests.
+2. Build per-consumer event wrappers and role/grant matrix.
+3. Implement database-derived identity and apply it to OAuth/calendar wrappers.
+4. Implement authenticated immediate OTP wake-up with scheduled recovery fallback.
+5. Complete consent legal review before any consent schema/UX activation.
+6. Reconcile migrations and credential provenance.
+7. Run integration tests in disposable PostgreSQL with real runtime roles, negative authorization tests, concurrency/replay tests, and rollback tests.
+8. Run the integrated Android/backend build and QA batch; perform device validation where relevant.
+
+**Release remains blocked** until all security gates pass. This document does not authorize migration execution, role or credential changes, grants, service configuration, or deployment.
