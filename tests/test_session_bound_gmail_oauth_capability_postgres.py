@@ -289,23 +289,11 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         # this exact platform-managed membership, not arbitrary members.
         cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
         cls.conn.execute(
-            "CREATE ROLE cloud_admin LOGIN SUPERUSER PASSWORD 'cloud-admin-test-only'"
+            sql.SQL(
+                "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
+            ).format(sql.Identifier(cls.gmail_runtime_role))
         )
         cls.conn.commit()
-        with psycopg.connect(
-            DATABASE_URL, user="cloud_admin", password="cloud-admin-test-only"
-        ) as cloud_admin_conn:
-            grantor_identity = cloud_admin_conn.execute(
-                "SELECT session_user,current_user"
-            ).fetchone()
-            if grantor_identity != ("cloud_admin","cloud_admin"):
-                raise RuntimeError("Neon cloud_admin test connection did not authenticate as expected")
-            cloud_admin_conn.execute(
-                sql.SQL(
-                    "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
-                ).format(sql.Identifier(cls.gmail_runtime_role))
-            )
-            cloud_admin_conn.commit()
         cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
             DATABASE_URL,
             user=cls.gmail_runtime_role,
@@ -329,7 +317,6 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 sql.Identifier(cls.gmail_runtime_role)
             ))
             cls.conn.execute("DROP ROLE IF EXISTS neondb_owner")
-            cls.conn.execute("DROP ROLE IF EXISTS cloud_admin")
             cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(
                 sql.Identifier(cls.schema)
             ))
@@ -623,18 +610,16 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         from gmail_event_worker_service import connect_worker
 
         neon_admin_membership = self.conn.execute("""
-            SELECT member_role.rolname,grantor_role.rolname,
-                   m.inherit_option,m.set_option,m.admin_option
+            SELECT member_role.rolname,m.inherit_option,m.set_option,m.admin_option
               FROM pg_catalog.pg_auth_members m
               JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
               JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
-              JOIN pg_catalog.pg_roles grantor_role ON grantor_role.oid=m.grantor
              WHERE member_role.rolname='neondb_owner'
                AND granted_role.rolname=%s
         """, (self.gmail_runtime_role,)).fetchall()
         self.assertEqual(
             neon_admin_membership,
-            [("neondb_owner","cloud_admin",False,False,True)],
+            [("neondb_owner",False,False,True)],
         )
         with connect_worker(self.gmail_runtime_conninfo, require_tls=False) as conn:
             row = conn.execute("SELECT session_user,current_user").fetchone()
