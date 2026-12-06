@@ -16,7 +16,10 @@ from psycopg import sql
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "migrations" / "0038_google_gmail_session_bound_oauth_capability.sql"
+MIGRATIONS = (
+    ROOT / "migrations" / "0038_google_gmail_session_bound_oauth_capability.sql",
+    ROOT / "migrations" / "0039_google_gmail_session_bound_ticket_consumption.sql",
+)
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
@@ -99,20 +102,93 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 ON {}.client_google_oauth_states (expires_at)
         """).format(schema))
 
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.external_connections (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                provider varchar(30) NOT NULL,
+                external_account_id varchar(255) NOT NULL,
+                account_label varchar(160),
+                granted_scopes text[] NOT NULL DEFAULT ARRAY[]::text[],
+                access_token_ciphertext bytea,
+                refresh_token_ciphertext bytea,
+                token_expires_at timestamptz,
+                status varchar(40) NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active','expired','revoked','reauthorization_required')),
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                updated_at timestamptz NOT NULL DEFAULT NOW(),
+                revoked_at timestamptz,
+                connection_purpose varchar(24),
+                CONSTRAINT external_connections_connection_purpose_scope CHECK (
+                    (provider='google_gmail' AND connection_purpose IN ('gmail_read','gmail_send'))
+                    OR (provider<>'google_gmail' AND connection_purpose IS NULL)
+                ),
+                CONSTRAINT external_connections_owner_membership
+                    FOREIGN KEY (tenant_id,user_id)
+                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
+            )
+        """).format(schema, schema, schema, schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE UNIQUE INDEX uq_external_connections_gmail_purpose
+                ON {}.external_connections(tenant_id,provider,external_account_id,connection_purpose)
+                WHERE provider='google_gmail'
+        """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE UNIQUE INDEX uq_external_connections_id_tenant_user_provider_purpose
+                ON {}.external_connections(id,tenant_id,user_id,provider,connection_purpose)
+        """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.client_google_oauth_tickets (
+                ticket_hash char(64) PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                purpose varchar(24) NOT NULL CHECK (purpose IN ('gmail_read','gmail_send')),
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                expires_at timestamptz NOT NULL,
+                consumed_at timestamptz,
+                external_connection_id uuid,
+                external_provider varchar(30) NOT NULL DEFAULT 'google_gmail',
+                CONSTRAINT client_google_oauth_ticket_expiry CHECK (expires_at > created_at),
+                CONSTRAINT client_google_oauth_ticket_provider_check CHECK (external_provider='google_gmail'),
+                CONSTRAINT client_google_oauth_ticket_membership
+                    FOREIGN KEY (tenant_id,user_id)
+                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
+                CONSTRAINT client_google_oauth_ticket_connection_owner_provider_purpose_fk
+                    FOREIGN KEY (external_connection_id,tenant_id,user_id,external_provider,purpose)
+                    REFERENCES {}.external_connections(id,tenant_id,user_id,provider,connection_purpose)
+                    ON DELETE CASCADE
+            )
+        """).format(schema, schema, schema, schema, schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE INDEX idx_client_google_oauth_ticket_expiry
+                ON {}.client_google_oauth_tickets(expires_at)
+        """).format(schema))
+
         # Model the legacy GUC-based function so the migration must revoke it.
         cls.conn.execute(sql.SQL("""
             CREATE FUNCTION {}.kappa_create_google_oauth_state(
                 text, uuid, uuid, text, bytea, integer
             ) RETURNS boolean LANGUAGE sql AS 'SELECT false'
         """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE FUNCTION {}.kappa_consume_google_oauth_ticket(
+                text, uuid, uuid
+            ) RETURNS TABLE(purpose varchar(24), external_connection_id uuid)
+            LANGUAGE sql AS 'SELECT NULL::varchar(24), NULL::uuid WHERE false'
+        """).format(schema))
         cls.conn.execute(sql.SQL(
             "GRANT EXECUTE ON FUNCTION {}.kappa_create_google_oauth_state(text,uuid,uuid,text,bytea,integer) TO {}"
         ).format(schema, sql.Identifier(cls.executor_role)))
+        cls.conn.execute(sql.SQL(
+            "GRANT EXECUTE ON FUNCTION {}.kappa_consume_google_oauth_ticket(text,uuid,uuid) TO {}"
+        ).format(schema, sql.Identifier(cls.executor_role)))
 
-        source = MIGRATION.read_text(encoding="utf-8")
-        source = source.replace("public.", f'"{cls.schema}".')
-        source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
-        cls.conn.execute(source, prepare=False)
+        for migration in MIGRATIONS:
+            source = migration.read_text(encoding="utf-8")
+            source = source.replace("public.", f'"{cls.schema}".')
+            source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
+            cls.conn.execute(source, prepare=False)
 
     @classmethod
     def tearDownClass(cls):
