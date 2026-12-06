@@ -22,10 +22,15 @@ permissions:
 
 jobs:
   python-tests:
+    name: Backend regression tests (PostgreSQL ${{ matrix.postgres_version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres_version: ["16", "18.7"]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres_version }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
