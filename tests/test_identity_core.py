@@ -137,7 +137,7 @@ class IdentitySessionTests(unittest.TestCase):
         self.assertIn("u.status = 'active'", query)
         self.assertIn("m.status = 'active'", query)
         self.assertIn("s.authenticated_at >=", query)
-        self.assertIn("FOR SHARE OF s, u, m", query)
+        self.assertNotIn("FOR SHARE", query)
         self.assertEqual(
             params,
             (
