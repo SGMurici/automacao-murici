@@ -309,5 +309,50 @@ class GmailOAuthAdapterTests(unittest.TestCase):
 
 
 
+    def test_sync_summary_endpoint_returns_only_aggregate_counts(self):
+        connection_id = __import__("uuid").UUID("22222222-2222-4222-8222-222222222222")
+        summary = {
+            "total": 2,
+            "categories": {"entrevista": 1, "nao_classificado": 1},
+            "priorities": {"alta": 1, "normal": 1},
+            "unclassified_signals": {},
+        }
+        cursor = FakeCursor(fetchone_values=[(
+            connection_id, 2, summary, None
+        )])
+        conn = FakeConnection(cursor)
+        with patch.object(gmail_oauth, "_db_connection", return_value=conn):
+            response = self.client.get(
+                f"/api/v1/gmail/connections/{connection_id}/summary",
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body["summary"], summary)
+        self.assertEqual(body["messages_scanned"], 2)
+        self.assertNotIn("messages", body)
+        self.assertNotIn("message_body", body)
+        statement, params = cursor.calls[0]
+        self.assertIn("kappa_read_gmail_sync_summary_for_session", statement)
+        self.assertEqual(params[2], connection_id)
+
+    def test_sync_summary_endpoint_requires_session_and_hides_missing_summary(self):
+        connection_id = __import__("uuid").UUID("22222222-2222-4222-8222-222222222222")
+        unauthenticated = self.client.get(
+            f"/api/v1/gmail/connections/{connection_id}/summary"
+        )
+        self.assertEqual(unauthenticated.status_code, 401)
+
+        cursor = FakeCursor(fetchone_values=[None])
+        conn = FakeConnection(cursor)
+        with patch.object(gmail_oauth, "_db_connection", return_value=conn):
+            response = self.client.get(
+                f"/api/v1/gmail/connections/{connection_id}/summary",
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 404)
+
+
+
 if __name__ == "__main__":
     unittest.main()
