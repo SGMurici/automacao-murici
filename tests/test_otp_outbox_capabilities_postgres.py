@@ -65,20 +65,6 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
             f"CREATE ROLE {EXECUTOR_ROLE} NOLOGIN NOSUPERUSER NOCREATEDB "
             "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
         )
-        cls.admin.execute(
-            sql.SQL(
-                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
-                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
-            ).format(sql.Identifier(RUNTIME_ROLE), sql.Literal(RUNTIME_PASSWORD))
-        )
-        cls.admin.execute(
-            sql.SQL(
-                "GRANT {} TO {} WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
-            ).format(sql.Identifier(EXECUTOR_ROLE), sql.Identifier(RUNTIME_ROLE))
-        )
-        cls.runtime_conninfo = psycopg.conninfo.make_conninfo(
-            DATABASE_URL, user=RUNTIME_ROLE, password=RUNTIME_PASSWORD
-        )
         cls.admin.execute("""
             CREATE TABLE public.otp_challenges (
                 id uuid PRIMARY KEY,
@@ -131,6 +117,21 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
                      "0036_otp_consumed_challenge_outbox_cleanup.sql"):
             source = (ROOT / "migrations" / name).read_text(encoding="utf-8")
             cls.admin.execute(source, prepare=False)
+
+        cls.admin.execute(
+            sql.SQL(
+                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
+            ).format(sql.Identifier(RUNTIME_ROLE), sql.Literal(RUNTIME_PASSWORD))
+        )
+        cls.admin.execute(
+            sql.SQL(
+                "GRANT {} TO {} WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+            ).format(sql.Identifier(EXECUTOR_ROLE), sql.Identifier(RUNTIME_ROLE))
+        )
+        cls.runtime_conninfo = psycopg.conninfo.make_conninfo(
+            DATABASE_URL, user=RUNTIME_ROLE, password=RUNTIME_PASSWORD
+        )
 
     @classmethod
     def tearDownClass(cls):
