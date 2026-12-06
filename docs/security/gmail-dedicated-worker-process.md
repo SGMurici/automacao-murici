@@ -49,8 +49,11 @@ Two no-secret SQL preparation scripts are maintained separately from the migrati
 
 - `ops/homologation/provision_kappa_capability_roles.sql` creates the NOLOGIN/NOINHERIT, non-admin owner/executor roles required by the event, OTP-outbox, and OAuth capability migrations. It does not grant memberships or privileges.
 - `ops/homologation/provision_runtime_login_roles.sql` includes the dedicated `kappa_gmail_integrations_runtime_login` alongside the existing web/scheduler/OTP/analytics logins. It creates no password and grants no executor membership or table access.
+- `ops/homologation/grant_dedicated_worker_memberships.sql` is a separate, explicit release step. It normalizes OTP's existing executor membership to `INHERIT TRUE, SET FALSE, ADMIN FALSE` and grants the Gmail login only its Gmail executor membership. It is not run by CI or by the role-creation scripts.
 
-These scripts are for the disposable homologation branch named in their headers only. They have not been run. The event migration still requires an explicit membership reconciliation (including Neon-managed `neondb_owner/cloud_admin` membership exceptions) before application. After migrations and review, the Gmail login must receive only the Gmail executor membership with `INHERIT TRUE, SET FALSE, ADMIN FALSE`; no password or Render secret is created by these scripts.
+These scripts are for the disposable homologation branch named in their headers only. They have not been run.
+A read-only inspection of the disposable Neon branch `br-delicate-snow-b6qpdscm` found that the OTP runtime membership currently has `SET TRUE`, so the strict worker correctly rejects it. The branch is also missing the Gmail executor and runtime login. The Neon-managed `neondb_owner` membership on LOGIN roles is granted by `cloud_admin` with ADMIN TRUE and INHERIT/SET FALSE; the Gmail worker allows only this exact administrative exception and rejects any other member. No database changes were made.
+ The event migration still requires an explicit membership reconciliation (including Neon-managed `neondb_owner/cloud_admin` membership exceptions) before application. After migrations and review, the Gmail login must receive only the Gmail executor membership with `INHERIT TRUE, SET FALSE, ADMIN FALSE`; no password or Render secret is created by these scripts.
 
 ## Release gates
 
