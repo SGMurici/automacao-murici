@@ -125,14 +125,14 @@ def _has_explicit_document_context(text):
     return any(marker in text for marker in _DOCUMENT_CONTEXT_MARKERS)
 
 
-def classify_message(subject="", sender="", body="", account=None):
-    """Classify messages; career-process categories are allowed for SG and Drive1."""
+def classify_message(subject="", sender="", body="", account=None, career_mode=False):
+    """Classify messages; customer Gmail sync may explicitly enable career triage."""
     sender_text = (sender or "").lower()
     subject_text = (subject or "").lower()
     body_text = (body or "").lower()
     text = " ".join((subject_text, sender_text, body_text))
     account_key = (account or "").strip().casefold()
-    is_career_mailbox = account_key in _CAREER_MAILBOXES
+    is_career_mailbox = account_key in _CAREER_MAILBOXES or career_mode is True
 
     security_markers = (
         "código para continuar entrando sem uma senha",
@@ -255,7 +255,7 @@ def classify_message(subject="", sender="", body="", account=None):
     }
 
 
-def build_triage_item(message, account):
+def build_triage_item(message, account, career_mode=False):
     headers = _header_map(message)
     body = extract_message_text(message)
     subject = headers.get("subject", "")
@@ -269,7 +269,7 @@ def build_triage_item(message, account):
         "subject": _redact_one_time_codes(subject),
         "snippet": _redact_one_time_codes(message.get("snippet", "")),
         "body_text": _redact_one_time_codes(body),
-        "triage": classify_message(subject, sender, body, account=account),
+        "triage": classify_message(subject, sender, body, account=account, career_mode=career_mode),
     }
 
 
