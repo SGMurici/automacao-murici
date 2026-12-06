@@ -94,8 +94,9 @@ class GmailWorkerServiceTests(unittest.TestCase):
             True,
         )
         conn = FakeConnection(row)
-        with patch.object(service.psycopg, "connect", return_value=conn):
+        with patch.object(service.psycopg, "connect", return_value=conn) as connect:
             self.assertIs(service.connect_worker("postgresql://dedicated"), conn)
+        connect.assert_called_once_with("postgresql://dedicated", connect_timeout=10, sslmode="require")
         self.assertFalse(conn.closed)
         self.assertEqual(conn.cursor_instance.params, (service.EXPECTED_EXECUTOR_ROLE,))
 
