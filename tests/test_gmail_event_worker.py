@@ -1,9 +1,13 @@
 """Unit tests for the Gmail event worker's bounded, consent-gated pipeline."""
 import unittest
+
+from cryptography.fernet import Fernet
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 import gmail_event_worker as worker
+
+VALID_FERNET_KEY = Fernet.generate_key().decode('ascii')
 
 
 @contextmanager
@@ -44,7 +48,7 @@ class GmailEventWorkerTests(unittest.TestCase):
         ):
             result = worker.process_delivery(
                 fake_connection, self._delivery(),
-                token_encryption_key="valid-fernet-key",
+                token_encryption_key=VALID_FERNET_KEY,
                 google_client_id="client-id",
                 google_client_secret="client-secret",
             )
@@ -52,16 +56,16 @@ class GmailEventWorkerTests(unittest.TestCase):
         self.assertEqual(result["status"], "processed")
         self.assertEqual(result["messages_scanned"], 1)
         store.assert_called_once()
-        self.assertEqual(store.call_args.args[3], 1)
-        self.assertEqual(store.call_args.args[4], summary)
-        self.assertNotIn("message-1", str(store.call_args.args[4]))
+        self.assertEqual(store.call_args.args[4], 1)
+        self.assertEqual(store.call_args.args[5], summary)
+        self.assertNotIn("message-1", str(store.call_args.args[5]))
 
     def test_process_delivery_stops_when_consent_or_tokens_are_unavailable(self):
         with patch.object(worker, "_provider_request", return_value=None), \
              patch.object(worker.capabilities, "store_summary") as store:
             result = worker.process_delivery(
                 fake_connection, self._delivery(),
-                token_encryption_key="valid-fernet-key",
+                token_encryption_key=VALID_FERNET_KEY,
                 google_client_id="client-id",
                 google_client_secret="client-secret",
             )
@@ -84,7 +88,7 @@ class GmailEventWorkerTests(unittest.TestCase):
             with self.assertRaisesRegex(worker.RetryableGmailError, "summary_store_rejected"):
                 worker.process_delivery(
                     fake_connection, self._delivery(),
-                    token_encryption_key="valid-fernet-key",
+                    token_encryption_key=VALID_FERNET_KEY,
                     google_client_id="client-id",
                     google_client_secret="client-secret",
                 )
