@@ -237,6 +237,31 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             (self.token_hash, self.user_id),
         )
 
+        self.connection_id = uuid.uuid4()
+        self.ticket_hash = hashlib.sha256(
+            ("gmail-ticket-" + uuid.uuid4().hex).encode("utf-8")
+        ).hexdigest()
+        self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.external_connections
+                    (id,user_id,tenant_id,provider,external_account_id,account_label,
+                     granted_scopes,access_token_ciphertext,refresh_token_ciphertext,
+                     token_expires_at,status,connection_purpose)
+                VALUES (%s,%s,%s,'google_gmail','google-subject-1','Murici Gmail',
+                        ARRAY['https://www.googleapis.com/auth/gmail.readonly']::text[],
+                        %s,%s,NOW()+INTERVAL '1 hour','active','gmail_read')
+            """).format(sql.Identifier(self.schema)),
+            (self.connection_id,self.user_id,self.tenant_id,b"access-cipher",b"refresh-cipher"),
+        )
+        self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.client_google_oauth_tickets
+                    (ticket_hash,user_id,tenant_id,purpose,external_connection_id,expires_at)
+                VALUES (%s,%s,%s,'gmail_read',%s,NOW()+INTERVAL '10 minutes')
+            """).format(sql.Identifier(self.schema)),
+            (self.ticket_hash,self.user_id,self.tenant_id,self.connection_id),
+        )
+
     def tearDown(self):
         self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
         self.conn.execute("RELEASE SAVEPOINT test_case")
@@ -391,6 +416,88 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 (hashlib.sha256(b"direct").hexdigest(),self.user_id,self.tenant_id,b"pkce"),
             )
         self.conn.execute("ROLLBACK TO SAVEPOINT after_select_denial")
+
+    def test_session_bound_ticket_returns_owned_active_connection_and_is_single_use(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        self.conn.execute(
+            "SELECT set_config('app.user_id', %s, true), "
+            "set_config('app.tenant_id', %s, true), "
+            "set_config('app.actor_role', 'owner', true)",
+            (str(self.other_user_id), str(self.other_tenant_id)),
+        )
+        result = self.conn.execute(
+            sql.SQL("""
+                SELECT external_connection_id
+                FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.token_hash,self.tenant_id,self.ticket_hash),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(result,self.connection_id)
+        consumed_at = self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        ).fetchone()[0]
+        self.assertIsNotNone(consumed_at)
+
+        self.conn.execute("SAVEPOINT replay")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.tenant_id,self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT replay")
+        self.conn.execute("RELEASE SAVEPOINT replay")
+
+    def test_ticket_cannot_be_consumed_for_another_tenant_or_inactive_connection(self):
+        self.conn.execute("SAVEPOINT wrong_tenant")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.other_tenant_id,self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT wrong_tenant")
+        self.conn.execute("RELEASE SAVEPOINT wrong_tenant")
+
+        self.conn.execute(
+            sql.SQL("UPDATE {}.external_connections SET status='revoked' WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        )
+        self.conn.execute("SAVEPOINT inactive_connection")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.tenant_id,self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT inactive_connection")
+        self.conn.execute("RELEASE SAVEPOINT inactive_connection")
+
+    def test_legacy_ticket_consumer_is_revoked_for_executor(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT * FROM {}.kappa_consume_google_oauth_ticket(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.ticket_hash,self.user_id,self.tenant_id),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
 
     def test_legacy_guc_state_creator_is_revoked_for_executor(self):
         self.conn.execute(f"SET ROLE {self.executor_role}")
