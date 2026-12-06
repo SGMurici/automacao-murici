@@ -359,6 +359,33 @@ def gmail_processing_consent_record():
         return _json_error("Não foi possível registrar a decisão de consentimento Gmail.", 503)
 
 
+@gmail_oauth_bp.get("/api/v1/gmail/connections/<uuid:external_connection_id>/summary")
+def gmail_sync_summary(external_connection_id):
+    raw_token, tenant_id = _bearer_and_tenant()
+    if not raw_token:
+        return _json_error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
+    try:
+        with _db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT external_connection_id,messages_scanned,summary,synced_at
+                         FROM public.kappa_read_gmail_sync_summary_for_session(%s,%s,%s)""",
+                    (_session_hash(raw_token), tenant_id, external_connection_id),
+                )
+                row = cur.fetchone()
+        if not row:
+            return _json_error("Resumo Gmail indisponível para esta conexão.", 404)
+        return jsonify({
+            "status": "ok",
+            "external_connection_id": str(row[0]),
+            "messages_scanned": row[1],
+            "summary": row[2],
+            "synced_at": row[3].isoformat() if row[3] else None,
+        })
+    except Exception:
+        return _json_error("Não foi possível consultar o resumo de sincronização Gmail.", 503)
+
+
 @gmail_oauth_bp.get("/api/v1/gmail/connections")
 def gmail_connection_status():
     raw_token, tenant_id = _bearer_and_tenant()
