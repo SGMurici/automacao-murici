@@ -14,6 +14,7 @@ from cryptography.fernet import Fernet
 import app as application
 import identity_lookup
 import identity_auth_core
+import otp_outbox_legacy_adapter
 
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -141,7 +142,6 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
         )
         if response.status_code == 202:
             import otp_email_outbox_worker
-import otp_outbox_legacy_adapter
             otp_email_outbox_worker.run_once(self._application_db_connection, adapter=otp_outbox_legacy_adapter)
         return response
 
