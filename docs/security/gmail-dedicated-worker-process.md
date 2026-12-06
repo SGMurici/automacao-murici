@@ -1,0 +1,54 @@
+# Dedicated Gmail event worker
+
+**Status:** Draft implementation. The service is not provisioned or deployed.
+
+## Process and database boundary
+
+Run as a separate process, never from Flask or the web scheduler:
+
+```bash
+python gmail_event_worker_service.py
+```
+
+Required environment:
+- `GMAIL_WORKER_DATABASE_URL` — dedicated PostgreSQL login; there is no fallback to `DATABASE_URL`.
+- `TOKEN_ENCRYPTION_KEY`
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+- Optional `GMAIL_WORKER_POLL_INTERVAL_SECONDS` (1–60, default 2).
+
+Every new connection validates:
+- `session_user=current_user=kappa_gmail_integrations_runtime_login`;
+- login has no SUPERUSER, CREATEDB, CREATEROLE, REPLICATION, or BYPASSRLS;
+- the only direct membership is `kappa_event_gmail_integrations_executor` with `INHERIT TRUE, SET FALSE, ADMIN FALSE`;
+- executor is NOLOGIN, NOINHERIT, non-admin, and has no nested memberships.
+
+Migration 0047 refuses to run if the Gmail executor already has runtime members. It grants only the fixed-purpose function capability and schema usage; it does not create a login or password. Runtime provisioning is a separate release operation after migration/review.
+
+## Processing contract
+
+- Claims only the `gmail_integrations` event consumer through fixed SQL wrappers.
+- Validates the event envelope before token access.
+- Reads encrypted tokens only through the lease-bound SQL capability.
+- Rechecks token/consent capability before each Google API request.
+- Uses only Gmail read-only API calls.
+- Processes at most 20 messages matching `newer_than:30d` per event.
+- Runs deterministic local career triage; no external AI provider is called.
+- Message bodies, snippets, senders, subjects, message IDs, and raw tokens remain in process memory and are not logged or persisted.
+- Persists only aggregate counts (categories, priorities, unclassified diagnostic signals) through `kappa_store_gmail_sync_summary_for_delivery`.
+- Acknowledges only after the aggregate summary is accepted. Provider/network failures use the fixed retry capability. `invalid_grant` marks the connection for reauthorization and acknowledges the event.
+- Consent is rechecked in SQL at token retrieval, refresh, summary storage, and summary read. Revocation cancels deliveries/leases and purges stored summaries.
+
+## Summary API
+
+`GET /api/v1/gmail/connections/{external_connection_id}/summary` returns only the aggregate summary for the active user/tenant with current processing consent. It does not return message content or identifiers.
+
+## Release gates
+
+1. Approve the full user-facing privacy/consent notice, including purpose, data fields, retention, and subprocessors (if any).
+2. Reconcile the actual executor grants and provision the dedicated runtime login only after migration 0047.
+3. Configure the dedicated connection and encryption/Google secrets in the isolated worker service.
+4. Compare Render Background Worker cost with required delivery latency before creating the service.
+5. Run live Gmail read-only smoke tests, verify revocation during pagination, and confirm only aggregate rows are stored.
+
+No runtime login, password, secret, Render service, Neon migration, or deployment is created by this code change.
