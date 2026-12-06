@@ -671,7 +671,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         })
         self.assertEqual(
             event[3],
-            "gmail-oauth-complete:" + self.ticket_hash,
+            "gmail-sync:" + str(self.connection_id) + ":" + str(self.consent_sequence),
         )
         delivery = self.conn.execute(
             sql.SQL("""
@@ -968,6 +968,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         )
 
     def test_callback_pkce_read_exposes_only_ciphertext_and_state_is_consumed_on_completion(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"callback-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
@@ -1046,6 +1047,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(consumed_connection,new_connection_id)
 
     def test_callback_completion_replay_is_denied_and_invalid_scope_does_not_consume_state(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"callback-replay-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
