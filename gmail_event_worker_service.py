@@ -6,6 +6,7 @@ every connection before any event or token capability is called.
 """
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import signal
@@ -161,7 +162,39 @@ def run_forever(connection_factory, stop_event, *, token_encryption_key,
             stop_event.wait(poll_interval_seconds)
 
 
-def main():
+def run_batch(connection_factory, *, token_encryption_key, google_client_id,
+              google_client_secret, max_events=10):
+    if not isinstance(max_events, int) or not 1 <= max_events <= 100:
+        raise ValueError("max_events must be between 1 and 100")
+    totals = {"claimed": 0, "processed": 0, "retrying": 0, "reauthorization": 0}
+    for _ in range(max_events):
+        stats = gmail_event_worker.run_once(
+            connection_factory,
+            token_encryption_key=token_encryption_key,
+            google_client_id=google_client_id,
+            google_client_secret=google_client_secret,
+        )
+        for key in totals:
+            totals[key] += int(stats.get(key, 0))
+        if not stats.get("claimed", 0):
+            break
+    return totals
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Dedicated Gmail integration worker")
+    parser.add_argument(
+        "--once", action="store_true",
+        help="process a bounded batch and exit (for Render Cron Jobs)",
+    )
+    parser.add_argument(
+        "--max-events", type=int, default=10,
+        help="maximum events processed by --once (1–100; default: 10)",
+    )
+    args = parser.parse_args(argv)
+    if not 1 <= args.max_events <= 100:
+        parser.error("--max-events must be between 1 and 100")
+
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
     try:
         (
@@ -171,6 +204,25 @@ def main():
         logger.error("%s", exc)
         return 2
 
+    connection_factory = lambda: connect_worker(database_url)
+    if args.once:
+        try:
+            stats = run_batch(
+                connection_factory,
+                token_encryption_key=encryption_key,
+                google_client_id=client_id,
+                google_client_secret=client_secret,
+                max_events=args.max_events,
+            )
+        except Exception:
+            logger.exception("Gmail one-shot batch failed; no message content is logged")
+            return 1
+        logger.info(
+            "Gmail one-shot batch completed: claimed=%d processed=%d retrying=%d reauthorization=%d",
+            stats["claimed"], stats["processed"], stats["retrying"], stats["reauthorization"],
+        )
+        return 0
+
     stop_event = threading.Event()
 
     def request_stop(signum, frame):
@@ -179,7 +231,6 @@ def main():
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    connection_factory = lambda: connect_worker(database_url)
     run_forever(
         connection_factory, stop_event,
         token_encryption_key=encryption_key,
