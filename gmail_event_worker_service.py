@@ -62,7 +62,7 @@ def connect_worker(database_url):
                        COALESCE((
                            SELECT pg_catalog.array_agg(
                                pg_catalog.format(
-                                   '%s|inherit=%s|set=%s|admin=%s',
+                                   '%%s|inherit=%%s|set=%%s|admin=%%s',
                                    granted.rolname,
                                    membership.inherit_option,
                                    membership.set_option,
