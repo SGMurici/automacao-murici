@@ -672,6 +672,50 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             )
         ).fetchone()[0],0)
 
+    def test_gmail_oauth_event_requires_exact_readonly_scope_and_refresh_token(self):
+        for savepoint, statement, params in (
+            (
+                "wrong_scope",
+                "UPDATE {}.external_connections SET granted_scopes=%s WHERE id=%s",
+                (["https://www.googleapis.com/auth/gmail.readonly",
+                  "https://www.googleapis.com/auth/gmail.modify"],self.connection_id),
+            ),
+            (
+                "missing_refresh",
+                "UPDATE {}.external_connections SET refresh_token_ciphertext=NULL WHERE id=%s",
+                (self.connection_id,),
+            ),
+        ):
+            self.conn.execute("SAVEPOINT " + savepoint)
+            self.conn.execute(
+                sql.SQL(statement).format(sql.Identifier(self.schema)),
+                params,
+            )
+            self.conn.execute(f"SET ROLE {self.executor_role}")
+            with self.assertRaises(psycopg.errors.RaiseException):
+                self.conn.execute(
+                    sql.SQL("""
+                        SELECT external_connection_id
+                        FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                    """).format(sql.Identifier(self.schema)),
+                    (self.token_hash,self.tenant_id,self.ticket_hash),
+                )
+            self.conn.execute("ROLLBACK TO SAVEPOINT " + savepoint)
+            self.conn.execute("RELEASE SAVEPOINT " + savepoint)
+            self.conn.execute("RESET ROLE")
+
+        self.assertIsNone(self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        ).fetchone()[0])
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0],0)
+
     def test_api_executor_cannot_write_event_tables_directly(self):
         schema = sql.Identifier(self.schema)
         self.conn.execute("SAVEPOINT deny_event_insert")
