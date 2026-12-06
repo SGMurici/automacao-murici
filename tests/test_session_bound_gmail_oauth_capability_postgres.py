@@ -27,6 +27,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0045_consent_events_append_only.sql",
     ROOT / "migrations" / "0046_gmail_processing_consent_gate.sql",
     ROOT / "migrations" / "0047_gmail_aggregate_sync_summary.sql",
+    ROOT / "migrations" / "0048_gmail_summary_retention_and_legacy_oauth_acl_hardening.sql",
 )
 
 
@@ -854,6 +855,117 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             ).fetchone()[0],
             0,
         )
+
+    def test_google_disconnect_revokes_processing_consent_and_purges_summary(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+
+        revoked = self._call_as_api_executor(
+            "kappa_revoke_google_gmail_connection_for_session",
+            (self.token_hash, self.tenant_id, self.connection_id),
+        )
+        self.assertTrue(revoked[0])
+        latest = self.conn.execute(
+            sql.SQL("""
+                SELECT decision,source FROM {}.consent_events
+                 WHERE user_id=%s AND tenant_id=%s
+                   AND purpose='gmail_message_processing'
+                 ORDER BY event_sequence DESC LIMIT 1
+            """).format(sql.Identifier(self.schema)),
+            (self.user_id,self.tenant_id),
+        ).fetchone()
+        self.assertEqual(latest,("revoked","google_disconnect"))
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+        connection = self.conn.execute(
+            sql.SQL("SELECT status,access_token_ciphertext,refresh_token_ciphertext FROM {}.external_connections WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        ).fetchone()
+        self.assertEqual(connection,("revoked",None,None))
+
+    def test_summary_retention_is_90_days_and_manual_delete_is_session_bound(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+        expiry = self.conn.execute(
+            sql.SQL("SELECT expires_at-synced_at FROM {}.gmail_sync_summaries WHERE external_connection_id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        ).fetchone()[0]
+        self.assertEqual(expiry.total_seconds(),90*24*60*60)
+
+        deleted = self._call_as_api_executor(
+            "kappa_delete_gmail_sync_summary_for_session",
+            (self.token_hash,self.tenant_id,self.connection_id),
+        )
+        self.assertTrue(deleted[0])
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_worker_purges_expired_aggregate_summaries(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+        self.conn.execute(
+            sql.SQL("UPDATE {}.gmail_sync_summaries SET expires_at=NOW()-INTERVAL '1 second' WHERE external_connection_id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        )
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        deleted = self.conn.execute(
+            sql.SQL("SELECT {}.kappa_purge_expired_gmail_sync_summaries()").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(deleted,1)
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_legacy_guc_oauth_capabilities_are_revoked_but_session_bound_remain(self):
+        legacy_signatures = (
+            f"{self.schema}.kappa_create_google_oauth_state(text,uuid,uuid,text,bytea,integer)",
+            f"{self.schema}.kappa_consume_google_oauth_ticket(text,uuid,uuid)",
+            f"{self.schema}.kappa_consume_google_oauth_state(text)",
+        )
+        for signature in legacy_signatures:
+            allowed = self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (self.executor_role,signature),
+            ).fetchone()[0]
+            self.assertFalse(allowed,signature)
+
+        secure_signature = (
+            f"{self.schema}.kappa_create_google_gmail_oauth_state_for_session"
+            "(text,uuid,text,bytea,integer)"
+        )
+        self.assertTrue(self.conn.execute(
+            "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+            (self.executor_role,secure_signature),
+        ).fetchone()[0])
 
     def test_worker_and_api_roles_have_no_direct_summary_table_access(self):
         self.conn.execute("SAVEPOINT summary_direct_access")
