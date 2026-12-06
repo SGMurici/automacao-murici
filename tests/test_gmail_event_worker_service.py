@@ -150,6 +150,52 @@ class GmailWorkerServiceTests(unittest.TestCase):
                 service.connect_worker("postgresql://dedicated")
         self.assertTrue(conn.closed)
 
+    def test_run_batch_stops_when_queue_is_idle(self):
+        stats = [
+            {"claimed": 1, "processed": 1, "retrying": 0, "reauthorization": 0},
+            {"claimed": 0, "processed": 0, "retrying": 0, "reauthorization": 0},
+        ]
+        with patch.object(
+            service.gmail_event_worker, "run_once", side_effect=stats
+        ) as run_once:
+            result = service.run_batch(
+                Mock(),
+                token_encryption_key="key",
+                google_client_id="id",
+                google_client_secret="secret",
+                max_events=10,
+            )
+        self.assertEqual(result, {"claimed": 1, "processed": 1, "retrying": 0, "reauthorization": 0})
+        self.assertEqual(run_once.call_count, 2)
+
+    def test_run_batch_respects_maximum_event_limit(self):
+        with patch.object(
+            service.gmail_event_worker, "run_once",
+            return_value={"claimed": 1, "processed": 0, "retrying": 1, "reauthorization": 0},
+        ) as run_once:
+            result = service.run_batch(
+                Mock(),
+                token_encryption_key="key",
+                google_client_id="id",
+                google_client_secret="secret",
+                max_events=3,
+            )
+        self.assertEqual(result["claimed"], 3)
+        self.assertEqual(result["retrying"], 3)
+        self.assertEqual(run_once.call_count, 3)
+
+    def test_run_batch_rejects_unbounded_or_invalid_limits(self):
+        for value in (0, 101, "10", None):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    service.run_batch(
+                        Mock(),
+                        token_encryption_key="key",
+                        google_client_id="id",
+                        google_client_secret="secret",
+                        max_events=value,
+                    )
+
     def test_idle_service_waits_then_stops(self):
         stop = StopEvent()
         with patch.object(
