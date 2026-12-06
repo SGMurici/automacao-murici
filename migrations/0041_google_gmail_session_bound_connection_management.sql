@@ -123,7 +123,7 @@ BEGIN
     END IF;
     RETURN v_revoked;
 END;
-$;
+$$;
 
 REVOKE ALL ON FUNCTION public.kappa_read_google_gmail_connection_status_for_session(text,uuid)
     FROM PUBLIC;
