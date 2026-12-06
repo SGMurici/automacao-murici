@@ -87,12 +87,9 @@ def connect_worker(database_url, *, require_tls=True):
                              FROM pg_catalog.pg_auth_members AS runtime_member
                              JOIN pg_catalog.pg_roles AS member_role
                                ON member_role.oid=runtime_member.member
-                             JOIN pg_catalog.pg_roles AS grantor_role
-                               ON grantor_role.oid=runtime_member.grantor
                             WHERE runtime_member.roleid=r.oid
                               AND NOT (
                                   member_role.rolname='neondb_owner'
-                                  AND grantor_role.rolname='cloud_admin'
                                   AND runtime_member.admin_option
                                   AND NOT runtime_member.inherit_option
                                   AND NOT runtime_member.set_option
