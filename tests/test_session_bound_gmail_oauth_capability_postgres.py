@@ -506,6 +506,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT after_select_denial")
 
     def test_session_bound_ticket_returns_owned_active_connection_and_is_single_use(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(f"SET ROLE {self.executor_role}")
         self.conn.execute(
             "SELECT set_config('app.user_id', %s, true), "
@@ -581,6 +582,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(delivery_count,1)
 
     def test_gmail_oauth_event_enqueue_is_atomic_with_ticket_consumption(self):
+        self._grant_gmail_processing_consent()
         schema = sql.Identifier(self.schema)
         self.conn.execute(sql.SQL("""
             CREATE FUNCTION {}.raise_on_gmail_delivery_insert()
@@ -620,6 +622,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0],0)
 
     def test_gmail_oauth_event_idempotency_reuses_only_exact_existing_event(self):
+        self._grant_gmail_processing_consent()
         idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
         payload = {
             "schema_version": 1,
@@ -664,6 +667,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0],1)
 
     def test_gmail_oauth_event_idempotency_conflict_rolls_back_ticket_consumption(self):
+        self._grant_gmail_processing_consent()
         idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
         self.conn.execute(
             sql.SQL("""
@@ -700,6 +704,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0],0)
 
     def test_gmail_oauth_event_requires_exact_readonly_scope_and_refresh_token(self):
+        self._grant_gmail_processing_consent()
         for savepoint, statement, params in (
             (
                 "wrong_scope",
@@ -774,6 +779,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
 
     def test_ticket_cannot_be_consumed_for_another_tenant_or_inactive_connection(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute("SAVEPOINT wrong_tenant")
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.RaiseException):
@@ -807,6 +813,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RELEASE SAVEPOINT inactive_connection")
 
     def test_expired_ticket_is_denied_without_consumption(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(
             sql.SQL("UPDATE {}.client_google_oauth_tickets SET created_at=NOW()-INTERVAL '2 minutes', expires_at=NOW()-INTERVAL '1 minute' WHERE ticket_hash=%s").format(
                 sql.Identifier(self.schema)
@@ -1198,6 +1205,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         return delivery_id, lease_token
 
     def test_gmail_worker_token_read_requires_live_gmail_delivery_lease(self):
+        self._grant_gmail_processing_consent()
         delivery_id, lease_token = self._create_gmail_event_delivery()
         self.conn.execute("SAVEPOINT valid_gmail_worker_read")
         self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
@@ -1223,6 +1231,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
 
     def test_gmail_worker_token_read_rejects_expired_wrong_consumer_and_wrong_payload(self):
+        self._grant_gmail_processing_consent()
         expired_id, expired_token = self._create_gmail_event_delivery(expired=True)
         wrong_consumer_id, wrong_consumer_token = self._create_gmail_event_delivery(
             consumer="analytics"
@@ -1250,6 +1259,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
 
     def test_gmail_worker_token_read_rejects_cross_tenant_and_wrong_lease(self):
+        self._grant_gmail_processing_consent()
         other_tenant_id = uuid.uuid4()
         delivery_id, lease_token = self._create_gmail_event_delivery(tenant_id=other_tenant_id)
         self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
@@ -1284,6 +1294,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
 
     def test_refresh_lease_is_exclusive_and_completion_preserves_refresh_token(self):
+        self._grant_gmail_processing_consent()
         # Make the access token eligible for refresh.
         self.conn.execute(
             sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
@@ -1325,6 +1336,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row,(b"refreshed-access-cipher",b"refresh-cipher"))
 
     def test_refresh_completion_rejects_stale_delivery_lease_and_wrong_provider_error(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(
             sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
                 sql.Identifier(self.schema)
@@ -1370,6 +1382,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row,("active",b"refresh-cipher"))
 
     def test_invalid_grant_marks_only_the_leased_connection_for_reauthorization(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(
             sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
                 sql.Identifier(self.schema)
