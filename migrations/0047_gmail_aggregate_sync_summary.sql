@@ -48,6 +48,7 @@ GRANT SELECT,INSERT,UPDATE ON public.gmail_sync_summaries
     TO kappa_oauth_capability_owner;
 
 GRANT DELETE ON public.gmail_sync_summaries TO kappa_oauth_capability_owner;
+GRANT SELECT (id) ON public.tenants TO kappa_oauth_capability_owner;
 
 CREATE OR REPLACE FUNCTION public.kappa_purge_gmail_summary_on_consent_event()
 RETURNS trigger
