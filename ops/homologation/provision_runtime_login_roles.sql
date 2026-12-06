@@ -30,6 +30,11 @@ BEGIN
             LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
             NOREPLICATION NOBYPASSRLS;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'kappa_gmail_integrations_runtime_login') THEN
+        CREATE ROLE kappa_gmail_integrations_runtime_login
+            LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+            NOREPLICATION NOBYPASSRLS;
+    END IF;
 END
 $$;
 
@@ -41,6 +46,8 @@ COMMENT ON ROLE kappa_otp_worker_runtime_login IS
     'Homologation runtime login. No direct table privileges or capability memberships until OTP worker capability contract is frozen.';
 COMMENT ON ROLE kappa_analytics_runtime_login IS
     'Homologation runtime login. No direct table privileges or capability memberships until analytics capability contract is frozen.';
+COMMENT ON ROLE kappa_gmail_integrations_runtime_login IS
+    'Homologation Gmail worker login. No password, direct table privileges or executor membership until migration 0047, CI, independent review and explicit release approval.';
 
 -- Expected postcondition: all four roles have LOGIN=true and all admin
 -- attributes false. No passwords, role memberships, direct table grants,
@@ -52,6 +59,7 @@ WHERE rolname IN (
     'kappa_web_runtime_login',
     'kappa_scheduler_runtime_login',
     'kappa_otp_worker_runtime_login',
-    'kappa_analytics_runtime_login'
+    'kappa_analytics_runtime_login',
+    'kappa_gmail_integrations_runtime_login'
 )
 ORDER BY rolname;
