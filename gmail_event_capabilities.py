@@ -14,6 +14,13 @@ def recover_exhausted(conn):
     ).fetchone()[0]
 
 
+def purge_expired_summaries(conn):
+    """Delete aggregate summaries whose approved 90-day retention has elapsed."""
+    return int(conn.execute(
+        "SELECT public.kappa_purge_expired_gmail_sync_summaries()"
+    ).fetchone()[0])
+
+
 def claim_one(conn):
     row = conn.execute(
         """SELECT delivery_id,event_id,lease_token,attempts,consumer_key,
