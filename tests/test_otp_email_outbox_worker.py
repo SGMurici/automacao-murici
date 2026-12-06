@@ -2,8 +2,10 @@
 import unittest
 from unittest.mock import patch
 
-import otp_email_outbox
 import otp_email_outbox_worker
+import otp_outbox_legacy_adapter
+
+otp_email_outbox = otp_outbox_legacy_adapter
 
 
 class Connection:
@@ -23,7 +25,7 @@ class OtpEmailOutboxWorkerTests(unittest.TestCase):
             patch.object(otp_email_outbox, "expire_due", return_value={"uncertain": 1, "failed": 2}),
             patch.object(otp_email_outbox, "claim_batch", return_value=[]),
         ):
-            stats = otp_email_outbox_worker.run_once(Connection)
+            stats = otp_outbox_legacy_adapter.run_worker(Connection)
         self.assertEqual(stats["uncertain"], 1)
         self.assertEqual(stats["failed"], 2)
 
@@ -54,10 +56,10 @@ class OtpEmailOutboxWorkerTests(unittest.TestCase):
                 side_effect=otp_email_outbox_worker.email_delivery.EmailDeliveryUncertain(),
             ) as send_email,
         ):
-            stats = otp_email_outbox_worker.run_once(Connection)
+            stats = otp_outbox_legacy_adapter.run_worker(Connection)
 
         send_email.assert_called_once()
-        mark_uncertain.assert_called_once_with(unittest.mock.ANY, job["challenge_id"], job["lease_token"])
+        mark_uncertain.assert_called_once_with(unittest.mock.ANY, job["challenge_id"], job["lease_token"], job["attempts"])
         mark_failure.assert_not_called()
         self.assertEqual(stats, {"claimed": 1, "sent": 0, "retrying": 0, "failed": 0, "uncertain": 1})
 
@@ -90,7 +92,7 @@ class OtpEmailOutboxWorkerTests(unittest.TestCase):
             ) as send_email,
         ):
             with self.assertRaisesRegex(RuntimeError, "database unavailable"):
-                otp_email_outbox_worker.run_once(Connection)
+                otp_outbox_legacy_adapter.run_worker(Connection)
 
         send_email.assert_called_once()
         mark_failure.assert_not_called()
@@ -123,7 +125,7 @@ class OtpEmailOutboxWorkerTests(unittest.TestCase):
                 side_effect=otp_email_outbox_worker.email_delivery.EmailDeliveryError(),
             ),
         ):
-            stats = otp_email_outbox_worker.run_once(Connection)
+            stats = otp_outbox_legacy_adapter.run_worker(Connection)
 
         mark_failure.assert_called_once_with(
             unittest.mock.ANY, job["challenge_id"], job["lease_token"],
@@ -153,7 +155,7 @@ class OtpEmailOutboxWorkerTests(unittest.TestCase):
             patch.object(otp_email_outbox, "mark_failure", return_value=True) as mark_failure,
             patch.object(otp_email_outbox_worker.email_delivery, "send_otp_email") as send_email,
         ):
-            stats = otp_email_outbox_worker.run_once(Connection)
+            stats = otp_outbox_legacy_adapter.run_worker(Connection)
 
         send_email.assert_not_called()
         mark_failure.assert_called_once_with(

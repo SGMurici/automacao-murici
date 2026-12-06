@@ -6,29 +6,125 @@ import sys
 import psycopg
 
 import email_delivery
-import otp_email_outbox
+import otp_email_outbox_capabilities as otp_email_outbox
 
+
+EXPECTED_OTP_RUNTIME_ROLE = "kappa_otp_worker_runtime_login"
+EXPECTED_OTP_RUNTIME_MEMBERSHIP = (
+    "kappa_otp_outbox_worker_executor|inherit=t|set=f|admin=f"
+)
+
+
+def connect_worker(database_url, *, require_tls=True):
+    """Connect only as the dedicated, non-admin OTP runtime principal.
+
+    TLS is required before the PostgreSQL authentication handshake. The
+    explicit opt-out is reserved for disposable localhost integration tests.
+    """
+    connect_options = {"connect_timeout": 10}
+    if require_tls:
+        connect_options["sslmode"] = "require"
+    conn = psycopg.connect(database_url, **connect_options)
+    try:
+        if require_tls and not getattr(getattr(conn, "info", None), "ssl_in_use", False):
+            raise RuntimeError("OTP worker database connection did not negotiate TLS")
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT session_user,
+                       current_user,
+                       r.rolcanlogin,
+                       r.rolsuper,
+                       r.rolcreatedb,
+                       r.rolcreaterole,
+                       r.rolreplication,
+                       r.rolbypassrls,
+                       r.rolinherit,
+                       COALESCE((
+                           SELECT pg_catalog.array_agg(
+                               pg_catalog.format(
+                                   '%s|inherit=%s|set=%s|admin=%s',
+                                   granted.rolname,
+                                   membership.inherit_option,
+                                   membership.set_option,
+                                   membership.admin_option
+                               )
+                               ORDER BY granted.rolname
+                           )
+                             FROM pg_catalog.pg_auth_members AS membership
+                             JOIN pg_catalog.pg_roles AS granted
+                               ON granted.oid = membership.roleid
+                            WHERE membership.member = r.oid
+                       ), ARRAY[]::text[]) AS memberships,
+                       COALESCE((
+                           SELECT NOT executor.rolcanlogin
+                              AND NOT executor.rolsuper
+                              AND NOT executor.rolcreatedb
+                              AND NOT executor.rolcreaterole
+                              AND NOT executor.rolreplication
+                              AND NOT executor.rolbypassrls
+                              AND NOT executor.rolinherit
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                    FROM pg_catalog.pg_auth_members AS nested
+                                   WHERE nested.member = executor.oid
+                              )
+                             FROM pg_catalog.pg_roles AS executor
+                            WHERE executor.rolname = 'kappa_otp_outbox_worker_executor'
+                       ), FALSE) AS executor_role_is_restricted
+                  FROM pg_catalog.pg_roles AS r
+                 WHERE r.rolname = session_user
+            """)
+            row = cur.fetchone()
+        if row is None:
+            raise RuntimeError("OTP worker database principal is missing")
+        (
+            session_user, current_user, can_login, is_superuser, can_createdb,
+            can_createrole, can_replication, bypass_rls, inherits,
+            memberships, executor_role_is_restricted,
+        ) = row
+        if (
+            session_user != EXPECTED_OTP_RUNTIME_ROLE
+            or current_user != EXPECTED_OTP_RUNTIME_ROLE
+            or not can_login
+            or is_superuser
+            or can_createdb
+            or can_createrole
+            or can_replication
+            or bypass_rls
+            or not inherits
+            or sorted(memberships or []) != [EXPECTED_OTP_RUNTIME_MEMBERSHIP]
+            or not executor_role_is_restricted
+        ):
+            raise RuntimeError("OTP worker database principal failed least-privilege validation")
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 def run_once(connection_factory, batch_size=1):
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size != 1:
+        raise ValueError("OTP worker processes exactly one claimed item per invocation")
+
+    outbox = otp_email_outbox
     stats = {"claimed": 0, "sent": 0, "retrying": 0, "failed": 0, "uncertain": 0}
     with connection_factory() as conn:
-        expired = otp_email_outbox.expire_due(conn)
+        expired = outbox.expire_due(conn)
         if isinstance(expired, dict):
             stats["uncertain"] += int(expired.get("uncertain", 0) or 0)
             stats["failed"] += int(expired.get("failed", 0) or 0)
-        jobs = otp_email_outbox.claim_batch(conn, batch_size)
+        jobs = outbox.claim_batch(conn, 1)
         conn.commit()
     stats["claimed"] = len(jobs)
 
     for job in jobs:
         # Decryption/configuration failures happen before SMTP dispatch and are safe to retry.
         try:
-            payload = otp_email_outbox.decrypt_payload(job["ciphertext"])
+            payload = outbox.decrypt_payload(job["ciphertext"])
             if payload["challenge_id"] != job["challenge_id"]:
-                raise otp_email_outbox.OutboxPayloadError("OTP challenge mismatch")
-        except otp_email_outbox.OutboxPayloadError:
+                raise outbox.OutboxPayloadError("OTP challenge mismatch")
+        except outbox.OutboxPayloadError:
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_failure(
+                finalized = outbox.mark_failure(
                     conn, job["challenge_id"], job["lease_token"],
                     job["attempts"], True, "payload_invalid",
                 )
@@ -36,9 +132,9 @@ def run_once(connection_factory, batch_size=1):
             if finalized:
                 stats["failed"] += 1
             continue
-        except otp_email_outbox.OutboxConfigurationError:
+        except outbox.OutboxConfigurationError:
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_failure(
+                finalized = outbox.mark_failure(
                     conn, job["challenge_id"], job["lease_token"],
                     job["attempts"], False, "configuration",
                 )
@@ -47,15 +143,15 @@ def run_once(connection_factory, batch_size=1):
                 stats["retrying"] += 1
             continue
 
-        # Commit dispatching before touching SMTP. An expired dispatching lease
-        # becomes uncertain and is never reclaimed for another send.
+        # Commit dispatching before touching SMTP. The database capability
+        # revalidates challenge state and lease/attempt ownership atomically.
         with connection_factory() as conn:
-            dispatching = otp_email_outbox.mark_dispatching(
-                conn, job["challenge_id"], job["lease_token"]
+            dispatching = outbox.mark_dispatching(
+                conn, job["challenge_id"], job["lease_token"], job["attempts"]
             )
             conn.commit()
         if not dispatching:
-            stats["uncertain"] += 1
+            # No SMTP call occurred; this is not an uncertain delivery.
             continue
 
         try:
@@ -65,8 +161,8 @@ def run_once(connection_factory, batch_size=1):
             )
         except email_delivery.EmailDeliveryUncertain:
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_uncertain(
-                    conn, job["challenge_id"], job["lease_token"]
+                finalized = outbox.mark_uncertain(
+                    conn, job["challenge_id"], job["lease_token"], job["attempts"]
                 )
                 conn.commit()
             if finalized:
@@ -76,7 +172,7 @@ def run_once(connection_factory, batch_size=1):
             # This exception is reserved for failures before SMTP DATA or an
             # explicit recipient refusal, where automatic retry cannot duplicate.
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_failure(
+                finalized = outbox.mark_failure(
                     conn, job["challenge_id"], job["lease_token"],
                     job["attempts"], False, "provider_transient",
                 )
@@ -87,8 +183,8 @@ def run_once(connection_factory, batch_size=1):
         except Exception:
             # Unknown send-phase failures are conservative: do not risk a duplicate.
             with connection_factory() as conn:
-                finalized = otp_email_outbox.mark_uncertain(
-                    conn, job["challenge_id"], job["lease_token"]
+                finalized = outbox.mark_uncertain(
+                    conn, job["challenge_id"], job["lease_token"], job["attempts"]
                 )
                 conn.commit()
             if finalized:
@@ -98,9 +194,9 @@ def run_once(connection_factory, batch_size=1):
         # If SMTP returned success but DB finalization fails, let the lease expire.
         # expire_due will mark it uncertain; this code must never schedule a retry.
         with connection_factory() as conn:
-            finalized = otp_email_outbox.mark_sent(
+            finalized = outbox.mark_sent(
                 conn, job["challenge_id"], job["lease_token"],
-                delivery["message_id"],
+                job["attempts"], delivery["message_id"],
             )
             conn.commit()
         if finalized:
@@ -109,13 +205,14 @@ def run_once(connection_factory, batch_size=1):
             stats["uncertain"] += 1
     return stats
 
+
 def main():
-    database_url = os.environ.get("DATABASE_URL")
+    database_url = os.environ.get("OTP_WORKER_DATABASE_URL")
     if not database_url:
-        print("DATABASE_URL não configurado.", file=sys.stderr)
+        print("OTP_WORKER_DATABASE_URL não configurado.", file=sys.stderr)
         return 2
     try:
-        result = run_once(lambda: psycopg.connect(database_url, connect_timeout=10))
+        result = run_once(lambda: connect_worker(database_url))
     except Exception:
         print("Falha ao executar worker de e-mail OTP.", file=sys.stderr)
         return 1

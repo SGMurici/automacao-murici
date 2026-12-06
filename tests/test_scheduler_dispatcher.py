@@ -1,18 +1,13 @@
-"""Tests for independent OTP and editorial scheduler dispatch."""
+"""Tests that web scheduling never executes the dedicated OTP worker."""
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 import app as application
 
 
 class SchedulerDispatcherTests(unittest.TestCase):
-    def test_runs_otp_before_cleanup_and_editorial(self):
+    def test_scheduler_delegates_otp_and_continues_cleanup_and_editorial(self):
         events = []
-
-        def otp(*args, **kwargs):
-            events.append("otp")
-            self.assertEqual(kwargs, {"batch_size": 1})
-            return {"claimed": 1, "sent": 1, "retrying": 0, "failed": 0}
 
         def cleanup():
             events.append("cleanup")
@@ -23,57 +18,19 @@ class SchedulerDispatcherTests(unittest.TestCase):
             return {"status": "publicado", "post_number": 12}
 
         with (
-            patch.object(application.otp_email_outbox_worker, "run_once", side_effect=otp),
             patch.object(application, "cleanup_expired_pending_signups", side_effect=cleanup),
             patch.object(application, "scheduler_publish_one", side_effect=publish),
         ):
             result = application.scheduler_run_cycle()
 
-        self.assertEqual(events, ["otp", "cleanup", "editorial"])
+        self.assertEqual(events, ["cleanup", "editorial"])
         self.assertEqual(result["status"], "publicado")
-        self.assertEqual(result["otp_delivery"]["sent"], 1)
+        self.assertEqual(result["otp_delivery"], {"status": "delegated_to_dedicated_worker"})
         self.assertEqual(result["pending_signup_cleanup"]["removed"], 2)
+        self.assertFalse(hasattr(application, "otp_email_outbox_worker"))
 
-    def test_uncertain_otp_delivery_is_reported_without_blocking_other_queues(self):
+    def test_cleanup_failure_does_not_block_editorial_or_otp_delegation(self):
         with (
-            patch.object(
-                application.otp_email_outbox_worker,
-                "run_once",
-                return_value={"claimed": 1, "sent": 0, "retrying": 0, "failed": 0, "uncertain": 1},
-            ),
-            patch.object(application, "cleanup_expired_pending_signups", return_value=0),
-            patch.object(application, "scheduler_publish_one", return_value={"status": "idle"}),
-        ):
-            result = application.scheduler_run_cycle()
-
-        self.assertEqual(result["status"], "idle")
-        self.assertEqual(result["otp_delivery"]["status"], "uncertain")
-        self.assertEqual(result["otp_delivery"]["uncertain"], 1)
-        self.assertEqual(result["pending_signup_cleanup"]["status"], "completed")
-
-    def test_otp_failure_does_not_block_editorial_or_cleanup(self):
-        with (
-            patch.object(
-                application.otp_email_outbox_worker,
-                "run_once",
-                side_effect=RuntimeError("database unavailable"),
-            ),
-            patch.object(application, "cleanup_expired_pending_signups", return_value=0),
-            patch.object(application, "scheduler_publish_one", return_value={"status": "idle"}),
-        ):
-            result = application.scheduler_run_cycle()
-
-        self.assertEqual(result["status"], "idle")
-        self.assertEqual(result["otp_delivery"], {"status": "error"})
-        self.assertEqual(result["pending_signup_cleanup"]["status"], "completed")
-
-    def test_cleanup_failure_does_not_block_otp_or_editorial(self):
-        with (
-            patch.object(
-                application.otp_email_outbox_worker,
-                "run_once",
-                return_value={"claimed": 0, "sent": 0, "retrying": 0, "failed": 0},
-            ),
             patch.object(
                 application,
                 "cleanup_expired_pending_signups",
@@ -84,16 +41,11 @@ class SchedulerDispatcherTests(unittest.TestCase):
             result = application.scheduler_run_cycle()
 
         self.assertEqual(result["status"], "idle")
-        self.assertEqual(result["otp_delivery"]["status"], "completed")
+        self.assertEqual(result["otp_delivery"], {"status": "delegated_to_dedicated_worker"})
         self.assertEqual(result["pending_signup_cleanup"], {"status": "error"})
 
-    def test_editorial_failure_preserves_otp_result(self):
+    def test_editorial_failure_preserves_otp_delegation_status(self):
         with (
-            patch.object(
-                application.otp_email_outbox_worker,
-                "run_once",
-                return_value={"claimed": 1, "sent": 1, "retrying": 0, "failed": 0},
-            ),
             patch.object(application, "cleanup_expired_pending_signups", return_value=0),
             patch.object(
                 application,
@@ -104,7 +56,7 @@ class SchedulerDispatcherTests(unittest.TestCase):
             result = application.scheduler_run_cycle()
 
         self.assertEqual(result["status"], "error")
-        self.assertEqual(result["otp_delivery"]["sent"], 1)
+        self.assertEqual(result["otp_delivery"], {"status": "delegated_to_dedicated_worker"})
 
     def test_scheduler_route_keeps_existing_uncertain_status_code(self):
         payload = {
@@ -112,7 +64,7 @@ class SchedulerDispatcherTests(unittest.TestCase):
             "mensagem": "Verifique o resultado externo antes de tentar novamente.",
             "queue_id": 17,
             "reconciliacao_manual": True,
-            "otp_delivery": {"status": "completed", "claimed": 0},
+            "otp_delivery": {"status": "delegated_to_dedicated_worker"},
             "pending_signup_cleanup": {"status": "completed", "removed": 0},
         }
         with (
@@ -123,7 +75,10 @@ class SchedulerDispatcherTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.get_json()["status"], "incerto")
-        self.assertEqual(response.get_json()["otp_delivery"]["status"], "completed")
+        self.assertEqual(
+            response.get_json()["otp_delivery"]["status"],
+            "delegated_to_dedicated_worker",
+        )
 
 
 if __name__ == "__main__":
