@@ -643,9 +643,9 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 sql.SQL("""
                     INSERT INTO {}.kappa_domain_events
                         (tenant_id,event_type,payload,idempotency_key)
-                    VALUES (%s,'gmail.connection.sync.requested','{}'::jsonb,'forged')
+                    VALUES (%s,'gmail.connection.sync.requested',%s::jsonb,'forged')
                 """).format(sql.Identifier(self.schema)),
-                (self.tenant_id,),
+                (self.tenant_id,"{}"),
             )
         self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
         self.conn.execute("RESET ROLE")
