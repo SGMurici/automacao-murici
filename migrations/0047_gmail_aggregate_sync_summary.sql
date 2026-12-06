@@ -74,6 +74,17 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $function$
 BEGIN
     IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status<>'active' THEN
+        UPDATE public.kappa_event_deliveries d
+           SET status='dead_letter',lease_token=NULL,lease_expires_at=NULL,
+               last_error_code='connection_inactive',updated_at=pg_catalog.now()
+          FROM public.kappa_domain_events e
+         WHERE d.event_id=e.id AND d.consumer_key='gmail_integrations'
+           AND d.status IN ('pending','processing')
+           AND e.tenant_id=NEW.tenant_id
+           AND e.event_type='gmail.connection.sync.requested'
+           AND e.payload->>'external_connection_id'=NEW.id::text;
+        DELETE FROM public.google_gmail_refresh_leases
+         WHERE external_connection_id=NEW.id;
         DELETE FROM public.gmail_sync_summaries
          WHERE external_connection_id=NEW.id;
     END IF;
