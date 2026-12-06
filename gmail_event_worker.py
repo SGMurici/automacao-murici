@@ -209,6 +209,9 @@ def run_once(connection_factory, *, token_encryption_key,
              google_client_id, google_client_secret):
     stats = {"claimed": 0, "processed": 0, "retrying": 0, "reauthorization": 0}
     with connection_factory() as conn:
+        # Retention is enforced by the database capability. Running it before
+        # queue work keeps expiry independent of whether a new message arrives.
+        capabilities.purge_expired_summaries(conn)
         capabilities.recover_exhausted(conn)
         delivery = capabilities.claim_one(conn)
         conn.commit()
