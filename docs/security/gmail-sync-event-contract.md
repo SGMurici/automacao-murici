@@ -1,0 +1,42 @@
+# Gmail synchronization event contract
+
+**Status:** Draft contract and pure validator. No producer, dispatcher, database migration, or runtime membership is included.
+
+## Event envelope
+
+The only supported event is:
+
+- Consumer: `gmail_integrations`
+- Type: `gmail.connection.sync.requested`
+- Payload schema version: `1`
+
+Version 1 payload:
+
+```json
+{
+  "schema_version": 1,
+  "external_connection_id": "UUID"
+}
+```
+
+The event row's `tenant_id` is authoritative. A producer must derive the tenant from the authenticated user's active connection; it must not accept a caller-selected tenant, user, account email, or label as authorization input. The payload intentionally contains no email address, message content, access token, or refresh token.
+
+## Validation and authorization boundaries
+
+`gmail_event_contract.py` validates the fixed consumer, exact event type, tenant UUID envelope, exact version-1 payload keys, and canonical connection UUID. Unknown versions, extra fields, and malformed values fail closed.
+
+This validation is not authorization. The database capabilities in migrations 0042/0043 remain authoritative: they match the claimed delivery lease, event row tenant, exact event type, payload connection ID, provider, purpose, active status, and exact Gmail readonly scope before returning token ciphertext or allowing refresh.
+
+## Processing rules for the future adapter
+
+1. Claim at most one item through the fixed `gmail_integrations` claim wrapper.
+2. Validate the complete envelope before any token operation.
+3. Use the event row tenant and connection ID only; never trust an email or tenant supplied by a caller.
+4. Bind token retrieval and refresh to the same live delivery lease.
+5. Persist a tenant-scoped, idempotent result before acknowledging.
+6. Retry transient failures with bounded error codes; do not acknowledge uncertain side effects.
+7. Acknowledge only after durable completion. Stale leases must not complete or acknowledge work.
+
+## Deliberate exclusions
+
+This contract does not publish events, query the database, decrypt tokens, call Gmail, persist messages, classify mail, acknowledge/retry deliveries, or change connection status. The producer must be added only after the exact event-outbox insertion contract and the OAuth completion transaction boundary are verified. Legacy fixed-account monitor routes remain unchanged and must not be used as authorization for customer Gmail connections.
