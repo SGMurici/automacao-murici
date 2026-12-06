@@ -284,6 +284,18 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
             ).format(sql.Identifier(cls.gmail_runtime_role))
         )
+        # Neon grants its administrative owner role to LOGIN roles with
+        # ADMIN OPTION but without INHERIT/SET. The worker must allow only
+        # this exact platform-managed membership, not arbitrary members.
+        cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
+        cls.conn.execute("CREATE ROLE cloud_admin NOLOGIN SUPERUSER")
+        cls.conn.execute("SET ROLE cloud_admin")
+        cls.conn.execute(
+            sql.SQL(
+                "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
+            ).format(sql.Identifier(cls.gmail_runtime_role))
+        )
+        cls.conn.execute("RESET ROLE")
         cls.conn.commit()
         cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
             DATABASE_URL,
@@ -299,9 +311,16 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                     sql.Identifier(cls.gmail_runtime_role)
                 )
             )
+            cls.conn.execute(
+                sql.SQL("REVOKE {} FROM neondb_owner").format(
+                    sql.Identifier(cls.gmail_runtime_role)
+                )
+            )
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(
                 sql.Identifier(cls.gmail_runtime_role)
             ))
+            cls.conn.execute("DROP ROLE IF EXISTS neondb_owner")
+            cls.conn.execute("DROP ROLE IF EXISTS cloud_admin")
             cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(
                 sql.Identifier(cls.schema)
             ))
