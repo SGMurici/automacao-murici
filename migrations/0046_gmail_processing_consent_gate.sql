@@ -248,12 +248,33 @@ BEGIN
         OWNER TO kappa_oauth_capability_owner;
     ALTER FUNCTION public.kappa_record_gmail_processing_consent_for_session(text,uuid,text)
         OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_read_google_gmail_tokens_for_delivery(bigint,uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_acquire_google_gmail_refresh_lease(bigint,uuid,uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_complete_google_gmail_refresh(bigint,uuid,uuid,uuid,timestamptz,bytea,bytea,timestamptz)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_mark_google_gmail_reauthorization_required(bigint,uuid,uuid,uuid,timestamptz,text)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)
+        OWNER TO kappa_oauth_capability_owner;
     IF NOT is_superuser THEN
         EXECUTE 'REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner';
         EXECUTE 'REVOKE kappa_oauth_capability_owner FROM '||pg_catalog.quote_ident(CURRENT_USER);
     END IF;
 END;
 $$;
+
+ALTER FUNCTION public.kappa_read_google_gmail_tokens_for_delivery(bigint,uuid,uuid)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.kappa_acquire_google_gmail_refresh_lease(bigint,uuid,uuid,uuid)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.kappa_complete_google_gmail_refresh(bigint,uuid,uuid,uuid,timestamptz,bytea,bytea,timestamptz)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.kappa_mark_google_gmail_reauthorization_required(bigint,uuid,uuid,uuid,timestamptz,text)
+    OWNER TO CURRENT_USER;
+ALTER FUNCTION public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)
+    OWNER TO CURRENT_USER;
 
 CREATE OR REPLACE FUNCTION public.kappa_read_google_gmail_tokens_for_delivery(
     p_delivery_id bigint,
