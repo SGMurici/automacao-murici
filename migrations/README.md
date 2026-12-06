@@ -89,6 +89,8 @@ This directory is now the canonical source location. It is **not yet a blanket a
 - It depends on the existing OAuth owner/executor roles and the client-scoped Google OAuth state table from the recovered schema.
 - PostgreSQL integration tests apply the migration in a disposable schema and SET ROLE to real NOLOGIN executor/owner roles.
 
+**Schema provenance blocker:** the recovered migration directory contains references to `client_google_oauth_states` and `client_google_oauth_tickets` in 0030/0034/0028, but the original `CREATE TABLE` source for those Google tables was not found in the recovered migration files or repository tree. The PostgreSQL test currently creates a minimal fixture matching the columns consumed by the capabilities; it does not prove that the real homologation catalog has identical constraints, indexes, RLS or ACLs. Before any application, recover/inspect the exact table DDL and compare catalog, constraints, ownership, grants and RLS. Do not treat the fixture test as schema-provenance validation.
+
 **Important limitation:** 0038 implements only Gmail state creation. It does not yet replace the GUC-based Gmail connection upsert, status read, token read, refresh, reauthorization or revocation capabilities; it does not create/consume the full OAuth ticket lifecycle or integrate the Flask callback. Therefore it is not safe to cut over Gmail runtime or merge/deploy as a complete feature. PR #41 remains Draft and no target database has been changed.
 
 ## Mandatory preflight before any database write
