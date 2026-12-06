@@ -35,11 +35,14 @@ HEX_TOKEN_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 GMAIL_PROCESSING_CONSENT_POLICY_VERSION = "gmail-message-processing-v1"
 GMAIL_PROCESSING_CONSENT_PURPOSE = "gmail_message_processing"
 GMAIL_PROCESSING_CONSENT_SUMMARY = (
-    "Autoriza o KAPPA a ler mensagens da conta Gmail conectada, com escopo "
-    "somente leitura, para executar a sincronização e a triagem solicitadas "
-    "no aplicativo. O KAPPA não envia, altera ou exclui mensagens. A revogação "
-    "bloqueia novos acessos de processamento; desconectar a conta Google é "
-    "uma operação separada."
+    "Autoriza o KAPPA a ler até 20 mensagens da conta Gmail conectada, "
+    "filtradas para os últimos 30 dias, usando acesso somente leitura para "
+    "classificação local de assuntos de carreira. O KAPPA não envia, altera "
+    "ou exclui mensagens, não envia conteúdo a provedores externos de IA e "
+    "persiste somente contagens agregadas por categoria/prioridade — nunca "
+    "corpo, assunto, remetente, snippet ou identificadores das mensagens. "
+    "A revogação bloqueia novos acessos e apaga os resumos agregados; "
+    "desconectar a conta Google é uma operação separada."
 )
 
 
