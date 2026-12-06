@@ -202,7 +202,9 @@ def gmail_oauth_callback():
         returned_scope = token_data.get("scope")
         if (
             not isinstance(access_token, str) or not access_token
-            or not isinstance(refresh_token, str) or not refresh_token
+            or (refresh_token is not None and (
+                not isinstance(refresh_token, str) or not refresh_token
+            ))
             or isinstance(expires_in, bool) or not isinstance(expires_in, int)
             or not 60 <= expires_in <= 86400
             or not isinstance(returned_scope, str)
@@ -213,7 +215,10 @@ def gmail_oauth_callback():
         account_email = _gmail_profile(access_token)
         cipher = _fernet()
         access_ciphertext = cipher.encrypt(access_token.encode("utf-8"))
-        refresh_ciphertext = cipher.encrypt(refresh_token.encode("utf-8"))
+        refresh_ciphertext = (
+            cipher.encrypt(refresh_token.encode("utf-8"))
+            if refresh_token else None
+        )
         ticket = secrets.token_hex(32)
         connection_id = uuid.uuid4()
 
