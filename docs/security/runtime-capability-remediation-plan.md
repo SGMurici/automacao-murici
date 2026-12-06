@@ -168,6 +168,21 @@ Static review of `app.py` in the PR #34 snapshot found that the current legacy r
 
 Do not simply point the existing routes at the new wrappers or map a legacy account name to a tenant/user without an approved ownership model. Preserve the existing provider callback contracts while designing a tenant-bound migration path; no data migration or route switch is authorized by this finding.
 
+### 6.2 Authentication and ownership boundary in legacy routes
+
+The route guards are not interchangeable with bearer-session authentication:
+
+- `require_session_secret()` only verifies that `FLASK_SECRET_KEY` is configured. It does not authenticate an application user. The LinkedIn OAuth login/callback use this guard and a browser-session identifier; no `Authorization: Bearer` session is validated.
+- Google OAuth login additionally requires `PUBLISH_SECRET`, then the Flask session-secret check. This is a server secret plus browser continuity, not a user/tenant identity.
+- `/internal/gmail/triage/run` uses `GMAIL_MONITOR_SECRET` and reads the fixed server-owned `SG` and `Drive1` accounts. It deliberately returns aggregate-only results. It is a platform worker endpoint, not a user-authorized tenant integration.
+- `/analytics/prepare`, `/analytics/record`, and `/analytics/collect` use `PUBLISH_SECRET`; the automatic collector is feature-flagged off in the reviewed snapshot. These paths are not bearer-session/tenant scoped.
+- The new `/api/v1` authentication flow does validate Bearer sessions in Python, but that context is not propagated to the legacy OAuth or analytics routes.
+
+Therefore, do not retrofit user/tenant-owned OAuth connections by merely adding a caller-supplied user ID or by mapping `SG`, `Drive1`, or `Drive5` to a tenant. There are two distinct ownership models to settle:
+1. **User/tenant-owned connection:** require a validated Bearer session, derive the user and active tenant membership from the session hash inside the SQL capability, and store tokens in `external_connections` under that derived principal.
+2. **Platform-owned service account:** retain a separate non-user workload principal and narrowly scoped service capability for fixed server accounts; do not model these as a user's OAuth connection or grant a user runtime role access to them.
+
+The Gmail monitor and current LinkedIn/Google account labels appear to follow the platform-owned model in the reviewed code. A product/architecture decision is required before migration: which accounts are genuinely personal/tenant connections, which remain platform-owned, and whether both models must coexist. No route cutover, token migration, or role grant is authorized by this inventory.
 ## 7. Consent-event semantics
 
 The schema value `acknowledged` represents receipt/awareness, not affirmative consent. Do not map it to `granted` or use it as authorization for processing.
