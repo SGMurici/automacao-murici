@@ -158,7 +158,7 @@ class GmailOAuthAdapterTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
-        self.assertEqual(body["status"], "gmail_autorizado")
+        self.assertEqual(body["status"], "gmail_authorizado")
         self.assertEqual(body["account"], "customer@example.com")
         self.assertEqual(body["completion_ticket"], "b" * 64)
         self.assertEqual(body["scope"], [gmail_oauth.GMAIL_SCOPE])
