@@ -96,7 +96,7 @@ class FakeConnection:
 
 class OtpRuntimePrincipalTests(unittest.TestCase):
     VALID_MEMBERSHIP = (
-        "kappa_otp_outbox_worker_executor|inherit=true|set=false|admin=false"
+        "kappa_otp_outbox_worker_executor|inherit=t|set=f|admin=f"
     )
 
     def _connection(self, **overrides):
