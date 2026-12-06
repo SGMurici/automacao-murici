@@ -17,6 +17,7 @@ on:
       - 'feat/**'
       - 'integration/**'
       - 'recovery/**'
+      - 'security/**'
 
 permissions:
   contents: read
