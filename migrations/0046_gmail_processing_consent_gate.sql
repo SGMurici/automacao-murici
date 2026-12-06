@@ -110,15 +110,36 @@ BEGIN
         RAISE EXCEPTION 'Active session and tenant membership required';
     END IF;
 
-    -- Serialize decisions for this user; the identity sequence then provides
-    -- a stable order for the append-only purpose-specific ledger.
+    -- Hold shared row locks against concurrent session revocation,
+    -- membership removal, and account suspension/deletion. Serialize consent
+    -- decisions per user with a transaction-scoped advisory lock.
+    SELECT s.user_id INTO v_locked_user
+      FROM public.auth_sessions s
+     WHERE s.token_hash=p_session_token_hash::char(64)
+       AND s.user_id=v_user_id AND s.revoked_at IS NULL
+       AND s.expires_at>pg_catalog.now()
+     FOR SHARE;
+    IF v_locked_user IS NULL THEN
+        RAISE EXCEPTION 'Active session required';
+    END IF;
     SELECT u.id INTO v_locked_user
       FROM public.app_users u
      WHERE u.id=v_user_id AND u.status='active' AND u.deleted_at IS NULL
-     FOR UPDATE;
+     FOR SHARE;
     IF v_locked_user IS NULL THEN
         RAISE EXCEPTION 'Active user required';
     END IF;
+    SELECT m.user_id INTO v_locked_user
+      FROM public.tenant_memberships m
+     WHERE m.user_id=v_user_id AND m.tenant_id=v_tenant_id
+       AND m.status='active'
+     FOR SHARE;
+    IF v_locked_user IS NULL THEN
+        RAISE EXCEPTION 'Active tenant membership required';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(v_user_id::text,0)
+    );
 
     INSERT INTO public.consent_events
         (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
