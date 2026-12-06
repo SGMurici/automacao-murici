@@ -35,15 +35,18 @@ HEX_TOKEN_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 GMAIL_PROCESSING_CONSENT_POLICY_VERSION = "gmail-message-processing-v1"
 GMAIL_PROCESSING_CONSENT_PURPOSE = "gmail_message_processing"
 GMAIL_PROCESSING_CONSENT_SUMMARY = (
-    "Autoriza o KAPPA a ler até 20 mensagens da conta Gmail conectada, "
-    "filtradas para os últimos 30 dias, usando acesso somente leitura para "
-    "classificação local de assuntos de carreira. O KAPPA não envia, altera "
-    "ou exclui mensagens, não envia conteúdo a provedores externos de IA e "
-    "persiste somente contagens agregadas por categoria/prioridade — nunca "
-    "corpo, assunto, remetente, snippet ou identificadores das mensagens. "
-    "A revogação bloqueia novos acessos e apaga os resumos agregados; "
-    "desconectar a conta Google também revoga o consentimento de processamento. "
-    "O usuário pode excluir o resumo sem desconectar a conta."
+    "O escopo Google gmail.readonly permite tecnicamente leitura da caixa postal "
+    "inteira (mailbox-wide). O KAPPA limita cada entrega a até 20 mensagens "
+    "correspondentes aos últimos 30 dias; esses limites são controles internos "
+    "de minimização e não restrições impostas pelo Google. O acesso é somente "
+    "de leitura: o KAPPA não envia, altera ou exclui mensagens. Corpo, assunto, "
+    "remetente, snippet e identificadores são processados temporariamente, mas "
+    "não são persistidos nem enviados a provedores externos de IA. Persistem "
+    "somente contagens agregadas por categoria/prioridade e metadados mínimos; "
+    "os resumos expiram 90 dias após a última sincronização. Revogar o "
+    "consentimento interrompe o processamento e apaga os resumos; excluir o "
+    "resumo mantém a conta conectada; desconectar Google também revoga o "
+    "consentimento de processamento."
 )
 
 
