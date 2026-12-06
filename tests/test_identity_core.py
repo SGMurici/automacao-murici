@@ -114,7 +114,7 @@ class IdentitySessionTests(unittest.TestCase):
         ))
 
 
-    def test_resolve_session_tenant_context_derives_identity_and_locks_rows(self):
+    def test_resolve_session_tenant_context_derives_identity_without_mutating_rows(self):
         authenticated_at = datetime(2026, 12, 6, 10, 0, tzinfo=timezone.utc)
         conn = FakeConnection(one=("user-db", "tenant-db", "owner", authenticated_at))
         raw_token = "bearer-token-" + ("x" * 48)
