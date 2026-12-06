@@ -717,21 +717,22 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
     def test_connection_status_is_session_and_tenant_scoped_and_excludes_tokens(self):
         self.conn.execute(f"SET ROLE {self.executor_role}")
-        rows = self.conn.execute(
+        status_cursor = self.conn.execute(
             sql.SQL("""
                 SELECT external_connection_id,external_account_id,account_label,
                        granted_scopes,connection_status,token_expires_at,revoked_at,updated_at
                 FROM {}.kappa_read_google_gmail_connection_status_for_session(%s,%s)
             """).format(sql.Identifier(self.schema)),
             (self.token_hash,self.tenant_id),
-        ).fetchall()
+        )
+        rows = status_cursor.fetchall()
+        returned_columns = [column.name for column in status_cursor.description]
+        self.assertNotIn("access_token_ciphertext",returned_columns)
+        self.assertNotIn("refresh_token_ciphertext",returned_columns)
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0][0],self.connection_id)
         self.assertEqual(rows[0][1],"google-subject-1")
         self.assertEqual(rows[0][4],"active")
-        self.assertNotIn("access_token_ciphertext",[d.name for d in self.conn.execute(
-            "SELECT * FROM information_schema.columns WHERE table_name='external_connections'"
-        ).description or []])
         self.conn.execute("SAVEPOINT cross_tenant_status")
         with self.assertRaises(psycopg.errors.RaiseException):
             self.conn.execute(
