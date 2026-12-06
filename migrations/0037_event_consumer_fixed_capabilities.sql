@@ -10,6 +10,7 @@ DECLARE
     item text;
     member_role text;
     grantor_role text;
+    is_superuser boolean;
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles
@@ -81,6 +82,22 @@ BEGIN
             RAISE EXCEPTION 'Consumer executor % has an unexpected membership', item;
         END IF;
     END LOOP;
+
+    -- The fixed wrappers call generic capabilities owned by owner_role.
+    -- On managed Neon, the migration principal may have only the non-inheriting
+    -- cloud_admin membership. Add a temporary inheriting/SET-capable membership
+    -- before wrapper creation so PL/pgSQL validation and ALTER OWNER can succeed.
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname = CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format(
+            'GRANT %I TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            owner_role, CURRENT_USER
+        );
+        EXECUTE pg_catalog.format(
+            'GRANT CREATE ON SCHEMA public TO %I', owner_role
+        );
+    END IF;
 END;
 $kappa$;
 
@@ -531,8 +548,9 @@ BEGIN
     SELECT rolsuper INTO is_superuser
       FROM pg_catalog.pg_roles WHERE rolname = CURRENT_USER;
     IF NOT is_superuser THEN
-        EXECUTE pg_catalog.format('GRANT %I TO %I', owner_role, CURRENT_USER);
-        EXECUTE pg_catalog.format('GRANT CREATE ON SCHEMA public TO %I', owner_role);
+        -- Temporary owner membership and schema CREATE were granted before
+        -- wrapper creation; do not create a second membership here.
+        NULL;
     END IF;
 
     FOREACH item IN ARRAY ARRAY[
