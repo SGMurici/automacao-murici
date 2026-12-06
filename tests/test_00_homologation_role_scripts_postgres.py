@@ -1,0 +1,112 @@
+"""CI-only validation for the no-secret homologation role preparation scripts."""
+import os
+import unittest
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+
+
+DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = (
+    ROOT / "ops" / "homologation" / "provision_kappa_capability_roles.sql",
+    ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql",
+)
+ROLE_NAMES = (
+    "kappa_event_capability_owner",
+    "kappa_event_worker_executor",
+    "kappa_event_push_notifications_executor",
+    "kappa_event_calendar_sync_executor",
+    "kappa_event_gmail_integrations_executor",
+    "kappa_event_analytics_executor",
+    "kappa_event_lyla_assistant_executor",
+    "kappa_otp_outbox_capability_owner",
+    "kappa_otp_outbox_worker_executor",
+    "kappa_oauth_capability_owner",
+    "kappa_api_oauth_executor",
+    "kappa_web_runtime_login",
+    "kappa_scheduler_runtime_login",
+    "kappa_otp_worker_runtime_login",
+    "kappa_analytics_runtime_login",
+    "kappa_gmail_integrations_runtime_login",
+)
+
+
+@unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
+class HomologationRoleScriptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.conn = psycopg.connect(DATABASE_URL)
+        existing = cls.conn.execute(
+            "SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
+            (list(ROLE_NAMES),),
+        ).fetchall()
+        if existing:
+            cls.conn.close()
+            raise RuntimeError(
+                "Homologation role-script test requires a clean disposable PostgreSQL "
+                f"cluster; pre-existing roles: {[row[0] for row in existing]}"
+            )
+        for script in SCRIPTS:
+            cls.conn.execute(script.read_text(encoding="utf-8"), prepare=False)
+        cls.conn.commit()
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            for role_name in ROLE_NAMES:
+                cls.conn.execute(
+                    sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role_name))
+                )
+            cls.conn.commit()
+        finally:
+            cls.conn.close()
+
+    def test_capability_roles_are_nologin_noinherit_and_non_admin(self):
+        rows = self.conn.execute(
+            "SELECT rolname,rolcanlogin,rolinherit,rolsuper,rolcreatedb,"
+            "rolcreaterole,rolreplication,rolbypassrls "
+            "FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
+            (list(ROLE_NAMES[:11]),),
+        ).fetchall()
+        self.assertEqual(len(rows), 11)
+        for row in rows:
+            with self.subTest(role=row[0]):
+                self.assertEqual(row[1:], (False, False, False, False, False, False, False))
+
+    def test_runtime_logins_are_non_admin_and_have_no_password_or_membership(self):
+        rows = self.conn.execute(
+            "SELECT r.rolname,r.rolcanlogin,r.rolinherit,r.rolsuper,r.rolcreatedb,"
+            "r.rolcreaterole,r.rolreplication,r.rolbypassrls,r.rolpassword,"
+            "EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid) "
+            "FROM pg_catalog.pg_roles r WHERE r.rolname = ANY(%s)",
+            (list(ROLE_NAMES[11:]),),
+        ).fetchall()
+        self.assertEqual(len(rows), 5)
+        for row in rows:
+            with self.subTest(role=row[0]):
+                self.assertEqual(row[1:8], (True, True, False, False, False, False, False))
+                self.assertIsNone(row[8])
+                self.assertFalse(row[9])
+
+    def test_role_scripts_do_not_grant_table_privileges_or_memberships(self):
+        memberships = self.conn.execute(
+            "SELECT count(*) FROM pg_catalog.pg_auth_members "
+            "WHERE member IN (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = ANY(%s))",
+            (list(ROLE_NAMES),),
+        ).fetchone()[0]
+        self.assertEqual(memberships, 0)
+        direct_privileges = self.conn.execute(
+            """
+            SELECT count(*)
+              FROM information_schema.role_table_grants
+             WHERE grantee = ANY(%s)
+            """,
+            (list(ROLE_NAMES),),
+        ).fetchone()[0]
+        self.assertEqual(direct_privileges, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
