@@ -632,22 +632,22 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     def test_gmail_worker_rejects_escalating_neon_owner_membership_options(self):
         from gmail_event_worker_service import connect_worker
 
-        self.conn.execute(
-            sql.SQL(
-                "GRANT {} TO neondb_owner WITH INHERIT TRUE, SET TRUE, ADMIN TRUE"
-            ).format(sql.Identifier(self.gmail_runtime_role))
-        )
-        self.conn.commit()
+        with psycopg.connect(DATABASE_URL) as grant_conn:
+            grant_conn.execute(
+                sql.SQL(
+                    "GRANT {} TO neondb_owner WITH INHERIT TRUE, SET TRUE, ADMIN TRUE"
+                ).format(sql.Identifier(self.gmail_runtime_role))
+            )
         try:
             with self.assertRaisesRegex(RuntimeError, "least-privilege"):
                 connect_worker(self.gmail_runtime_conninfo, require_tls=False)
         finally:
-            self.conn.execute(
-                sql.SQL(
-                    "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
-                ).format(sql.Identifier(self.gmail_runtime_role))
-            )
-            self.conn.commit()
+            with psycopg.connect(DATABASE_URL) as grant_conn:
+                grant_conn.execute(
+                    sql.SQL(
+                        "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
+                    ).format(sql.Identifier(self.gmail_runtime_role))
+                )
 
     def test_gmail_worker_executor_stores_only_aggregate_summary_under_live_lease(self):
         delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
