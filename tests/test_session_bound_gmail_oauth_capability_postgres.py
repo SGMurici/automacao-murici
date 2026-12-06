@@ -488,6 +488,34 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT inactive_connection")
         self.conn.execute("RELEASE SAVEPOINT inactive_connection")
 
+    def test_expired_ticket_is_denied_without_consumption(self):
+        self.conn.execute(
+            sql.SQL("UPDATE {}.client_google_oauth_tickets SET expires_at=NOW()-INTERVAL '1 second' WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        )
+        self.conn.execute("SAVEPOINT expired_ticket")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.tenant_id,self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT expired_ticket")
+        self.conn.execute("RELEASE SAVEPOINT expired_ticket")
+        self.assertIsNone(
+            self.conn.execute(
+                sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.ticket_hash,),
+            ).fetchone()[0]
+        )
+
     def test_legacy_ticket_consumer_is_revoked_for_executor(self):
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
