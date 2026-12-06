@@ -46,7 +46,12 @@ def load_settings(environ=None):
 
 def connect_worker(database_url, *, require_tls=True):
     """Open a connection only as the exact restricted Gmail runtime login."""
-    conn = psycopg.connect(database_url, connect_timeout=10)
+    connect_options = {"connect_timeout": 10}
+    if require_tls:
+        # Require TLS during the handshake; post-connect inspection alone is too late
+        # because PostgreSQL credentials could otherwise cross a plaintext channel.
+        connect_options["sslmode"] = "require"
+    conn = psycopg.connect(database_url, **connect_options)
     try:
         if require_tls and not getattr(getattr(conn, "info", None), "ssl_in_use", False):
             raise RuntimeError("Gmail worker database connection must use TLS")
