@@ -78,6 +78,23 @@ The read-only check also found the current `consent_events_decision_check` allow
 
 This directory is now the canonical source location. It is **not yet a blanket approval to apply 0016–0035**. The exact target branch, existing schema, role memberships, ownership, ACLs, RLS/context model, and rollback plan must be validated first.
 
+## Forward security correction 0038 — Gmail session-bound state creation (Draft)
+
+`0038_google_gmail_session_bound_oauth_capability.sql` is a new forward-only capability proposal. It does not rewrite recovered migrations 0030, 0034 or 0035.
+
+- It resolves the user and active tenant membership from `auth_sessions.token_hash`, `app_users`, and `tenant_memberships`; the tenant argument is only a selector.
+- It requires an active, non-deleted user, non-revoked/unexpired session, active membership, and `authenticated_at` within 15 minutes.
+- The runtime executor receives only the fixed-purpose `gmail_read` state-creation wrapper. The internal resolver and protected tables are not directly accessible to that executor.
+- It revokes the legacy GUC-authorized `kappa_create_google_oauth_state` function from the API executor.
+- `0039_google_gmail_session_bound_ticket_consumption.sql` adds a session-bound, single-use ticket consumer that derives the principal from the Bearer hash and requires an active `gmail_read` connection; it revokes the old consumer that accepted caller-supplied user/tenant IDs.
+- `0040_google_gmail_oauth_callback_completion.sql` provides PKCE-ciphertext-only state read and an atomic callback completion capability: it consumes the state, revalidates active user/membership, upserts the encrypted Gmail-read connection, and creates the one-time app ticket in the same transaction. It revokes the old state consumer that exposed user/tenant and PKCE in separate steps.
+- It depends on the existing OAuth owner/executor roles and the client-scoped Google OAuth state table from the recovered schema.
+- PostgreSQL integration tests apply the migration in a disposable schema and SET ROLE to real NOLOGIN executor/owner roles.
+
+**Schema provenance note:** the recovered migration directory references `client_google_oauth_states` and `client_google_oauth_tickets` in 0030/0034/0028, but their original `CREATE TABLE` source was not found in the recovered migration files or repository tree. A read-only catalog inspection of homologation branch `br-delicate-snow-b6qpdscm` in project `sweet-dust-48417314` retrieved the current columns, indexes and constraints for both tables and `external_connections`; the 0038 test fixture now mirrors the observed Google state table columns, membership/provider checks, foreign keys and expiry constraint. On that branch, these tables are owned by `neondb_owner`, RLS and FORCE RLS are disabled, and ACLs show owner-only table access. This catalog observation is branch-specific and does not restore missing source provenance or prove production equivalence. Before any application, compare the exact target branch's catalog, ownership, grants and RLS. Do not infer production state from the disposable homologation branch.
+
+**Important limitation:** 0038–0040 implement the database capabilities for Gmail state creation, PKCE read, atomic callback completion and ticket consumption. They do not yet replace the GUC-based Gmail connection status/token read, refresh, reauthorization or revocation capabilities, and they are not integrated into the Flask callback or Gmail worker. Do not cut over runtime or merge/deploy as a complete feature. Therefore it is not safe to cut over Gmail runtime or merge/deploy as a complete feature. PR #41 remains Draft and no target database has been changed.
+
 ## Mandatory preflight before any database write
 
 1. Confirm the target project and branch by ID and name.
