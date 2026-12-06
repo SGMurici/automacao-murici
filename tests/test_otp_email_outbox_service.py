@@ -95,32 +95,90 @@ class FakeConnection:
 
 
 class OtpRuntimePrincipalTests(unittest.TestCase):
-    def test_accepts_only_dedicated_non_admin_otp_login_with_exact_membership(self):
-        conn = FakeConnection((
-            "kappa_otp_worker_runtime_login",
-            "kappa_otp_worker_runtime_login",
-            True, False, False, False, False, True,
-            ["kappa_otp_outbox_worker_executor"],
-        ))
+    VALID_MEMBERSHIP = (
+        "kappa_otp_outbox_worker_executor|inherit=true|set=false|admin=false"
+    )
+
+    def _connection(self, **overrides):
+        values = {
+            "session_user": "kappa_otp_worker_runtime_login",
+            "current_user": "kappa_otp_worker_runtime_login",
+            "can_login": True,
+            "is_superuser": False,
+            "can_createdb": False,
+            "can_createrole": False,
+            "can_replication": False,
+            "bypass_rls": False,
+            "inherits": True,
+            "memberships": [self.VALID_MEMBERSHIP],
+            "executor_safe": True,
+        }
+        values.update(overrides)
+        return FakeConnection(tuple(values.values()))
+
+    def _connect(self, conn):
         with unittest.mock.patch.object(
             otp_email_outbox_worker.psycopg, "connect", return_value=conn
         ):
-            self.assertIs(
-                otp_email_outbox_worker.connect_worker("postgresql://dedicated"),
-                conn,
-            )
+            return otp_email_outbox_worker.connect_worker("postgresql://dedicated")
+
+    def test_accepts_only_dedicated_login_with_exact_non_escalating_membership(self):
+        conn = self._connection()
+        self.assertIs(self._connect(conn), conn)
         self.assertFalse(conn.closed)
 
     def test_rejects_owner_or_admin_connection_and_closes_it(self):
-        conn = FakeConnection((
-            "neondb_owner", "neondb_owner", True, True, True, True, True, True,
-            ["neon_superuser"],
-        ))
-        with unittest.mock.patch.object(
-            otp_email_outbox_worker.psycopg, "connect", return_value=conn
-        ):
-            with self.assertRaisesRegex(RuntimeError, "least-privilege"):
-                otp_email_outbox_worker.connect_worker("postgresql://owner")
+        conn = self._connection(
+            session_user="neondb_owner",
+            current_user="neondb_owner",
+            is_superuser=True,
+            can_createdb=True,
+            can_createrole=True,
+            can_replication=True,
+            bypass_rls=True,
+            memberships=["neon_superuser|inherit=true|set=true|admin=true"],
+        )
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            self._connect(conn)
+        self.assertTrue(conn.closed)
+
+    def test_rejects_membership_that_allows_set_role(self):
+        conn = self._connection(memberships=[
+            "kappa_otp_outbox_worker_executor|inherit=true|set=true|admin=false"
+        ])
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            self._connect(conn)
+        self.assertTrue(conn.closed)
+
+    def test_rejects_membership_with_admin_option(self):
+        conn = self._connection(memberships=[
+            "kappa_otp_outbox_worker_executor|inherit=true|set=false|admin=true"
+        ])
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            self._connect(conn)
+        self.assertTrue(conn.closed)
+
+    def test_rejects_membership_without_inherit(self):
+        conn = self._connection(memberships=[
+            "kappa_otp_outbox_worker_executor|inherit=false|set=false|admin=false"
+        ])
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            self._connect(conn)
+        self.assertTrue(conn.closed)
+
+    def test_rejects_executor_role_with_escalation_or_nested_membership(self):
+        conn = self._connection(executor_safe=False)
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            self._connect(conn)
+        self.assertTrue(conn.closed)
+
+    def test_rejects_unexpected_direct_memberships(self):
+        conn = self._connection(memberships=[
+            self.VALID_MEMBERSHIP,
+            "kappa_web_executor|inherit=true|set=false|admin=false",
+        ])
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            self._connect(conn)
         self.assertTrue(conn.closed)
 
 
