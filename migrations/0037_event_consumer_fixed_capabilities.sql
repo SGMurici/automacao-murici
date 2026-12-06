@@ -478,6 +478,27 @@ GRANT USAGE ON SCHEMA public TO
     kappa_event_analytics_executor,
     kappa_event_lyla_assistant_executor;
 
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery_push_notifications(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery_push_notifications(bigint, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery_push_notifications(bigint, uuid, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases_push_notifications() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery_calendar_sync(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery_calendar_sync(bigint, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery_calendar_sync(bigint, uuid, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases_calendar_sync() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery_gmail_integrations(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery_gmail_integrations(bigint, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery_gmail_integrations(bigint, uuid, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases_gmail_integrations() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery_analytics(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery_analytics(bigint, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery_analytics(bigint, uuid, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases_analytics() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery_lyla_assistant(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery_lyla_assistant(bigint, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery_lyla_assistant(bigint, uuid, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases_lyla_assistant() FROM PUBLIC;
+
 GRANT EXECUTE ON FUNCTION public.kappa_claim_event_delivery_push_notifications(integer) TO kappa_event_push_notifications_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_ack_event_delivery_push_notifications(bigint, uuid) TO kappa_event_push_notifications_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_retry_event_delivery_push_notifications(bigint, uuid, integer, text) TO kappa_event_push_notifications_executor;
