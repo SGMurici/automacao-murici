@@ -7,7 +7,7 @@ The backend has one provider-agnostic OTP lifecycle in \`otp_core.py\`. Email si
 ## Unified challenge lifecycle
 
 1. Normalize the identity with \`identity_lookup.normalize_identity\` and derive its lookup key with \`identity_lookup.hash_identity_lookup\`. Persist only the keyed digest in identity and challenge lookup columns; keep the encrypted identity value separately.
-2. Reserve resend quota in the existing shared \`otp_request_limits\` table using \`otp_core.reserve_otp_request_slot\`. The current HTTP routes reserve identity and canonical client IP before generating a challenge. Device quota remains optional and is not currently applied; no hardware fingerprint is collected.
+2. Reserve resend quota in the existing shared \`otp_request_limits\` table using \`otp_core.reserve_otp_request_slot\`. The current HTTP routes reserve identity and canonical client IP before generating a challenge; when an app-generated opaque device ID is supplied, the optional device bucket is also applied. No hardware fingerprint is collected.
 3. Create the challenge with \`otp_core.create_otp_challenge\`. It generates an eight-digit code and stores only HMAC-SHA-256 bound to challenge ID and purpose. The raw code is returned once to the private delivery adapter.
 4. The adapter sends the message over authenticated TLS. Never log, persist in plaintext, return to the browser, or include the code in analytics.
 5. Finalize delivery with \`otp_core.mark_otp_delivery\`. A confirmed send records delivery metadata and cooldown; a failed delivery consumes the challenge so an undelivered code cannot later be used.

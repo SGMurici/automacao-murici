@@ -112,3 +112,12 @@ SMTP is not an exactly-once transport. If the connection drops during message su
 The worker therefore commits an outbox `dispatching` state before SMTP. An ambiguous outcome is recorded as `uncertain`, not retried. The encrypted code payload is erased and the associated OTP challenge is consumed, so a possibly delivered code cannot be used. The user must request a new challenge after the normal rate-limit cooldown. This deliberately favors avoiding duplicate messages and invalid/late-code confusion over silently retrying an unknown delivery.
 
 A worker crash after entering `dispatching`, or a database failure after SMTP reports success but before the result is committed, also resolves to `uncertain` when the lease expires. Monitoring must alert on the worker's non-zero exit and uncertain counter.
+
+
+## Consent ledger and revocation boundary
+
+Migration `0045_consent_events_append_only.sql` makes consent decisions append-only: a changed decision is a new row (`granted`, `denied`, or `revoked`), never an UPDATE. Direct DELETE/TRUNCATE is rejected; deleting the parent user may still cascade-clean that user's personal consent rows.
+
+The current API records the Terms of Service grant after successful signup and records privacy-notice acknowledgement as an audit event. It does **not** yet expose an authenticated consent read/revocation endpoint, calculate the effective current decision, or enforce a consent gate in Gmail/AI processing. Signup acceptance and privacy-notice acknowledgement must not be treated as consent to process Gmail message content.
+
+Before Gmail triage or AI classification is enabled, define the purpose-specific legal basis/policy version, exact data-processing scope, retention, revocation semantics, and how each worker checks the latest effective decision before reading or processing messages. Revocation must stop future processing and be auditable; disconnecting Google OAuth is a separate operation.
