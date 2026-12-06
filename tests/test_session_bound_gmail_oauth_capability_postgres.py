@@ -455,6 +455,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(delivery, ("dead_letter", None, None, "consent_revoked"))
 
     def test_gmail_consent_cannot_be_recorded_for_another_tenant(self):
+        self.conn.execute("SAVEPOINT cross_tenant_consent")
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.RaiseException):
             self.conn.execute(
@@ -465,7 +466,8 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 """).format(sql.Identifier(self.schema)),
                 (self.token_hash, self.other_tenant_id),
             )
-        self.conn.execute("RESET ROLE")
+        self.conn.execute("ROLLBACK TO SAVEPOINT cross_tenant_consent")
+        self.conn.execute("RELEASE SAVEPOINT cross_tenant_consent")
         self.assertEqual(
             self.conn.execute(
                 sql.SQL("SELECT count(*) FROM {}.consent_events").format(
@@ -476,6 +478,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         )
 
     def test_oauth_ticket_completion_fails_closed_without_processing_consent(self):
+        self.conn.execute("SAVEPOINT missing_gmail_consent")
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.RaiseException):
             self.conn.execute(
@@ -485,7 +488,8 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 """).format(sql.Identifier(self.schema)),
                 (self.token_hash, self.tenant_id, self.ticket_hash),
             )
-        self.conn.execute("RESET ROLE")
+        self.conn.execute("ROLLBACK TO SAVEPOINT missing_gmail_consent")
+        self.conn.execute("RELEASE SAVEPOINT missing_gmail_consent")
         self.assertIsNone(self.conn.execute(
             sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
                 sql.Identifier(self.schema)
