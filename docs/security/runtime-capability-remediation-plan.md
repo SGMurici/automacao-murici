@@ -209,6 +209,18 @@ The product owner approved the following direction on 2026-12-06:
 
 These are approved product/architecture contracts, not authorization to apply migrations, grant runtime roles, migrate tokens, activate workers, change secrets, or deploy. Each implementation still requires static review, disposable PostgreSQL tests, negative role/tenant tests, target-schema reconciliation and release approval.
 
+### 6.2.2 Gmail session-bound database capability slice (PR #41)
+
+PR #41 adds forward-only migrations 0038–0040:
+
+- **0038:** session-bound `gmail_read` OAuth state creation; validates bearer-session hash, active user, active membership, unexpired/non-revoked session and recent authentication (15 minutes). Revokes the old GUC-based state creator from PUBLIC/API executor.
+- **0039:** session-bound, single-use Gmail completion-ticket consumption; derives user/tenant from session, requires matching active `gmail_read` connection and revokes the old ticket consumer that accepted caller-supplied user/tenant IDs.
+- **0040:** PKCE-only state read (ciphertext only) and atomic callback completion. The callback completion consumes state, checks active owner/membership, enforces exactly `gmail.readonly`, requires encrypted access/refresh tokens, upserts the Gmail connection and creates the one-time ticket in one transaction. Revokes the old state consumer that returned user/tenant/PKCE in separate steps.
+
+GitHub Actions run `47665391854` passed on exact code HEAD `044bfa28add61a654f03c884c035dcca79701259`: Python compile and **301 tests** passed, including real-role PostgreSQL integration for forged GUCs, tenant isolation, session freshness/revocation/expiry, PKCE read, atomic completion, replay and ticket consumption.
+
+**Not a release-ready integration:** Flask/Google OAuth route does not yet call these capabilities; Google PKCE challenge/exchange adapter is not implemented; Gmail connection status/token read, refresh, reauthorization, revocation and worker access remain. No migration was applied to Neon. Original CREATE TABLE sources for Google state/ticket tables are absent from recovered migration files; homologation catalog was inspected read-only and the test fixture mirrors its observed schema, but the exact target branch must be reconciled before application.
+
 ### 6.3 OAuth lifecycle capability gaps (migrations 0030–0035)
 
 Further static review of the recovered SQL sources found that the tenant OAuth lifecycle is not yet a complete, session-authenticated path:
