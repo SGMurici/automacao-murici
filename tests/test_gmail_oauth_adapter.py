@@ -230,6 +230,9 @@ class GmailOAuthAdapterTests(unittest.TestCase):
             body["current_policy_version"],
             gmail_oauth.GMAIL_PROCESSING_CONSENT_POLICY_VERSION,
         )
+        self.assertIn("mailbox-wide", body["consent_summary"])
+        self.assertIn("não restrições impostas pelo Google", body["consent_summary"])
+        self.assertIn("90 dias", body["consent_summary"])
         self.assertNotIn("access_token", body)
         self.assertNotIn("refresh_token", body)
         statement, params = cursor.calls[0]
