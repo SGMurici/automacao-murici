@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = (
     ROOT / "migrations" / "0038_google_gmail_session_bound_oauth_capability.sql",
     ROOT / "migrations" / "0039_google_gmail_session_bound_ticket_consumption.sql",
+    ROOT / "migrations" / "0040_google_gmail_oauth_callback_completion.sql",
 )
 
 
@@ -177,11 +178,23 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             ) RETURNS TABLE(purpose varchar(24), external_connection_id uuid)
             LANGUAGE sql AS 'SELECT NULL::varchar(24), NULL::uuid WHERE false'
         """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE FUNCTION {}.kappa_consume_google_oauth_state(text)
+            RETURNS TABLE(
+                user_id uuid, tenant_id uuid, purpose varchar(24),
+                pkce_verifier_ciphertext bytea
+            )
+            LANGUAGE sql AS
+                'SELECT NULL::uuid,NULL::uuid,NULL::varchar(24),NULL::bytea WHERE false'
+        """).format(schema))
         cls.conn.execute(sql.SQL(
             "GRANT EXECUTE ON FUNCTION {}.kappa_create_google_oauth_state(text,uuid,uuid,text,bytea,integer) TO {}"
         ).format(schema, sql.Identifier(cls.executor_role)))
         cls.conn.execute(sql.SQL(
             "GRANT EXECUTE ON FUNCTION {}.kappa_consume_google_oauth_ticket(text,uuid,uuid) TO {}"
+        ).format(schema, sql.Identifier(cls.executor_role)))
+        cls.conn.execute(sql.SQL(
+            "GRANT EXECUTE ON FUNCTION {}.kappa_consume_google_oauth_state(text) TO {}"
         ).format(schema, sql.Identifier(cls.executor_role)))
 
         for migration in MIGRATIONS:
@@ -515,6 +528,141 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 (self.ticket_hash,),
             ).fetchone()[0]
         )
+
+    def test_callback_pkce_read_exposes_only_ciphertext_and_state_is_consumed_on_completion(self):
+        state_hash = hashlib.sha256(b"callback-state").hexdigest()
+        self.assertTrue(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        pkce = self.conn.execute(
+            sql.SQL("""
+                SELECT pkce_verifier_ciphertext
+                FROM {}.kappa_read_google_gmail_pkce_for_callback(%s)
+            """).format(sql.Identifier(self.schema)),
+            (state_hash,),
+        ).fetchone()[0]
+        self.assertEqual(pkce,b"encrypted-pkce-verifier")
+
+        ticket_hash = hashlib.sha256(b"callback-ticket").hexdigest()
+        new_connection_id = uuid.uuid4()
+        self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                    %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                )
+            """).format(sql.Identifier(self.schema)),
+            (
+                state_hash,ticket_hash,new_connection_id,"google-subject-2",
+                "customer@gmail.com",
+                ["https://www.googleapis.com/auth/gmail.readonly"],
+                b"new-access-cipher",b"new-refresh-cipher",
+            ),
+        )
+        self.conn.execute("RESET ROLE")
+
+        state_consumed = self.conn.execute(
+            sql.SQL("SELECT consumed_at IS NOT NULL FROM {}.client_google_oauth_states WHERE state_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (state_hash,),
+        ).fetchone()[0]
+        connection = self.conn.execute(
+            sql.SQL("""
+                SELECT id,user_id,tenant_id,provider,connection_purpose,status
+                FROM {}.external_connections WHERE external_account_id='google-subject-2'
+            """).format(sql.Identifier(self.schema))
+        ).fetchone()
+        ticket = self.conn.execute(
+            sql.SQL("""
+                SELECT user_id,tenant_id,purpose,external_connection_id,external_provider
+                FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s
+            """).format(sql.Identifier(self.schema)),
+            (ticket_hash,),
+        ).fetchone()
+        self.assertTrue(state_consumed)
+        self.assertEqual(connection,(
+            new_connection_id,self.user_id,self.tenant_id,"google_gmail","gmail_read","active"
+        ))
+        self.assertEqual(ticket,(
+            self.user_id,self.tenant_id,"gmail_read",new_connection_id,"google_gmail"
+        ))
+
+    def test_callback_completion_replay_is_denied_and_invalid_scope_does_not_consume_state(self):
+        state_hash = hashlib.sha256(b"callback-replay-state").hexdigest()
+        self.assertTrue(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+        ticket_hash = hashlib.sha256(b"callback-replay-ticket").hexdigest()
+        connection_id = uuid.uuid4()
+        args = (
+            state_hash,ticket_hash,connection_id,"google-subject-3","customer2@gmail.com",
+            ["https://www.googleapis.com/auth/gmail.readonly"],
+            b"access-cipher",b"refresh-cipher",
+        )
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                    %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                )
+            """).format(sql.Identifier(self.schema)),
+            args,
+        )
+        self.conn.execute("SAVEPOINT callback_replay")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                        %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                    )
+                """).format(sql.Identifier(self.schema)),
+                args,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT callback_replay")
+        self.conn.execute("RELEASE SAVEPOINT callback_replay")
+        self.conn.execute("RESET ROLE")
+
+        invalid_state = hashlib.sha256(b"invalid-scope-state").hexdigest()
+        self.assertTrue(self._call_as_executor(invalid_state))
+        self.conn.execute("RESET ROLE")
+        self.conn.execute("SAVEPOINT invalid_scope")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                        %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                    )
+                """).format(sql.Identifier(self.schema)),
+                (
+                    invalid_state,hashlib.sha256(b"invalid-ticket").hexdigest(),uuid.uuid4(),
+                    "google-subject-4","customer3@gmail.com",
+                    ["https://www.googleapis.com/auth/gmail.send"],
+                    b"access-cipher",b"refresh-cipher",
+                ),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT invalid_scope")
+        self.conn.execute("RELEASE SAVEPOINT invalid_scope")
+        self.conn.execute("RESET ROLE")
+        self.assertIsNone(
+            self.conn.execute(
+                sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_states WHERE state_hash=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (invalid_state,),
+            ).fetchone()[0]
+        )
+
+    def test_legacy_state_consumer_is_revoked_for_executor(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.conn.execute(
+                sql.SQL("SELECT * FROM {}.kappa_consume_google_oauth_state(%s)").format(
+                    sql.Identifier(self.schema)
+                ),
+                (hashlib.sha256(b"legacy-state").hexdigest(),),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
 
     def test_legacy_ticket_consumer_is_revoked_for_executor(self):
         self.conn.execute(f"SET ROLE {self.executor_role}")
