@@ -355,6 +355,18 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0]
         return self.consent_sequence
 
+    def _call_as_api_executor(self, function_name, params):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        row = self.conn.execute(
+            sql.SQL("SELECT * FROM {}." + function_name + "(%s,%s" +
+                    (",%s" if len(params) == 3 else "") + ")").format(
+                sql.Identifier(self.schema)
+            ),
+            params,
+        ).fetchone()
+        self.conn.execute("RESET ROLE")
+        return row
+
     def _call_as_executor(self, state_hash, tenant_id=None):
         self.conn.execute(f"SET ROLE {self.executor_role}")
         self.conn.execute(
@@ -376,6 +388,115 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 b"encrypted-pkce-verifier",
             ),
         ).fetchone()[0]
+
+
+    def test_gmail_processing_consent_defaults_to_denied(self):
+        row = self._call_as_api_executor(
+            "kappa_read_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id),
+        )
+        self.assertEqual(row[0:2], (True, False))
+        self.assertIsNone(row[2])
+        self.assertIsNone(row[3])
+        self.assertIsNone(row[4])
+
+    def test_explicit_gmail_consent_grant_appends_and_enqueues(self):
+        row = self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "granted"),
+        )
+        self.assertEqual(row[0:2], ("granted", "gmail-message-processing-v1"))
+        self.assertEqual(row[4], 1)
+        self.assertIsNotNone(row[2])
+
+        status = self._call_as_api_executor(
+            "kappa_read_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id),
+        )
+        self.assertTrue(status[1])
+        self.assertEqual(status[2], "granted")
+        event = self.conn.execute(
+            sql.SQL("SELECT event_type,payload,idempotency_key FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()
+        self.assertEqual(event[0], "gmail.connection.sync.requested")
+        self.assertEqual(
+            event[1],
+            {"schema_version": 1, "external_connection_id": str(self.connection_id)},
+        )
+        self.assertEqual(
+            event[2],
+            "gmail-sync:" + str(self.connection_id) + ":" + str(row[2]),
+        )
+
+    def test_gmail_consent_revocation_appends_and_cancels_pending_delivery(self):
+        granted = self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "granted"),
+        )
+        revoked = self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "revoked"),
+        )
+        self.assertGreater(revoked[2], granted[2])
+        self.assertEqual(revoked[4], 1)
+        status = self._call_as_api_executor(
+            "kappa_read_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id),
+        )
+        self.assertFalse(status[1])
+        self.assertEqual(status[2], "revoked")
+        delivery = self.conn.execute(
+            sql.SQL("SELECT status,lease_token,lease_expires_at,last_error_code FROM {}.kappa_event_deliveries").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()
+        self.assertEqual(delivery, ("dead_letter", None, None, "consent_revoked"))
+
+    def test_gmail_consent_cannot_be_recorded_for_another_tenant(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT * FROM {}.kappa_record_gmail_processing_consent_for_session(
+                        %s,%s,'granted'
+                    )
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash, self.other_tenant_id),
+            )
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.consent_events").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_oauth_ticket_completion_fails_closed_without_processing_consent(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash, self.tenant_id, self.ticket_hash),
+            )
+        self.conn.execute("RESET ROLE")
+        self.assertIsNone(self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        ).fetchone()[0])
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0], 0)
 
     def test_valid_session_creates_gmail_read_state_despite_forged_gucs(self):
         state_hash = hashlib.sha256(b"state-one").hexdigest()
