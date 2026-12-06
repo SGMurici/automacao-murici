@@ -16,6 +16,12 @@ GRANT SELECT (id,event_id,consumer_key,status,lease_token,lease_expires_at)
     ON public.kappa_event_deliveries TO kappa_oauth_capability_owner;
 GRANT SELECT (id,user_id,tenant_id,provider,connection_purpose,status,granted_scopes,refresh_token_ciphertext)
     ON public.external_connections TO kappa_oauth_capability_owner;
+GRANT SELECT (token_hash,user_id,expires_at,revoked_at)
+    ON public.auth_sessions TO kappa_oauth_capability_owner;
+GRANT SELECT (id,status,deleted_at)
+    ON public.app_users TO kappa_oauth_capability_owner;
+GRANT SELECT (tenant_id,user_id,status)
+    ON public.tenant_memberships TO kappa_oauth_capability_owner;
 GRANT DELETE ON public.google_gmail_refresh_leases TO kappa_oauth_capability_owner;
 
 CREATE OR REPLACE FUNCTION public.kappa_current_gmail_processing_consent_sequence(
@@ -67,7 +73,7 @@ BEGIN
     SELECT true,
            COALESCE(latest.decision='granted'
                     AND latest.policy_version='gmail-message-processing-v1',false),
-           latest.decision,latest.policy_version,latest.event_sequence,latest.decided_at
+           latest.decision::text,latest.policy_version::text,latest.event_sequence,latest.decided_at
       FROM (SELECT 1) seed
       LEFT JOIN LATERAL (
           SELECT ce.decision,ce.policy_version,ce.event_sequence,ce.decided_at
