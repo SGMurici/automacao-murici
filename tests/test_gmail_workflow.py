@@ -478,5 +478,19 @@ class GmailWorkflowTests(unittest.TestCase):
         self.assertNotIn("contato_recrutador", result["categories"])
 
 
+    def test_customer_mailbox_can_enable_career_triage_without_static_account_allowlist(self):
+        result = gmail_workflow.classify_message(
+            subject="Convite para entrevista",
+            sender="recrutamento@example.com",
+            body="Vamos agendar uma entrevista para a vaga.",
+            account="customer",
+            career_mode=True,
+        )
+        self.assertIn("entrevista", result["categories"])
+        self.assertTrue(result["requires_human_review"])
+        self.assertFalse(result["external_action_allowed"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
