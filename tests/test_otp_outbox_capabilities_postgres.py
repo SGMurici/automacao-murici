@@ -120,6 +120,7 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         for function in FUNCTIONS:
             cls.admin.execute(f"DROP FUNCTION IF EXISTS {function} CASCADE")
         cls.admin.execute("DROP TABLE IF EXISTS public.otp_email_outbox CASCADE")
+        cls.admin.execute(f"REVOKE USAGE ON SCHEMA public FROM {EXECUTOR_ROLE}, {OWNER_ROLE}")
         cls.admin.execute("DROP TABLE IF EXISTS public.otp_challenges CASCADE")
         cls.admin.execute(f"DROP ROLE IF EXISTS {EXECUTOR_ROLE}")
         cls.admin.execute(f"DROP ROLE IF EXISTS {OWNER_ROLE}")
