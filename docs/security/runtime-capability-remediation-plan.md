@@ -78,7 +78,18 @@ The Python adapter currently performs direct DML against OTP outbox/challenge ta
 | Mark failure | `kappa_otp_outbox_mark_failure(challenge_id, lease_token, attempts, terminal, error_code)` | Preserve retry/terminal classification and validate error codes |
 | Mark uncertain | `kappa_otp_outbox_mark_uncertain(challenge_id, lease_token, attempts)` | Never automatically retry an ambiguous send |
 
-The exact SQL return types and argument types must be taken from the current migration source and represented in adapter contract tests. Do not infer them from names alone.
+The reviewed migration 0032 defines these exact signatures and results:
+
+- `kappa_otp_outbox_expire_due()` → table `(uncertain integer, failed integer)`.
+- `kappa_otp_outbox_claim_one()` → zero or one row `(challenge_id uuid, payload_ciphertext text, lease_token uuid, attempts integer)`.
+- `kappa_otp_outbox_mark_dispatching(uuid, uuid, integer)` → boolean.
+- `kappa_otp_outbox_mark_sent(uuid, uuid, integer, text)` → boolean.
+- `kappa_otp_outbox_mark_failure(uuid, uuid, integer, boolean, text)` → boolean.
+- `kappa_otp_outbox_mark_uncertain(uuid, uuid, integer)` → boolean.
+
+The Python adapter must pass the attempt count returned by claim to every state transition. The SQL functions update the outbox and challenge together; the worker must not call `otp_core.mark_otp_delivery` a second time. Claim is deliberately one item per invocation because the lease is 240 seconds and SMTP operations are sequential.
+
+A concurrency gap remains in the current migration source: if a challenge is consumed while its outbox row is pending/processing, claim excludes it, but expiry cleanup does not immediately clear its ciphertext; cleanup waits until challenge expiry. If consumption occurs after dispatch authorization, sent finalization fails closed and the dispatch lease later becomes uncertain. A forward, reconciled SQL cleanup rule and two-session PostgreSQL tests are required before activation. Do not rewrite or apply historical migration 0032 before migration-ledger reconciliation.
 
 ### 3.1 State transition rules
 
@@ -123,13 +134,14 @@ A shared executor that accepts a consumer key as a caller argument is not isolat
 
 Target design:
 
-- Provide a wrapper per consumer with the consumer key fixed inside the function, or a dedicated executor role and wrapper set per consumer.
-- Scope claim, acknowledge, retry, and recovery operations to the same consumer boundary.
-- Do not grant a runtime login a generic executor that accepts arbitrary consumer keys.
+- Migration 0031 currently exposes `kappa_claim_event_delivery(text, integer)`, `kappa_ack_event_delivery(bigint, uuid)`, `kappa_retry_event_delivery(bigint, uuid, integer, text)`, and `kappa_recover_exhausted_event_leases(text)`. The first and fourth accept a caller-selected consumer key.
+- Replace the caller-selected key with one fixed-consumer wrapper set per workload. Claim, acknowledge, retry, and recovery must all bind to the same consumer.
+- Use a distinct runtime login/workload principal per consumer, or an equivalent non-forgeable workload identity checked inside each wrapper. Granting one login all five wrapper sets does not provide isolation.
+- Revoke the generic executor's broad function surface once consumer-specific role/wrapper grants have been validated. Do not grant a runtime login a generic executor that accepts arbitrary consumer keys.
 - Ensure ownership, `search_path`, PUBLIC grants, and table access are least-privilege.
 - Add a negative test where consumer A attempts claim/ack/retry/recovery for consumer B; the operation must fail with no side effects.
 
-The five current consumer categories identified in the migration review are push notifications, calendar sync, Gmail integrations, analytics, and Lyla assistant. Confirm exact identifiers against the target migration before coding.
+The five consumer keys in migration 0031 are `push_notifications`, `calendar_sync`, `gmail_integrations`, `analytics`, and `lyla_assistant`. A static scan of `app.py` in the reviewed PR #34 snapshot did not find an event-bus worker adapter invoking these capabilities. Therefore, migration 0031 is not by itself evidence of an integrated runtime worker; locate or implement the actual consumer dispatch path before creating runtime memberships.
 
 ## 6. OAuth and calendar capabilities
 
