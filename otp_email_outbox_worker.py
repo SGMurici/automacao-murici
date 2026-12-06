@@ -9,11 +9,11 @@ import email_delivery
 import otp_email_outbox_capabilities as otp_email_outbox
 
 
-def run_once(connection_factory, batch_size=1, adapter=None):
+def run_once(connection_factory, batch_size=1):
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size != 1:
         raise ValueError("OTP worker processes exactly one claimed item per invocation")
 
-    outbox = adapter or otp_email_outbox
+    outbox = otp_email_outbox
     stats = {"claimed": 0, "sent": 0, "retrying": 0, "failed": 0, "uncertain": 0}
     with connection_factory() as conn:
         expired = outbox.expire_due(conn)
