@@ -201,10 +201,17 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
             # A separate application transaction consumes/revokes the
             # challenge after claim but before dispatch authorization.
             with psycopg.connect(DATABASE_URL) as app_conn:
-                app_conn.execute(
+                cursor = app_conn.execute(
                     "UPDATE public.otp_challenges SET consumed_at = pg_catalog.now() WHERE id = %s",
                     (challenge_id,),
                 )
+                self.assertEqual(cursor.rowcount, 1)
+                app_conn.commit()
+            with psycopg.connect(DATABASE_URL) as verify_consumed:
+                self.assertIsNotNone(verify_consumed.execute(
+                    "SELECT consumed_at FROM public.otp_challenges WHERE id = %s",
+                    (challenge_id,),
+                ).fetchone()[0])
 
             with self.assertRaises(psycopg.errors.RaiseException):
                 capabilities.mark_dispatching(
