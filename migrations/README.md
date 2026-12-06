@@ -129,9 +129,23 @@ The adapter uses separate `/api/v1/gmail/oauth/*` routes and leaves the legacy G
 
 Migration `0042_google_gmail_worker_lease_token_capability.sql` adds a fixed-purpose token-read capability for the `gmail_integrations` consumer. It returns encrypted token bytes only when a live, unexpired delivery lease, exact Gmail event type, event payload connection ID, event tenant, connection owner scope, active status and exact `gmail.readonly` grant all match. The API OAuth executor and generic event worker executor are denied EXECUTE; only the dedicated `kappa_event_gmail_integrations_executor` role receives it. That role receives no direct table SELECT.
 
-The proposed event contract is `gmail.connection.sync.requested` with `payload.external_connection_id`. The runtime producer/dispatcher is not yet implemented, and this event type is not yet emitted. This capability does not decrypt or refresh tokens and does not perform Gmail API work. It depends on the fixed Gmail consumer claim/ack/retry wrappers from PR #39 and a separately reviewed runtime role mapping. Do not apply or grant memberships until those prerequisites and the target catalog are reconciled.
+The event contract is `gmail.connection.sync.requested` with a version-1 payload containing only `schema_version` and `external_connection_id`. Migration 0044 adds a session-bound producer at OAuth ticket completion; no dispatcher or worker loop is included. This capability does not decrypt or refresh tokens and does not perform Gmail API work. It depends on the fixed Gmail consumer claim/ack/retry wrappers from PR #39 and a separately reviewed runtime role mapping. Do not apply or grant memberships until those prerequisites and the target catalog are reconciled.
 
 
 ## 0043 — Gmail refresh lease and conditional token rotation (Draft)
 
 `0043_google_gmail_refresh_lease_capability.sql` adds one expiring refresh lease per Gmail connection, acquired only through a live `gmail_integrations` event delivery. The dedicated consumer can retrieve the encrypted refresh-token ciphertext, complete a conditional token rotation while preserving an omitted refresh token, or mark the connection `reauthorization_required` only for exact `invalid_grant`. API and generic worker roles are denied the functions and direct lease-table access. The capability requires the proposed `gmail.connection.sync.requested` event contract from 0042 and does not implement the dispatcher, token decryption, HTTP call to Google, or retry policy. Keep Draft; do not apply or grant memberships before target catalog/ACL review and runtime integration.
+
+
+## 0044 — Atomic Gmail OAuth completion event enqueue (Draft)
+
+`0044_google_gmail_oauth_completion_event_outbox.sql` replaces the session-bound Gmail ticket consumer with an equivalent fixed-purpose wrapper that also creates the initial sync event and its `gmail_integrations` delivery in the same database transaction.
+
+- The function derives user and tenant from the active Bearer session and consumes only the matching, unexpired, unused Gmail-read ticket.
+- It requires the owned connection to remain active, Gmail-read, and to have the exact `gmail.readonly` scope and an encrypted refresh token.
+- It emits only `gmail.connection.sync.requested`, schema version 1, with `external_connection_id`; no email, message body, or token is placed in the event.
+- The idempotency key is derived from the one-time ticket hash. A conflicting event payload/type or missing/duplicate consumer delivery fails closed.
+- The OAuth capability owner receives only column-level SELECT/INSERT rights for the event ledger and delivery row. The API executor and Gmail worker do not receive direct event-table DML.
+- If event or delivery insertion fails, the SQL statement rolls back ticket consumption as well as the event; the caller can safely retry only while the ticket remains valid.
+
+This is a producer capability only. No dispatcher, worker loop, token decryption, Gmail API call, mailbox query policy, message persistence, runtime membership, migration application, or deployment is included. PostgreSQL role-based CI must pass on the exact PR HEAD before the slice is considered validated. Keep Draft pending independent security review and target-catalog reconciliation.
