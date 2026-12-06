@@ -827,7 +827,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row[0],self.connection_id)
         self.assertEqual(row[1],"active")
         self.assertEqual(row[2],b"new-access-ciphertext")
-        self.assertEqual(row[3],b"encrypted-refresh-token")
+        self.assertEqual(row[3],b"refresh-cipher")
 
     def test_new_connection_without_refresh_token_is_rejected_atomically(self):
         state_hash = hashlib.sha256(b"new-no-refresh-state").hexdigest()
