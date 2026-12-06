@@ -52,3 +52,5 @@ Migration 0047 refuses to run if the Gmail executor already has runtime members.
 5. Run live Gmail read-only smoke tests, verify revocation during pagination, and confirm only aggregate rows are stored.
 
 No runtime login, password, secret, Render service, Neon migration, or deployment is created by this code change.
+
+The service also rejects database connections without TLS and rejects any role granted the runtime login (the runtime login must have no members), preventing a different principal from impersonating the worker.
