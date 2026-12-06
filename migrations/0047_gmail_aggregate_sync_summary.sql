@@ -2,26 +2,76 @@
 -- The worker cannot read or write this table directly; it receives one
 -- delivery-bound store capability. Message bodies and identifiers are never persisted.
 
-DO $$
+DO $
+DECLARE
+    owner_role text := 'kappa_oauth_capability_owner';
+    executor_role text := 'kappa_event_gmail_integrations_executor';
+    is_superuser boolean;
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles
-         WHERE rolname='kappa_event_gmail_integrations_executor'
-           AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb
-           AND NOT rolcreaterole AND NOT rolreplication
+         WHERE rolname=executor_role AND NOT rolsuper AND NOT rolcanlogin
+           AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
            AND NOT rolinherit AND NOT rolbypassrls
     ) THEN
         RAISE EXCEPTION 'Required safe NOLOGIN Gmail executor is missing';
     END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_catalog.pg_auth_members
-         WHERE roleid=(SELECT oid FROM pg_catalog.pg_roles
-                        WHERE rolname='kappa_event_gmail_integrations_executor')
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+         WHERE rolname=owner_role AND NOT rolsuper AND NOT rolcanlogin
+           AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
+           AND NOT rolinherit AND NOT rolbypassrls
     ) THEN
-        RAISE EXCEPTION 'Gmail executor already has runtime members; reconcile before migration 0047';
+        RAISE EXCEPTION 'Required safe NOLOGIN OAuth capability owner is missing';
+    END IF;
+
+    -- Permit only Neon's non-inheriting administrative reverse membership.
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members m
+        JOIN pg_catalog.pg_roles member_r ON member_r.oid=m.member
+        JOIN pg_catalog.pg_roles grantor_r ON grantor_r.oid=m.grantor
+        WHERE m.roleid=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=executor_role)
+          AND NOT (member_r.rolname='neondb_owner' AND grantor_r.rolname='cloud_admin'
+                   AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+    ) THEN
+        RAISE EXCEPTION 'Gmail executor has an unexpected runtime membership';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members m
+        JOIN pg_catalog.pg_roles member_r ON member_r.oid=m.member
+        JOIN pg_catalog.pg_roles grantor_r ON grantor_r.oid=m.grantor
+        WHERE m.member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=executor_role)
+    ) THEN
+        RAISE EXCEPTION 'Gmail executor must not be a member of another role';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members m
+        JOIN pg_catalog.pg_roles member_r ON member_r.oid=m.member
+        JOIN pg_catalog.pg_roles grantor_r ON grantor_r.oid=m.grantor
+        WHERE m.roleid=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=owner_role)
+          AND NOT (member_r.rolname='neondb_owner' AND grantor_r.rolname='cloud_admin'
+                   AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+    ) THEN
+        RAISE EXCEPTION 'OAuth capability owner has an unexpected membership';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members m
+        WHERE m.member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=owner_role)
+    ) THEN
+        RAISE EXCEPTION 'OAuth capability owner must not inherit other roles';
+    END IF;
+
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format(
+            'GRANT %I TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            owner_role, CURRENT_USER
+        );
+        EXECUTE pg_catalog.format('GRANT CREATE ON SCHEMA public TO %I',owner_role);
     END IF;
 END;
-$$;
+$;
 
 CREATE TABLE public.gmail_sync_summaries (
     external_connection_id uuid PRIMARY KEY
@@ -33,8 +83,12 @@ CREATE TABLE public.gmail_sync_summaries (
     messages_scanned integer NOT NULL CHECK (messages_scanned BETWEEN 0 AND 20),
     summary jsonb NOT NULL CHECK (pg_catalog.jsonb_typeof(summary)='object'),
     synced_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
+
+CREATE INDEX idx_gmail_sync_summaries_expiry
+    ON public.gmail_sync_summaries (expires_at);
 
 ALTER TABLE public.gmail_sync_summaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gmail_sync_summaries FORCE ROW LEVEL SECURITY;
@@ -291,7 +345,8 @@ BEGIN
          messages_scanned,summary,synced_at,updated_at)
     VALUES
         (p_external_connection_id,v_tenant_id,v_user_id,v_event_id,
-         p_messages_scanned,p_summary,pg_catalog.now(),pg_catalog.now())
+         p_messages_scanned,p_summary,pg_catalog.now(),
+         pg_catalog.now()+interval '90 days',pg_catalog.now())
     ON CONFLICT (external_connection_id) DO UPDATE SET
         tenant_id=EXCLUDED.tenant_id,
         user_id=EXCLUDED.user_id,
@@ -299,6 +354,7 @@ BEGIN
         messages_scanned=EXCLUDED.messages_scanned,
         summary=EXCLUDED.summary,
         synced_at=EXCLUDED.synced_at,
+        expires_at=EXCLUDED.expires_at,
         updated_at=EXCLUDED.updated_at
     WHERE public.gmail_sync_summaries.tenant_id=EXCLUDED.tenant_id
       AND public.gmail_sync_summaries.user_id=EXCLUDED.user_id;
@@ -316,7 +372,8 @@ CREATE OR REPLACE FUNCTION public.kappa_read_gmail_sync_summary_for_session(
     external_connection_id uuid,
     messages_scanned integer,
     summary jsonb,
-    synced_at timestamptz
+    synced_at timestamptz,
+    expires_at timestamptz
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
@@ -334,17 +391,68 @@ BEGIN
     END IF;
 
     RETURN QUERY
-    SELECT s.external_connection_id,s.messages_scanned,s.summary,s.synced_at
+    SELECT s.external_connection_id,s.messages_scanned,s.summary,s.synced_at,s.expires_at
       FROM public.gmail_sync_summaries s
       JOIN public.external_connections c
         ON c.id=s.external_connection_id AND c.user_id=s.user_id
        AND c.tenant_id=s.tenant_id
      WHERE s.external_connection_id=p_external_connection_id
        AND s.user_id=v_user_id AND s.tenant_id=v_tenant_id
+       AND s.expires_at>pg_catalog.now()
        AND c.status='active' AND c.provider='google_gmail'
        AND c.connection_purpose='gmail_read';
 END;
 $$;
+
+
+CREATE OR REPLACE FUNCTION public.kappa_purge_expired_gmail_sync_summaries()
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
+AS $
+DECLARE v_deleted integer;
+BEGIN
+    DELETE FROM public.gmail_sync_summaries
+     WHERE expires_at<=pg_catalog.now();
+    GET DIAGNOSTICS v_deleted=ROW_COUNT;
+    RETURN v_deleted;
+END;
+$;
+
+CREATE OR REPLACE FUNCTION public.kappa_delete_gmail_sync_summary_for_session(
+    p_session_token_hash text,
+    p_tenant_id uuid,
+    p_external_connection_id uuid
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
+AS $
+DECLARE
+    v_user_id uuid;
+    v_tenant_id uuid;
+    v_deleted integer;
+BEGIN
+    IF p_external_connection_id IS NULL THEN
+        RETURN false;
+    END IF;
+    SELECT resolved.user_id,resolved.tenant_id
+      INTO v_user_id,v_tenant_id
+      FROM public.kappa_resolve_session_tenant_context(
+          p_session_token_hash,p_tenant_id,false
+      ) AS resolved;
+    IF v_user_id IS NULL OR v_tenant_id IS NULL THEN
+        RAISE EXCEPTION 'Active session and tenant membership required';
+    END IF;
+
+    DELETE FROM public.gmail_sync_summaries s
+     USING public.external_connections c
+     WHERE s.external_connection_id=p_external_connection_id
+       AND s.external_connection_id=c.id
+       AND s.user_id=v_user_id AND s.tenant_id=v_tenant_id
+       AND c.user_id=v_user_id AND c.tenant_id=v_tenant_id
+       AND c.provider='google_gmail' AND c.connection_purpose='gmail_read';
+    GET DIAGNOSTICS v_deleted=ROW_COUNT;
+    RETURN v_deleted=1;
+END;
+$;
 
 REVOKE ALL ON FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint,uuid,uuid,integer,jsonb)
     FROM PUBLIC,kappa_event_worker_executor,kappa_api_oauth_executor;
@@ -358,10 +466,20 @@ REVOKE ALL ON FUNCTION public.kappa_revoke_gmail_processing_on_membership_inacti
     FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
 REVOKE ALL ON FUNCTION public.kappa_purge_gmail_summary_on_user_inactive()
     FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
+
+REVOKE ALL ON FUNCTION public.kappa_purge_expired_gmail_sync_summaries()
+    FROM PUBLIC,kappa_api_oauth_executor;
+REVOKE ALL ON FUNCTION public.kappa_delete_gmail_sync_summary_for_session(text,uuid,uuid)
+    FROM PUBLIC,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
+
 GRANT USAGE ON SCHEMA public TO kappa_event_gmail_integrations_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint,uuid,uuid,integer,jsonb)
     TO kappa_event_gmail_integrations_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_read_gmail_sync_summary_for_session(text,uuid,uuid)
+    TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_purge_expired_gmail_sync_summaries()
+    TO kappa_event_gmail_integrations_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_delete_gmail_sync_summary_for_session(text,uuid,uuid)
     TO kappa_api_oauth_executor;
 
 DO $$
@@ -369,13 +487,17 @@ DECLARE is_superuser boolean;
 BEGIN
     SELECT rolsuper INTO is_superuser FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
     IF NOT is_superuser THEN
-        EXECUTE 'GRANT kappa_oauth_capability_owner TO '||pg_catalog.quote_ident(CURRENT_USER);
-        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+        -- Temporary membership and schema CREATE were granted before DDL.
+        NULL;
     END IF;
     ALTER TABLE public.gmail_sync_summaries OWNER TO kappa_oauth_capability_owner;
     ALTER FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint,uuid,uuid,integer,jsonb)
         OWNER TO kappa_oauth_capability_owner;
     ALTER FUNCTION public.kappa_read_gmail_sync_summary_for_session(text,uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_purge_expired_gmail_sync_summaries()
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_delete_gmail_sync_summary_for_session(text,uuid,uuid)
         OWNER TO kappa_oauth_capability_owner;
     ALTER FUNCTION public.kappa_purge_gmail_summary_on_consent_event()
         OWNER TO kappa_oauth_capability_owner;
