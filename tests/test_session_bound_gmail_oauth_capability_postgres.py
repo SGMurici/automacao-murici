@@ -65,24 +65,38 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             )
         """).format(schema))
         cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.tenants (
+                id uuid PRIMARY KEY
+            )
+        """).format(schema))
+        cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.tenant_memberships (
-                tenant_id uuid NOT NULL,
-                user_id uuid NOT NULL,
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
                 role varchar(20) NOT NULL,
                 status text NOT NULL,
                 PRIMARY KEY (tenant_id, user_id)
             )
-        """).format(schema))
+        """).format(schema, schema, schema))
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.client_google_oauth_states (
                 state_hash char(64) PRIMARY KEY,
-                user_id uuid NOT NULL,
-                tenant_id uuid NOT NULL,
-                purpose varchar(24) NOT NULL,
-                pkce_verifier_ciphertext bytea NOT NULL,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                purpose varchar(24) NOT NULL CHECK (purpose IN ('gmail_read','gmail_send')),
+                pkce_verifier_ciphertext bytea,
+                created_at timestamptz NOT NULL DEFAULT NOW(),
                 expires_at timestamptz NOT NULL,
-                consumed_at timestamptz
+                consumed_at timestamptz,
+                CONSTRAINT client_google_oauth_state_expiry CHECK (expires_at > created_at),
+                CONSTRAINT client_google_oauth_state_membership
+                    FOREIGN KEY (tenant_id,user_id)
+                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
             )
+        """).format(schema, schema, schema, schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE INDEX idx_client_google_oauth_state_expiry
+                ON {}.client_google_oauth_states (expires_at)
         """).format(schema))
 
         # Model the legacy GUC-based function so the migration must revoke it.
@@ -124,6 +138,12 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 sql.Identifier(self.schema)
             ),
             (self.other_user_id,),
+        )
+        self.conn.execute(
+            sql.SQL("INSERT INTO {}.tenants (id) VALUES (%s),(%s)").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.tenant_id, self.other_tenant_id),
         )
         self.conn.execute(
             sql.SQL("""
