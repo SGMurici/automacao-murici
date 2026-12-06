@@ -501,6 +501,10 @@ BEGIN
         RAISE EXCEPTION 'Active session and tenant membership required';
     END IF;
 
+    -- Serialize OAuth completion with concurrent grant/revocation decisions.
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(v_user_id::text,0)
+    );
     v_consent_sequence := public.kappa_current_gmail_processing_consent_sequence(
         v_user_id, v_tenant_id
     );
