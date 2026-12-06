@@ -64,6 +64,10 @@ These scripts are for the disposable homologation branch named in their headers 
 A read-only inspection of the disposable Neon branch `br-delicate-snow-b6qpdscm` found that the OTP runtime membership currently has `SET TRUE`, so the strict worker correctly rejects it. The branch is also missing the Gmail executor and runtime login. The Neon-managed `neondb_owner` membership on LOGIN roles is granted by `cloud_admin` with ADMIN TRUE and INHERIT/SET FALSE; the Gmail worker allows only this exact administrative exception and rejects any other member. No database changes were made.
  The event migration still requires an explicit membership reconciliation (including Neon-managed `neondb_owner/cloud_admin` membership exceptions) before application. After migrations and review, the Gmail login must receive only the Gmail executor membership with `INHERIT TRUE, SET FALSE, ADMIN FALSE`; no password or Render secret is created by these scripts.
 
+## Privacy review
+
+Use [the Gmail processing data map](./gmail-processing-data-map.md) as the technical input for the LGPD notice and retention decision. It records the data fields, OAuth scope, recipients, deletion behavior and unresolved retention/transfer choices. It is not an approved privacy notice or legal opinion.
+
 ## Release gates
 
 1. Approve the full user-facing privacy/consent notice, including purpose, data fields, retention, and subprocessors (if any).
