@@ -99,6 +99,7 @@ class GmailEventWorkerTests(unittest.TestCase):
             yield Mock()
 
         with (
+            patch.object(worker.capabilities, "purge_expired_summaries"),
             patch.object(worker.capabilities, "recover_exhausted"),
             patch.object(worker.capabilities, "claim_one", return_value=None),
         ):
@@ -117,6 +118,7 @@ class GmailEventWorkerTests(unittest.TestCase):
             yield Mock()
 
         with (
+            patch.object(worker.capabilities, "purge_expired_summaries"),
             patch.object(worker.capabilities, "recover_exhausted"),
             patch.object(worker.capabilities, "claim_one", return_value=delivery),
             patch.object(worker, "process_delivery", side_effect=worker.RetryableGmailError("google_rate_limited")),
@@ -141,6 +143,7 @@ class GmailEventWorkerTests(unittest.TestCase):
             yield Mock()
 
         with (
+            patch.object(worker.capabilities, "purge_expired_summaries"),
             patch.object(worker.capabilities, "recover_exhausted"),
             patch.object(worker.capabilities, "claim_one", return_value=delivery),
             patch.object(worker, "process_delivery", side_effect=worker.ReauthorizationRequired("invalid_grant")),
