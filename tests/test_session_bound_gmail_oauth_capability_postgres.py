@@ -288,15 +288,20 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         # ADMIN OPTION but without INHERIT/SET. The worker must allow only
         # this exact platform-managed membership, not arbitrary members.
         cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
-        cls.conn.execute("CREATE ROLE cloud_admin NOLOGIN SUPERUSER")
-        cls.conn.execute("SET SESSION AUTHORIZATION cloud_admin")
         cls.conn.execute(
-            sql.SQL(
-                "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
-            ).format(sql.Identifier(cls.gmail_runtime_role))
+            "CREATE ROLE cloud_admin LOGIN SUPERUSER PASSWORD 'cloud-admin-test-only'"
         )
-        cls.conn.execute("RESET SESSION AUTHORIZATION")
         cls.conn.commit()
+        cloud_admin_conninfo = psycopg.conninfo.make_conninfo(
+            DATABASE_URL, user="cloud_admin", password="cloud-admin-test-only"
+        )
+        with psycopg.connect(cloud_admin_conninfo) as cloud_admin_conn:
+            cloud_admin_conn.execute(
+                sql.SQL(
+                    "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
+                ).format(sql.Identifier(cls.gmail_runtime_role))
+            )
+            cloud_admin_conn.commit()
         cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
             DATABASE_URL,
             user=cls.gmail_runtime_role,
