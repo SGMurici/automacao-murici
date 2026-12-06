@@ -9,6 +9,7 @@ on:
       - 'feat/**'
       - 'integration/**'
       - 'recovery/**'
+      - 'security/**'
   push:
     branches:
       - fix/foundation-batch-2026-11-10
