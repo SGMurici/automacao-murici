@@ -9,7 +9,6 @@ import os
 import signal
 import threading
 
-import psycopg
 
 import otp_email_outbox_worker
 
@@ -62,7 +61,7 @@ def main():
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-    connection_factory = lambda: psycopg.connect(database_url, connect_timeout=10)
+    connection_factory = lambda: otp_email_outbox_worker.connect_worker(database_url)
     run_forever(connection_factory, stop_event, poll_interval)
     return 0
 
