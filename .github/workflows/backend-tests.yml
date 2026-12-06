@@ -9,6 +9,7 @@ on:
       - 'feat/**'
       - 'integration/**'
       - 'recovery/**'
+      - 'security/**'
   push:
     branches:
       - fix/foundation-batch-2026-11-10
@@ -16,6 +17,7 @@ on:
       - 'feat/**'
       - 'integration/**'
       - 'recovery/**'
+      - 'security/**'
 
 permissions:
   contents: read
@@ -39,6 +41,7 @@ jobs:
           --health-retries 5
     env:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kappa_test
+      KAPPA_TEST_ALLOW_PUBLIC_MIGRATIONS: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
