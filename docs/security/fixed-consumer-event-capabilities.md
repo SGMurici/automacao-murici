@@ -50,8 +50,20 @@ The repository snapshot does not yet define executable payload/side-effect contr
 |---|---|---|
 | `push_notifications` | No runtime push dispatcher or provider adapter found | Provider choice, device-token ownership, opt-in/permission semantics, notification categories, idempotency, delivery receipts and retry policy |
 | `calendar_sync` | Migration 0033 enqueues `calendar.sync.requested` with `change_set_id` and `generation`; current calendar tests explicitly preserve local-first behavior and reject Google Calendar scopes/routes | Confirm that this consumer operates only on the internal KAPPA calendar; define change-set schema, conflict resolution, ordering, and whether any external calendar integration exists |
-| `gmail_integrations` | Legacy monitor uses `GMAIL_MONITOR_SECRET` and fixed platform accounts `SG`/`Drive1`, returning aggregate-only results | Define a platform workload identity and narrow scope; do not equate these service accounts with user-owned tenant OAuth connections |
+| `gmail_integrations` | Legacy monitor uses `GMAIL_MONITOR_SECRET` and fixed account labels `SG`/`Drive1`; the project owner clarified these are personal email accounts they intended to connect for their own automation, not platform-owned service accounts | Each customer explicitly connects their own Gmail/Google account(s); bind tokens to the authenticated user and active tenant, enforce per-connection scopes, and provide independent status/refresh/revocation. Replace fixed-account selection with tenant-scoped connection lookup; a monitor secret alone must not authorize mailbox access |
 | `analytics` | Existing routes collect/record LinkedIn post metrics using `PUBLISH_SECRET`; automatic collection is disabled in the reviewed snapshot | Decide whether the consumer means LinkedIn metrics ingestion, product telemetry, or both; define tenant partitioning and raw-data retention |
 | `lyla_assistant` | No event consumer adapter or event payload contract found | Define trigger events, allowed data classes, tenant boundaries, model/provider boundary, idempotency, user-visible side effects, and retention |
 
 Before implementing a consumer adapter, each row needs an explicit event-type allowlist, versioned payload schema, data minimization rules, idempotent side-effect key, bounded execution time shorter than the lease, and tests for duplicate delivery, stale lease, cross-tenant access, and retry/uncertain outcomes.
+### Gmail ownership correction — user-provided accounts
+
+The product owner clarified that Gmail accounts are supplied by the customer. The labels `SG` and `Drive1` were personal email addresses they intended to connect for their own automation; they are not platform service accounts and must not be treated as shared/global credentials.
+
+Target contract:
+- Every customer explicitly connects their own Google account(s) through OAuth. The project owner's personal accounts use exactly the same flow.
+- The authenticated Bearer session determines the user; the database derives the active tenant membership. Caller-supplied email, user ID, tenant ID, or account label is not authorization.
+- Store each connection separately with least-privilege scopes, encrypted tokens, refresh state, status, reauthorization and revocation. Do not copy or migrate the old fixed-account tokens until ownership and token provenance are confirmed.
+- The event consumer may process only mailbox connections authorized for its workload and tenant. `GMAIL_MONITOR_SECRET` by itself must never grant access to an arbitrary customer's mailbox.
+- Keep Gmail read-only for the initial release unless a separate, approved product requirement justifies send scopes. Do not infer Gmail-send from the existence of a Gmail connection.
+
+This replaces the earlier platform-owned-account assumption in this document. The legacy route inventory remains evidence of current code behavior, not the target ownership model.
