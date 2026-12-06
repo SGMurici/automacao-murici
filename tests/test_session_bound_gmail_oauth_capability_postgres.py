@@ -21,6 +21,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0039_google_gmail_session_bound_ticket_consumption.sql",
     ROOT / "migrations" / "0040_google_gmail_oauth_callback_completion.sql",
     ROOT / "migrations" / "0041_google_gmail_session_bound_connection_management.sql",
+    ROOT / "migrations" / "0042_google_gmail_worker_lease_token_capability.sql",
 )
 
 
@@ -39,6 +40,14 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         )
         cls.conn.execute(
             f"CREATE ROLE {cls.executor_role} NOLOGIN NOSUPERUSER NOCREATEDB "
+            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+        )
+        cls.conn.execute(
+            "CREATE ROLE kappa_event_worker_executor NOLOGIN NOSUPERUSER NOCREATEDB "
+            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+        )
+        cls.conn.execute(
+            "CREATE ROLE kappa_event_gmail_integrations_executor NOLOGIN NOSUPERUSER NOCREATEDB "
             "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
         )
         cls.conn.execute(
@@ -140,6 +149,30 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             CREATE UNIQUE INDEX uq_external_connections_id_tenant_user_provider_purpose
                 ON {}.external_connections(id,tenant_id,user_id,provider,connection_purpose)
         """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.kappa_domain_events (
+                id uuid PRIMARY KEY,
+                tenant_id uuid NOT NULL,
+                event_type varchar(100) NOT NULL,
+                payload jsonb NOT NULL
+            )
+        """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.kappa_event_deliveries (
+                id bigserial PRIMARY KEY,
+                event_id uuid NOT NULL REFERENCES {}.kappa_domain_events(id) ON DELETE CASCADE,
+                consumer_key varchar(40) NOT NULL,
+                status varchar(20) NOT NULL,
+                lease_token uuid,
+                lease_expires_at timestamptz,
+                created_at timestamptz NOT NULL DEFAULT NOW()
+            )
+        """).format(schema, schema))
+        cls.conn.execute(sql.SQL("""
+            GRANT USAGE ON SCHEMA {} TO kappa_event_worker_executor,
+                kappa_event_gmail_integrations_executor
+        """).format(schema))
+
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.client_google_oauth_tickets (
                 ticket_hash char(64) PRIMARY KEY,
@@ -858,6 +891,123 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             ),
             ("new-google-subject",),
         ).fetchone())
+
+
+    def _create_gmail_event_delivery(
+        self, connection_id=None, consumer="gmail_integrations",
+        event_type="gmail.connection.sync.requested", expired=False,
+        tenant_id=None, payload_connection_id=None,
+    ):
+        event_id = uuid.uuid4()
+        connection_id = connection_id or self.connection_id
+        tenant_id = tenant_id or self.tenant_id
+        payload_connection_id = payload_connection_id or connection_id
+        lease_token = uuid.uuid4()
+        self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_domain_events (id,tenant_id,event_type,payload)
+                VALUES (%s,%s,%s,jsonb_build_object('external_connection_id',CAST(%s AS text)))
+            """).format(sql.Identifier(self.schema)),
+            (event_id,tenant_id,event_type,str(payload_connection_id)),
+        )
+        delivery_id = self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_event_deliveries
+                    (event_id,consumer_key,status,lease_token,lease_expires_at)
+                VALUES (%s,%s,'processing',%s,
+                    CASE WHEN %s THEN NOW()-INTERVAL '1 second'
+                         ELSE NOW()+INTERVAL '60 seconds' END)
+                RETURNING id
+            """).format(sql.Identifier(self.schema)),
+            (event_id,consumer,lease_token,expired),
+        ).fetchone()[0]
+        return delivery_id, lease_token
+
+    def test_gmail_worker_token_read_requires_live_gmail_delivery_lease(self):
+        delivery_id, lease_token = self._create_gmail_event_delivery()
+        self.conn.execute("SAVEPOINT valid_gmail_worker_read")
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        rows = self.conn.execute(
+            sql.SQL("""
+                SELECT * FROM {}.kappa_read_google_gmail_tokens_for_delivery(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id,lease_token,self.connection_id),
+        ).fetchall()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][0],self.connection_id)
+        self.assertEqual(rows[0][1],self.tenant_id)
+        self.assertEqual(rows[0][6],b"access-cipher")
+        self.assertEqual(rows[0][7],b"refresh-cipher")
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.conn.execute(
+                sql.SQL("SELECT * FROM {}.external_connections").format(
+                    sql.Identifier(self.schema)
+                )
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT valid_gmail_worker_read")
+        self.conn.execute("RELEASE SAVEPOINT valid_gmail_worker_read")
+        self.conn.execute("RESET ROLE")
+
+    def test_gmail_worker_token_read_rejects_expired_wrong_consumer_and_wrong_payload(self):
+        expired_id, expired_token = self._create_gmail_event_delivery(expired=True)
+        wrong_consumer_id, wrong_consumer_token = self._create_gmail_event_delivery(
+            consumer="analytics"
+        )
+        wrong_payload_id, wrong_payload_token = self._create_gmail_event_delivery(
+            payload_connection_id=uuid.uuid4()
+        )
+        wrong_type_id, wrong_type_token = self._create_gmail_event_delivery(
+            event_type="gmail.connection.delete.requested"
+        )
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        for delivery_id, lease_token in (
+            (expired_id,expired_token),
+            (wrong_consumer_id,wrong_consumer_token),
+            (wrong_payload_id,wrong_payload_token),
+            (wrong_type_id,wrong_type_token),
+        ):
+            rows = self.conn.execute(
+                sql.SQL("""
+                    SELECT * FROM {}.kappa_read_google_gmail_tokens_for_delivery(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (delivery_id,lease_token,self.connection_id),
+            ).fetchall()
+            self.assertEqual(rows,[])
+        self.conn.execute("RESET ROLE")
+
+    def test_gmail_worker_token_read_rejects_cross_tenant_and_wrong_lease(self):
+        other_tenant_id = uuid.uuid4()
+        delivery_id, lease_token = self._create_gmail_event_delivery(tenant_id=other_tenant_id)
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        self.assertEqual(self.conn.execute(
+            sql.SQL("""
+                SELECT * FROM {}.kappa_read_google_gmail_tokens_for_delivery(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id,lease_token,self.connection_id),
+        ).fetchall(),[])
+        self.assertEqual(self.conn.execute(
+            sql.SQL("""
+                SELECT * FROM {}.kappa_read_google_gmail_tokens_for_delivery(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id,uuid.uuid4(),self.connection_id),
+        ).fetchall(),[])
+        self.conn.execute("RESET ROLE")
+
+    def test_gmail_worker_token_read_is_not_granted_to_api_or_generic_worker(self):
+        for role in (self.executor_role,"kappa_event_worker_executor"):
+            self.conn.execute(f"SET ROLE {role}")
+            self.conn.execute("SAVEPOINT denied_gmail_token_read")
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.conn.execute(
+                    sql.SQL("""
+                        SELECT * FROM {}.kappa_read_google_gmail_tokens_for_delivery(%s,%s,%s)
+                    """).format(sql.Identifier(self.schema)),
+                    (1,uuid.uuid4(),self.connection_id),
+                )
+            self.conn.execute("ROLLBACK TO SAVEPOINT denied_gmail_token_read")
+            self.conn.execute("RELEASE SAVEPOINT denied_gmail_token_read")
+            self.conn.execute("RESET ROLE")
+
 
 if __name__ == "__main__":
     unittest.main()
