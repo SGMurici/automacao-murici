@@ -588,6 +588,25 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             self.user_id,self.tenant_id,"gmail_read",new_connection_id,"google_gmail"
         ))
 
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        self.assertIsNone(
+            self.conn.execute(
+                sql.SQL("SELECT * FROM {}.kappa_read_google_gmail_pkce_for_callback(%s)").format(
+                    sql.Identifier(self.schema)
+                ),
+                (state_hash,),
+            ).fetchone()
+        )
+        consumed_connection = self.conn.execute(
+            sql.SQL("""
+                SELECT external_connection_id
+                FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.token_hash,self.tenant_id,ticket_hash),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(consumed_connection,new_connection_id)
+
     def test_callback_completion_replay_is_denied_and_invalid_scope_does_not_consume_state(self):
         state_hash = hashlib.sha256(b"callback-replay-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
