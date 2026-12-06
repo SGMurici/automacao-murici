@@ -232,39 +232,6 @@ GRANT EXECUTE ON FUNCTION public.kappa_read_gmail_processing_consent_for_session
 GRANT EXECUTE ON FUNCTION public.kappa_record_gmail_processing_consent_for_session(text,uuid,text)
     TO kappa_api_oauth_executor;
 
-DO $$
-DECLARE is_superuser boolean;
-BEGIN
-    SELECT rolsuper INTO is_superuser FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
-    IF NOT is_superuser THEN
-        EXECUTE 'GRANT kappa_oauth_capability_owner TO '||pg_catalog.quote_ident(CURRENT_USER);
-        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
-    END IF;
-    ALTER FUNCTION public.kappa_current_gmail_processing_consent_sequence(uuid,uuid)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_gmail_processing_consent_is_granted(uuid,uuid)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_read_gmail_processing_consent_for_session(text,uuid)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_record_gmail_processing_consent_for_session(text,uuid,text)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_read_google_gmail_tokens_for_delivery(bigint,uuid,uuid)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_acquire_google_gmail_refresh_lease(bigint,uuid,uuid,uuid)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_complete_google_gmail_refresh(bigint,uuid,uuid,uuid,timestamptz,bytea,bytea,timestamptz)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_mark_google_gmail_reauthorization_required(bigint,uuid,uuid,uuid,timestamptz,text)
-        OWNER TO kappa_oauth_capability_owner;
-    ALTER FUNCTION public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)
-        OWNER TO kappa_oauth_capability_owner;
-    IF NOT is_superuser THEN
-        EXECUTE 'REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner';
-        EXECUTE 'REVOKE kappa_oauth_capability_owner FROM '||pg_catalog.quote_ident(CURRENT_USER);
-    END IF;
-END;
-$$;
-
 ALTER FUNCTION public.kappa_read_google_gmail_tokens_for_delivery(bigint,uuid,uuid)
     OWNER TO CURRENT_USER;
 ALTER FUNCTION public.kappa_acquire_google_gmail_refresh_lease(bigint,uuid,uuid,uuid)
@@ -610,3 +577,37 @@ BEGIN
     RETURN QUERY SELECT v_connection_id;
 END;
 $$;
+
+DO $$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE 'GRANT kappa_oauth_capability_owner TO '||pg_catalog.quote_ident(CURRENT_USER);
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+    ALTER FUNCTION public.kappa_current_gmail_processing_consent_sequence(uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_gmail_processing_consent_is_granted(uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_read_gmail_processing_consent_for_session(text,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_record_gmail_processing_consent_for_session(text,uuid,text)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_read_google_gmail_tokens_for_delivery(bigint,uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_acquire_google_gmail_refresh_lease(bigint,uuid,uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_complete_google_gmail_refresh(bigint,uuid,uuid,uuid,timestamptz,bytea,bytea,timestamptz)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_mark_google_gmail_reauthorization_required(bigint,uuid,uuid,uuid,timestamptz,text)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)
+        OWNER TO kappa_oauth_capability_owner;
+    IF NOT is_superuser THEN
+        EXECUTE 'REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner';
+        EXECUTE 'REVOKE kappa_oauth_capability_owner FROM '||pg_catalog.quote_ident(CURRENT_USER);
+    END IF;
+END;
+$$;
+
