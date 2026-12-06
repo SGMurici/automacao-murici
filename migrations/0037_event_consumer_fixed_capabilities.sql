@@ -28,6 +28,20 @@ BEGIN
         RAISE EXCEPTION 'Required safe NOLOGIN generic executor % is missing', generic_role;
     END IF;
 
+    IF pg_catalog.to_regprocedure('public.kappa_claim_event_delivery(text,integer)') IS NULL
+       OR pg_catalog.to_regprocedure('public.kappa_ack_event_delivery(bigint,uuid)') IS NULL
+       OR pg_catalog.to_regprocedure('public.kappa_retry_event_delivery(bigint,uuid,integer,text)') IS NULL
+       OR pg_catalog.to_regprocedure('public.kappa_recover_exhausted_event_leases(text)') IS NULL THEN
+        RAISE EXCEPTION 'Historical event capabilities from migration 0031 are missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_proc p
+        WHERE p.oid = pg_catalog.to_regprocedure('public.kappa_claim_event_delivery(text,integer)')
+          AND p.proowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+    ) THEN
+        RAISE EXCEPTION 'Generic event capabilities must be owned by %', owner_role;
+    END IF;
+
     FOREACH item IN ARRAY ARRAY[
         'kappa_event_push_notifications_executor',
         'kappa_event_calendar_sync_executor',
@@ -429,6 +443,33 @@ REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery(bigint, uuid, integer, 
     FROM kappa_event_worker_executor;
 REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases(text)
     FROM kappa_event_worker_executor;
+
+
+REVOKE ALL ON FUNCTION public.kappa_event_delivery_matches_consumer(bigint, text) FROM kappa_event_push_notifications_executor;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery(text, integer) FROM kappa_event_push_notifications_executor;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery(bigint, uuid) FROM kappa_event_push_notifications_executor;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery(bigint, uuid, integer, text) FROM kappa_event_push_notifications_executor;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases(text) FROM kappa_event_push_notifications_executor;
+REVOKE ALL ON FUNCTION public.kappa_event_delivery_matches_consumer(bigint, text) FROM kappa_event_calendar_sync_executor;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery(text, integer) FROM kappa_event_calendar_sync_executor;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery(bigint, uuid) FROM kappa_event_calendar_sync_executor;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery(bigint, uuid, integer, text) FROM kappa_event_calendar_sync_executor;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases(text) FROM kappa_event_calendar_sync_executor;
+REVOKE ALL ON FUNCTION public.kappa_event_delivery_matches_consumer(bigint, text) FROM kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery(text, integer) FROM kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery(bigint, uuid) FROM kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery(bigint, uuid, integer, text) FROM kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases(text) FROM kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_event_delivery_matches_consumer(bigint, text) FROM kappa_event_analytics_executor;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery(text, integer) FROM kappa_event_analytics_executor;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery(bigint, uuid) FROM kappa_event_analytics_executor;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery(bigint, uuid, integer, text) FROM kappa_event_analytics_executor;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases(text) FROM kappa_event_analytics_executor;
+REVOKE ALL ON FUNCTION public.kappa_event_delivery_matches_consumer(bigint, text) FROM kappa_event_lyla_assistant_executor;
+REVOKE ALL ON FUNCTION public.kappa_claim_event_delivery(text, integer) FROM kappa_event_lyla_assistant_executor;
+REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery(bigint, uuid) FROM kappa_event_lyla_assistant_executor;
+REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery(bigint, uuid, integer, text) FROM kappa_event_lyla_assistant_executor;
+REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases(text) FROM kappa_event_lyla_assistant_executor;
 
 GRANT USAGE ON SCHEMA public TO
     kappa_event_push_notifications_executor,
