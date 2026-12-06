@@ -59,6 +59,7 @@ AS $$
 DECLARE
     v_user_id uuid;
     v_tenant_id uuid;
+    v_revoked boolean;
 BEGIN
     IF p_external_connection_id IS NULL THEN
         RETURN false;
@@ -87,9 +88,25 @@ BEGIN
        AND c.connection_purpose = 'gmail_read'
        AND c.status <> 'revoked';
 
-    RETURN FOUND;
+    v_revoked := FOUND;
+    IF v_revoked THEN
+        -- Disconnecting the Google account also revokes the separate KAPPA
+        -- Gmail-content-processing consent. The append-only consent ledger is
+        -- the authoritative record; migration 0047 purges the aggregate summary.
+        INSERT INTO public.consent_events
+            (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
+        VALUES
+            (pg_catalog.gen_random_uuid(),v_user_id,v_tenant_id,
+             'gmail_message_processing','gmail-message-processing-v1',
+             'revoked','google_disconnect',pg_catalog.now(),
+             pg_catalog.jsonb_build_object(
+                 'surface','google_account_disconnect',
+                 'external_connection_id',p_external_connection_id::text
+             ));
+    END IF;
+    RETURN v_revoked;
 END;
-$$;
+$;
 
 REVOKE ALL ON FUNCTION public.kappa_read_google_gmail_connection_status_for_session(text,uuid)
     FROM PUBLIC;
