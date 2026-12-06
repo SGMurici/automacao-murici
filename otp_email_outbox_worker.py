@@ -15,10 +15,19 @@ EXPECTED_OTP_RUNTIME_MEMBERSHIP = (
 )
 
 
-def connect_worker(database_url):
-    """Connect only as the dedicated, non-admin OTP runtime principal."""
-    conn = psycopg.connect(database_url, connect_timeout=10)
+def connect_worker(database_url, *, require_tls=True):
+    """Connect only as the dedicated, non-admin OTP runtime principal.
+
+    TLS is required before the PostgreSQL authentication handshake. The
+    explicit opt-out is reserved for disposable localhost integration tests.
+    """
+    connect_options = {"connect_timeout": 10}
+    if require_tls:
+        connect_options["sslmode"] = "require"
+    conn = psycopg.connect(database_url, **connect_options)
     try:
+        if require_tls and not getattr(getattr(conn, "info", None), "ssl_in_use", False):
+            raise RuntimeError("OTP worker database connection did not negotiate TLS")
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT session_user,
