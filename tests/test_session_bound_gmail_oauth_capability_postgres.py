@@ -292,10 +292,14 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             "CREATE ROLE cloud_admin LOGIN SUPERUSER PASSWORD 'cloud-admin-test-only'"
         )
         cls.conn.commit()
-        cloud_admin_conninfo = psycopg.conninfo.make_conninfo(
+        with psycopg.connect(
             DATABASE_URL, user="cloud_admin", password="cloud-admin-test-only"
-        )
-        with psycopg.connect(cloud_admin_conninfo) as cloud_admin_conn:
+        ) as cloud_admin_conn:
+            grantor_identity = cloud_admin_conn.execute(
+                "SELECT session_user,current_user"
+            ).fetchone()
+            if grantor_identity != ("cloud_admin","cloud_admin"):
+                raise RuntimeError("Neon cloud_admin test connection did not authenticate as expected")
             cloud_admin_conn.execute(
                 sql.SQL(
                     "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
