@@ -198,7 +198,7 @@ BEGIN
        OR p_external_connection_id IS NULL
        OR p_messages_scanned IS NULL OR p_messages_scanned NOT BETWEEN 0 AND 20
        OR p_summary IS NULL OR pg_catalog.jsonb_typeof(p_summary)<>'object'
-       OR pg_catalog.jsonb_object_length(p_summary)<>4
+       OR COALESCE((SELECT pg_catalog.count(*) FROM pg_catalog.jsonb_object_keys(p_summary)),0)<>4
        OR NOT (p_summary ?& ARRAY['total','categories','priorities','unclassified_signals'])
        OR pg_catalog.jsonb_typeof(p_summary->'categories')<>'object'
        OR pg_catalog.jsonb_typeof(p_summary->'priorities')<>'object'
