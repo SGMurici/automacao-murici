@@ -158,8 +158,9 @@ def resolve_session_tenant_context(
     """Resolve an active principal and tenant from a bearer session in this transaction.
 
     The tenant is only a selector. User ID and role are always derived from the
-    database. Row locks keep session, user, and membership state stable until
-    the caller commits or rolls back the protected operation.
+    database. This is an application-layer resolver, not a substitute for a
+    SECURITY DEFINER capability: the protected SQL operation must independently
+    revalidate the bearer hash and membership atomically in its own transaction.
     """
     if not tenant_id:
         return None
@@ -189,7 +190,7 @@ def resolve_session_tenant_context(
                      %s = FALSE
                      OR s.authenticated_at >= NOW() - (%s * INTERVAL '1 second')
                  )
-               FOR SHARE OF s, u, m""",
+               """,
             (token_hash, tenant_id, require_recent_auth, int(max_age_seconds)),
         )
         row = cur.fetchone()
