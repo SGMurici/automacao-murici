@@ -183,6 +183,19 @@ Therefore, do not retrofit user/tenant-owned OAuth connections by merely adding 
 2. **Platform-owned service account:** retain a separate non-user workload principal and narrowly scoped service capability for fixed server accounts; do not model these as a user's OAuth connection or grant a user runtime role access to them.
 
 The Gmail monitor and current LinkedIn/Google account labels appear to follow the platform-owned model in the reviewed code. A product/architecture decision is required before migration: which accounts are genuinely personal/tenant connections, which remain platform-owned, and whether both models must coexist. No route cutover, token migration, or role grant is authorized by this inventory.
+### 6.3 OAuth lifecycle capability gaps (migrations 0030–0035)
+
+Further static review of the recovered SQL sources found that the tenant OAuth lifecycle is not yet a complete, session-authenticated path:
+
+- Migration 0030 provides one-time state and ticket **consumption** functions. Migration 0034 provides state **creation** functions, but those creators still compare caller-supplied `p_user_id`/`p_tenant_id` and custom GUCs; no bearer-session hash is validated.
+- The ticket tables exist for Google, Microsoft, LinkedIn, and LinkedIn Analytics, and migration 0030 can consume their hashes. The reviewed migrations do not expose matching ticket-creation capabilities.
+- Migration 0035 upsert/read/refresh functions accept caller-supplied user/tenant IDs and call `kappa_oauth_connection_context_valid`, which trusts `app.user_id`, `app.tenant_id`, and `app.actor_role` GUCs. This is not an authorization boundary.
+- Migration 0035 defines reauthorization and revocation functions, but its explicit EXECUTE grants to `kappa_api_oauth_executor` cover upsert, status/token reads, and refresh—not the reauthorization/revocation functions. Those operations are not part of the current API executor contract.
+- The legacy application still writes to `oauth_states` and `google_accounts`; it does not use the client-scoped state/ticket tables or `external_connections` capabilities.
+
+Recommended forward design: one internal resolver validates the SHA-256 session hash against `auth_sessions` (active user, non-revoked, unexpired), derives the user and active tenant membership in the same transaction, and is not directly executable by runtime logins. State-creation wrappers accept the session hash and tenant selector, never caller-supplied user/role. Callback completion should use an opaque one-time ticket bound to the state-derived user/tenant/provider and atomically consume the ticket while persisting the encrypted tokens. Avoid a separate caller-controlled `user_id`/`tenant_id` hop between ticket consumption and token upsert. Reauthorization/revocation need explicit least-privilege wrappers and grants after tests.
+
+Required negative tests: forged GUCs have no effect; session A cannot create/complete/revoke a connection for tenant B; revoked/expired sessions fail; a state/ticket can be consumed once only; provider/tenant/user mismatches have no side effects; refresh compare-and-swap and revocation races are tested. No OAuth state, ticket, token, route, role, or database changes are authorized by this review.
 ## 7. Consent-event semantics
 
 The schema value `acknowledged` represents receipt/awareness, not affirmative consent. Do not map it to `granted` or use it as authorization for processing.
