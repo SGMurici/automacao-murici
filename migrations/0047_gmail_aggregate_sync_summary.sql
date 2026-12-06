@@ -92,8 +92,10 @@ DECLARE v_user_id uuid; v_tenant_id uuid;
 BEGIN
     v_user_id:=OLD.user_id;
     v_tenant_id:=OLD.tenant_id;
-    IF OLD.status='active' AND
-       (TG_OP='DELETE' OR NEW.status IS DISTINCT FROM 'active') THEN
+    IF OLD.status='active'
+       AND (TG_OP='DELETE' OR NEW.status IS DISTINCT FROM 'active')
+       AND EXISTS (SELECT 1 FROM public.app_users u WHERE u.id=v_user_id)
+       AND EXISTS (SELECT 1 FROM public.tenants t WHERE t.id=v_tenant_id) THEN
         INSERT INTO public.consent_events
             (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
         VALUES
