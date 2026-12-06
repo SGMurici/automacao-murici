@@ -613,6 +613,20 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     def test_gmail_worker_runtime_login_is_exact_restricted_principal(self):
         from gmail_event_worker_service import connect_worker
 
+        neon_admin_membership = self.conn.execute("""
+            SELECT member_role.rolname,grantor_role.rolname,
+                   m.inherit_option,m.set_option,m.admin_option
+              FROM pg_catalog.pg_auth_members m
+              JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+              JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+              JOIN pg_catalog.pg_roles grantor_role ON grantor_role.oid=m.grantor
+             WHERE member_role.rolname='neondb_owner'
+               AND granted_role.rolname=%s
+        """, (self.gmail_runtime_role,)).fetchall()
+        self.assertEqual(
+            neon_admin_membership,
+            [("neondb_owner","cloud_admin",False,False,True)],
+        )
         with connect_worker(self.gmail_runtime_conninfo, require_tls=False) as conn:
             row = conn.execute("SELECT session_user,current_user").fetchone()
         self.assertEqual(
