@@ -116,7 +116,7 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
                 }
             )
             import otp_email_outbox_worker
-            otp_email_outbox_worker.run_once(self._connection, adapter=otp_outbox_legacy_adapter)
+            otp_outbox_legacy_adapter.run_worker(self._connection)
             self.assertEqual(requested.status_code, 202)
             self.assertEqual(requested.get_json()["status"], "accepted")
             self.assertEqual(len(sent), 1)
@@ -180,7 +180,7 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
                 client, "/api/v1/auth/login/request", {"email": "new.user@example.com"},
                 ip="198.51.100.21",
             )
-            otp_email_outbox_worker.run_once(self._connection, adapter=otp_outbox_legacy_adapter)
+            otp_outbox_legacy_adapter.run_worker(self._connection)
             self.assertEqual(login_requested.status_code, 202)
             self.assertEqual(len(sent), 2)
             self.assertEqual(sent[1][2], "login")
@@ -236,7 +236,7 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
                 ip="198.51.100.11",
             )
             import otp_email_outbox_worker
-            otp_email_outbox_worker.run_once(self._connection, adapter=otp_outbox_legacy_adapter)
+            otp_outbox_legacy_adapter.run_worker(self._connection)
             self.assertEqual(unknown.status_code, registered.status_code)
             self.assertEqual(set(unknown.get_json()), set(registered.get_json()))
             self.assertEqual(unknown.get_json()["status"], "accepted")
