@@ -5,6 +5,8 @@ consumer-scoped database function.
 """
 from __future__ import annotations
 
+import json
+
 
 def recover_exhausted(conn):
     return conn.execute(
@@ -125,5 +127,5 @@ def store_summary(conn, delivery_id, lease_token, external_connection_id,
         """SELECT public.kappa_store_gmail_sync_summary_for_delivery(
             %s,%s,%s,%s,%s::jsonb
         )""",
-        (delivery_id, lease_token, external_connection_id, messages_scanned, summary),
+        (delivery_id, lease_token, external_connection_id, messages_scanned, json.dumps(summary, separators=(",", ":"))),
     ).fetchone()[0])
