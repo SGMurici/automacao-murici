@@ -229,8 +229,7 @@ def run_once(connection_factory, *, token_encryption_key,
                 conn, delivery["delivery_id"], delivery["lease_token"]
             )
             conn.commit()
-        if acknowledged:
-            stats["reauthorization"] += 1
+        stats["reauthorization"] += 1
         return stats
     except RetryableGmailError as exc:
         with connection_factory() as conn:
