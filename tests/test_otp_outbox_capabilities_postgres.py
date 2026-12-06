@@ -283,6 +283,40 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         self.assertEqual(challenge[0], "failed")
         self.assertIsNotNone(challenge[1])
 
+
+    def test_cleanup_counts_outbox_even_if_challenge_was_already_terminal(self):
+        challenge_id = uuid.uuid4()
+        with psycopg.connect(DATABASE_URL) as conn:
+            conn.execute(
+                """INSERT INTO public.otp_challenges
+                   (id, expires_at, consumed_at, delivery_status)
+                   VALUES (%s, pg_catalog.now() + interval '10 minutes',
+                           pg_catalog.now(), 'failed')""",
+                (challenge_id,),
+            )
+            conn.execute(
+                """INSERT INTO public.otp_email_outbox
+                   (challenge_id, payload_ciphertext, status, attempts)
+                   VALUES (%s, 'ciphertext-fixture', 'pending', 0)""",
+                (challenge_id,),
+            )
+
+        with self._as_executor() as conn:
+            first = capabilities.expire_due(conn)
+            conn.commit()
+            second = capabilities.expire_due(conn)
+            conn.commit()
+
+        self.assertEqual(first, {"uncertain": 0, "failed": 1})
+        self.assertEqual(second, {"uncertain": 0, "failed": 0})
+        with psycopg.connect(DATABASE_URL) as conn:
+            row = conn.execute(
+                """SELECT status, payload_ciphertext, last_error_code
+                   FROM public.otp_email_outbox WHERE challenge_id = %s""",
+                (challenge_id,),
+            ).fetchone()
+        self.assertEqual(row, ("failed", None, "challenge_consumed"))
+
     def test_consumed_processing_challenge_releases_lease_and_is_not_claimable(self):
         challenge_id, _ = self._create_job(
             status="processing", consumed=True, lease_expired=False
