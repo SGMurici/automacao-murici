@@ -22,6 +22,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0040_google_gmail_oauth_callback_completion.sql",
     ROOT / "migrations" / "0041_google_gmail_session_bound_connection_management.sql",
     ROOT / "migrations" / "0042_google_gmail_worker_lease_token_capability.sql",
+    ROOT / "migrations" / "0043_google_gmail_refresh_lease_capability.sql",
 )
 
 
@@ -1006,6 +1007,142 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 )
             self.conn.execute("ROLLBACK TO SAVEPOINT denied_gmail_token_read")
             self.conn.execute("RELEASE SAVEPOINT denied_gmail_token_read")
+            self.conn.execute("RESET ROLE")
+
+
+    def test_refresh_lease_is_exclusive_and_completion_preserves_refresh_token(self):
+        # Make the access token eligible for refresh.
+        self.conn.execute(
+            sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ), (self.connection_id,)
+        )
+        delivery_id, delivery_token = self._create_gmail_event_delivery()
+        refresh_token = uuid.uuid4()
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        acquire = sql.SQL("""
+            SELECT * FROM {}.kappa_acquire_google_gmail_refresh_lease(%s,%s,%s,%s)
+        """).format(sql.Identifier(self.schema))
+        first = self.conn.execute(
+            acquire,(delivery_id,delivery_token,self.connection_id,refresh_token)
+        ).fetchone()
+        self.assertIsNotNone(first)
+        self.assertEqual(first[2],b"refresh-cipher")
+        second = self.conn.execute(
+            acquire,(delivery_id,delivery_token,self.connection_id,uuid.uuid4())
+        ).fetchone()
+        self.assertIsNone(second)
+
+        complete = sql.SQL("""
+            SELECT {}.kappa_complete_google_gmail_refresh(
+                %s,%s,%s,%s,%s,%s,NULL,NOW()+INTERVAL '1 hour'
+            )
+        """).format(sql.Identifier(self.schema))
+        ok = self.conn.execute(
+            complete,(delivery_id,delivery_token,self.connection_id,refresh_token,
+                      first[1],b"refreshed-access-cipher")
+        ).fetchone()[0]
+        self.assertTrue(ok)
+        self.conn.execute("RESET ROLE")
+        row = self.conn.execute(
+            sql.SQL("SELECT access_token_ciphertext,refresh_token_ciphertext FROM {}.external_connections WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),(self.connection_id,)
+        ).fetchone()
+        self.assertEqual(row,(b"refreshed-access-cipher",b"refresh-cipher"))
+
+    def test_refresh_completion_rejects_stale_delivery_lease_and_wrong_provider_error(self):
+        self.conn.execute(
+            sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ), (self.connection_id,)
+        )
+        delivery_id, delivery_token = self._create_gmail_event_delivery()
+        refresh_token = uuid.uuid4()
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        acquire = sql.SQL("""
+            SELECT * FROM {}.kappa_acquire_google_gmail_refresh_lease(%s,%s,%s,%s)
+        """).format(sql.Identifier(self.schema))
+        lease = self.conn.execute(
+            acquire,(delivery_id,delivery_token,self.connection_id,refresh_token)
+        ).fetchone()
+        self.assertIsNotNone(lease)
+
+        mark = sql.SQL("""
+            SELECT {}.kappa_mark_google_gmail_reauthorization_required(
+                %s,%s,%s,%s,%s,%s
+            )
+        """).format(sql.Identifier(self.schema))
+        self.assertFalse(self.conn.execute(
+            mark,(delivery_id,delivery_token,self.connection_id,refresh_token,
+                  lease[1],"temporarily_unavailable")
+        ).fetchone()[0])
+        self.conn.execute("RESET ROLE")
+        self.conn.execute(
+            sql.SQL("UPDATE {}.kappa_event_deliveries SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),(delivery_id,)
+        )
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        self.assertFalse(self.conn.execute(
+            mark,(delivery_id,delivery_token,self.connection_id,refresh_token,
+                  lease[1],"invalid_grant")
+        ).fetchone()[0])
+        self.conn.execute("RESET ROLE")
+        row=self.conn.execute(
+            sql.SQL("SELECT status,refresh_token_ciphertext FROM {}.external_connections WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),(self.connection_id,)
+        ).fetchone()
+        self.assertEqual(row,("active",b"refresh-cipher"))
+
+    def test_invalid_grant_marks_only_the_leased_connection_for_reauthorization(self):
+        self.conn.execute(
+            sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ), (self.connection_id,)
+        )
+        delivery_id, delivery_token = self._create_gmail_event_delivery()
+        refresh_token = uuid.uuid4()
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        lease = self.conn.execute(
+            sql.SQL("""
+                SELECT * FROM {}.kappa_acquire_google_gmail_refresh_lease(%s,%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id,delivery_token,self.connection_id,refresh_token),
+        ).fetchone()
+        self.assertIsNotNone(lease)
+        result = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_mark_google_gmail_reauthorization_required(
+                    %s,%s,%s,%s,%s,'invalid_grant'
+                )
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id,delivery_token,self.connection_id,refresh_token,lease[1]),
+        ).fetchone()[0]
+        self.assertTrue(result)
+        self.conn.execute("RESET ROLE")
+        row = self.conn.execute(
+            sql.SQL("""
+                SELECT status,access_token_ciphertext,refresh_token_ciphertext
+                FROM {}.external_connections WHERE id=%s
+            """).format(sql.Identifier(self.schema)),(self.connection_id,)
+        ).fetchone()
+        self.assertEqual(row,("reauthorization_required",None,None))
+
+    def test_refresh_capability_is_not_granted_to_api_or_generic_worker(self):
+        for role in (self.executor_role,"kappa_event_worker_executor"):
+            self.conn.execute(f"SET ROLE {role}")
+            self.conn.execute("SAVEPOINT denied_refresh_capability")
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.conn.execute(
+                    sql.SQL("""
+                        SELECT * FROM {}.kappa_acquire_google_gmail_refresh_lease(%s,%s,%s,%s)
+                    """).format(sql.Identifier(self.schema)),
+                    (1,uuid.uuid4(),self.connection_id,uuid.uuid4()),
+                )
+            self.conn.execute("ROLLBACK TO SAVEPOINT denied_refresh_capability")
+            self.conn.execute("RELEASE SAVEPOINT denied_refresh_capability")
             self.conn.execute("RESET ROLE")
 
 
