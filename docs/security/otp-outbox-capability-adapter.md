@@ -42,3 +42,20 @@ Required forward fix (after migration history and target schema are reconciled):
 4. Verify challenge/outbox consistency and rollback behavior using the actual worker login.
 
 Do not rewrite historical migration 0032 or apply a new migration until the migration ledger and target schema are reconciled. This note does not authorize migration execution, role grants, credential use, SMTP activation, Render/Neon changes, or deployment.
+
+
+## Forward correction — migration 0036
+
+Migration `0036_otp_consumed_challenge_outbox_cleanup.sql` replaces only the expiry capability function; it does not rewrite 0032. It uses the existing NOLOGIN capability owner temporarily and revokes the migration principal's temporary membership at the end. If the target migration principal cannot safely assume that owner, the migration fails rather than broadening permanent grants.
+
+- Consumed challenge + outbox `pending`/`processing`: transition outbox to `failed`, erase ciphertext and lease data, and align a still-pending challenge delivery status to `failed`.
+- Outbox `dispatching`: never classify as safe failure or retry. An expired dispatch lease becomes `uncertain`, preserving the no-duplicate-delivery rule.
+- Existing challenge expiry and attempt-exhaustion behavior remains.
+
+The migration requires migration-ledger reconciliation and explicit authorization before application.
+
+## Disposable PostgreSQL integration
+
+`tests/test_otp_outbox_capabilities_postgres.py` creates the exact public-schema objects needed for 0032/0036 in the ephemeral GitHub Actions PostgreSQL service, installs the migrations, then calls the actual Python adapter under the NOLOGIN executor role. It checks successful claim → dispatching → sent, denial of direct table DML, consumed pending/processing cleanup, and uncertain treatment of stale dispatch.
+
+The suite runs only when both `TEST_DATABASE_URL` and `KAPPA_TEST_ALLOW_PUBLIC_MIGRATIONS=1` are present. The test refuses to overwrite pre-existing public tables or role names and cleans up its temporary objects. Never set the flag against Neon, staging, or production.
