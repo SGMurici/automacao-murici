@@ -9,23 +9,25 @@ import email_delivery
 import otp_email_outbox_capabilities as otp_email_outbox
 
 
-def run_once(connection_factory, batch_size=1):
+def run_once(connection_factory, batch_size=1, adapter=None):
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size != 1:
         raise ValueError("OTP worker processes exactly one claimed item per invocation")
 
+    outbox = adapter or otp_email_outbox
     stats = {"claimed": 0, "sent": 0, "retrying": 0, "failed": 0, "uncertain": 0}
     with connection_factory() as conn:
-        expired = otp_email_outbox.expire_due(conn)
-        stats["uncertain"] += int(expired.get("uncertain", 0) or 0)
-        stats["failed"] += int(expired.get("failed", 0) or 0)
-        jobs = otp_email_outbox.claim_batch(conn, 1)
+        expired = outbox.expire_due(conn)
+        if isinstance(expired, dict):
+            stats["uncertain"] += int(expired.get("uncertain", 0) or 0)
+            stats["failed"] += int(expired.get("failed", 0) or 0)
+        jobs = outbox.claim_batch(conn, 1)
         conn.commit()
     stats["claimed"] = len(jobs)
 
     for job in jobs:
         # Decryption/configuration failures happen before SMTP dispatch and are safe to retry.
         try:
-            payload = otp_email_outbox.decrypt_payload(job["ciphertext"])
+            payload = outbox.decrypt_payload(job["ciphertext"])
             if payload["challenge_id"] != job["challenge_id"]:
                 raise otp_email_outbox.OutboxPayloadError("OTP challenge mismatch")
         except otp_email_outbox.OutboxPayloadError:
