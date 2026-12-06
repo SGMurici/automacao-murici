@@ -44,10 +44,12 @@ def load_settings(environ=None):
     return database_url, encryption_key, client_id, client_secret, poll_interval
 
 
-def connect_worker(database_url):
+def connect_worker(database_url, *, require_tls=True):
     """Open a connection only as the exact restricted Gmail runtime login."""
     conn = psycopg.connect(database_url, connect_timeout=10)
     try:
+        if require_tls and not getattr(getattr(conn, "info", None), "ssl_in_use", False):
+            raise RuntimeError("Gmail worker database connection must use TLS")
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT session_user,
@@ -75,6 +77,10 @@ def connect_worker(database_url):
                                ON granted.oid=membership.roleid
                             WHERE membership.member=r.oid
                        ), ARRAY[]::text[]) AS memberships,
+                       NOT EXISTS (
+                           SELECT 1 FROM pg_catalog.pg_auth_members AS runtime_member
+                            WHERE runtime_member.roleid=r.oid
+                       ) AS runtime_role_has_no_members,
                        COALESCE((
                            SELECT NOT executor.rolcanlogin
                               AND NOT executor.rolsuper
@@ -100,7 +106,7 @@ def connect_worker(database_url):
         (
             session_user, current_user, can_login, is_superuser, can_createdb,
             can_createrole, can_replication, bypass_rls, inherits,
-            memberships, executor_safe,
+            memberships, runtime_role_has_no_members, executor_safe,
         ) = row
         if (
             session_user != EXPECTED_RUNTIME_ROLE
@@ -113,6 +119,7 @@ def connect_worker(database_url):
             or bypass_rls
             or not inherits
             or sorted(memberships or []) != [EXPECTED_MEMBERSHIP]
+            or not runtime_role_has_no_members
             or not executor_safe
         ):
             raise RuntimeError("Gmail worker database principal failed least-privilege validation")
