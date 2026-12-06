@@ -259,7 +259,9 @@ BEGIN
        AND d.lease_token=p_lease_token
        AND d.lease_expires_at>pg_catalog.now()
        AND e.event_type='gmail.connection.sync.requested'
-       AND e.payload->>'external_connection_id'=p_external_connection_id::text
+       AND e.payload=pg_catalog.jsonb_build_object(
+           'schema_version',1,'external_connection_id',p_external_connection_id::text
+       )
        AND c.provider='google_gmail'
        AND c.connection_purpose='gmail_read'
        AND c.status='active'
