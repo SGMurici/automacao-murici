@@ -4,6 +4,23 @@
 -- the current membership, upserts the encrypted gmail_read connection, and
 -- creates the one-time app completion ticket in a single transaction.
 
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        -- Temporary migration-only membership: inherit the owner capabilities
+        -- while creating wrappers, then the migration's final block revokes it.
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 CREATE OR REPLACE FUNCTION public.kappa_read_google_gmail_pkce_for_callback(
     p_state_hash text
 ) RETURNS TABLE(pkce_verifier_ciphertext bytea)
