@@ -22,3 +22,8 @@ The process deliberately refuses to fall back to `DATABASE_URL`. The web schedul
 - Choose Render Background Worker versus scheduled execution only after comparing current plan pricing and required OTP delivery latency. No Render service or secret is created by this change.
 
 Do not deploy this branch before migration history, worker role, SMTP configuration, and runtime principal are reconciled.
+
+
+## Database principal validation
+
+Every worker connection validates `session_user` and `current_user` before it can claim work. The only accepted login is `kappa_otp_worker_runtime_login`, with no superuser, database-creation, role-creation, or BYPASSRLS attributes. Its direct membership list must contain exactly `kappa_otp_outbox_worker_executor`. Any owner, web, scheduler, or broader principal is rejected and the connection is closed before outbox access.
