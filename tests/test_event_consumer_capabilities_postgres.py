@@ -207,6 +207,18 @@ class EventConsumerCapabilityPostgresTests(unittest.TestCase):
             conn.commit()
 
         with self._as_consumer("push_notifications") as conn:
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(
+                    "SELECT public.kappa_ack_event_delivery_analytics(%s, %s)",
+                    (delivery_id, lease_token),
+                )
+            conn.rollback()
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(
+                    "SELECT public.kappa_event_delivery_matches_consumer(%s, 'analytics')",
+                    (delivery_id,),
+                )
+            conn.rollback()
             self.assertFalse(conn.execute(
                 "SELECT public.kappa_ack_event_delivery_push_notifications(%s, %s)",
                 (delivery_id, lease_token),
