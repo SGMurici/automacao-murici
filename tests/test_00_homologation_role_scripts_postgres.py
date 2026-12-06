@@ -78,9 +78,10 @@ class HomologationRoleScriptTests(unittest.TestCase):
     def test_runtime_logins_are_non_admin_and_have_no_password_or_membership(self):
         rows = self.conn.execute(
             "SELECT r.rolname,r.rolcanlogin,r.rolinherit,r.rolsuper,r.rolcreatedb,"
-            "r.rolcreaterole,r.rolreplication,r.rolbypassrls,r.rolpassword,"
+            "r.rolcreaterole,r.rolreplication,r.rolbypassrls,a.rolpassword,"
             "EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid) "
-            "FROM pg_catalog.pg_roles r WHERE r.rolname = ANY(%s)",
+            "FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_authid a ON a.oid=r.oid "
+            "WHERE r.rolname = ANY(%s)",
             (list(ROLE_NAMES[11:]),),
         ).fetchall()
         self.assertEqual(len(rows), 5)
