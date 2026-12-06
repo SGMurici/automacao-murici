@@ -2,8 +2,9 @@
 import unittest
 from unittest.mock import patch
 
-import otp_email_outbox
 import otp_email_outbox_worker
+
+otp_email_outbox = otp_email_outbox_worker.otp_email_outbox
 
 
 class Connection:
@@ -57,7 +58,7 @@ class OtpEmailOutboxWorkerTests(unittest.TestCase):
             stats = otp_email_outbox_worker.run_once(Connection)
 
         send_email.assert_called_once()
-        mark_uncertain.assert_called_once_with(unittest.mock.ANY, job["challenge_id"], job["lease_token"])
+        mark_uncertain.assert_called_once_with(unittest.mock.ANY, job["challenge_id"], job["lease_token"], job["attempts"])
         mark_failure.assert_not_called()
         self.assertEqual(stats, {"claimed": 1, "sent": 0, "retrying": 0, "failed": 0, "uncertain": 1})
 
