@@ -105,6 +105,11 @@ BEGIN
 END;
 $$;
 
+-- Disable the previous GUC-authorized Gmail state creator for the API executor.
+-- The new wrapper is the only supported Gmail state-creation capability.
+REVOKE ALL ON FUNCTION public.kappa_create_google_oauth_state(text,uuid,uuid,text,bytea,integer)
+    FROM kappa_api_oauth_executor;
+
 REVOKE ALL ON FUNCTION public.kappa_resolve_session_tenant_context(text,uuid,boolean)
     FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.kappa_create_google_gmail_oauth_state_for_session(text,uuid,text,bytea,integer)
