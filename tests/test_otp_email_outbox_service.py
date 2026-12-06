@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 import otp_email_outbox_service
+import otp_email_outbox_worker
 
 
 class StopEvent:
@@ -62,6 +63,65 @@ class OtpEmailOutboxServiceTests(unittest.TestCase):
         )
         self.assertEqual(run_once.call_count, 2)
         self.assertEqual(stop.waits, [2])
+
+
+class FakeCursor:
+    def __init__(self, row):
+        self.row = row
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def execute(self, query):
+        self.query = query
+
+    def fetchone(self):
+        return self.row
+
+
+class FakeConnection:
+    def __init__(self, row):
+        self.row = row
+        self.closed = False
+
+    def cursor(self):
+        return FakeCursor(self.row)
+
+    def close(self):
+        self.closed = True
+
+
+class OtpRuntimePrincipalTests(unittest.TestCase):
+    def test_accepts_only_dedicated_non_admin_otp_login_with_exact_membership(self):
+        conn = FakeConnection((
+            "kappa_otp_worker_runtime_login",
+            "kappa_otp_worker_runtime_login",
+            True, False, False, False, False, True,
+            ["kappa_otp_outbox_worker_executor"],
+        ))
+        with unittest.mock.patch.object(
+            otp_email_outbox_worker.psycopg, "connect", return_value=conn
+        ):
+            self.assertIs(
+                otp_email_outbox_worker.connect_worker("postgresql://dedicated"),
+                conn,
+            )
+        self.assertFalse(conn.closed)
+
+    def test_rejects_owner_or_admin_connection_and_closes_it(self):
+        conn = FakeConnection((
+            "neondb_owner", "neondb_owner", True, True, True, True, True, True,
+            ["neon_superuser"],
+        ))
+        with unittest.mock.patch.object(
+            otp_email_outbox_worker.psycopg, "connect", return_value=conn
+        ):
+            with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+                otp_email_outbox_worker.connect_worker("postgresql://owner")
+        self.assertTrue(conn.closed)
 
 
 if __name__ == "__main__":
