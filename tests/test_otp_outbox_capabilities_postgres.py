@@ -11,8 +11,10 @@ import uuid
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 
 import otp_email_outbox_capabilities as capabilities
+import otp_email_outbox_worker
 
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -20,6 +22,8 @@ ALLOW_PUBLIC_MIGRATIONS = os.environ.get("KAPPA_TEST_ALLOW_PUBLIC_MIGRATIONS") =
 ROOT = Path(__file__).resolve().parents[1]
 OWNER_ROLE = "kappa_otp_outbox_capability_owner"
 EXECUTOR_ROLE = "kappa_otp_outbox_worker_executor"
+RUNTIME_ROLE = "kappa_otp_worker_runtime_login"
+RUNTIME_PASSWORD = "kappa-test-otp-runtime-only"
 FUNCTIONS = (
     "public.kappa_otp_outbox_expire_due()",
     "public.kappa_otp_outbox_claim_one()",
@@ -43,8 +47,9 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
                    pg_catalog.to_regclass('public.otp_challenges') IS NOT NULL,
                    pg_catalog.to_regclass('public.otp_email_outbox') IS NOT NULL,
                    EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s)""",
-            (OWNER_ROLE, EXECUTOR_ROLE),
+            (OWNER_ROLE, EXECUTOR_ROLE, RUNTIME_ROLE),
         ).fetchone()
         if any(existing):
             cls.admin.close()
@@ -59,6 +64,20 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         cls.admin.execute(
             f"CREATE ROLE {EXECUTOR_ROLE} NOLOGIN NOSUPERUSER NOCREATEDB "
             "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+        )
+        cls.admin.execute(
+            sql.SQL(
+                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
+            ).format(sql.Identifier(RUNTIME_ROLE), sql.Literal(RUNTIME_PASSWORD))
+        )
+        cls.admin.execute(
+            sql.SQL(
+                "GRANT {} TO {} WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+            ).format(sql.Identifier(EXECUTOR_ROLE), sql.Identifier(RUNTIME_ROLE))
+        )
+        cls.runtime_conninfo = psycopg.conninfo.make_conninfo(
+            DATABASE_URL, user=RUNTIME_ROLE, password=RUNTIME_PASSWORD
         )
         cls.admin.execute("""
             CREATE TABLE public.otp_challenges (
@@ -122,6 +141,8 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         cls.admin.execute("DROP TABLE IF EXISTS public.otp_email_outbox CASCADE")
         cls.admin.execute(f"REVOKE USAGE ON SCHEMA public FROM {EXECUTOR_ROLE}, {OWNER_ROLE}")
         cls.admin.execute("DROP TABLE IF EXISTS public.otp_challenges CASCADE")
+        cls.admin.execute(f"REVOKE {EXECUTOR_ROLE} FROM {RUNTIME_ROLE}")
+        cls.admin.execute(f"DROP ROLE IF EXISTS {RUNTIME_ROLE}")
         cls.admin.execute(f"DROP ROLE IF EXISTS {EXECUTOR_ROLE}")
         cls.admin.execute(f"DROP ROLE IF EXISTS {OWNER_ROLE}")
         cls.admin.close()
@@ -161,6 +182,53 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         conn = psycopg.connect(DATABASE_URL)
         conn.execute(f"SET ROLE {EXECUTOR_ROLE}")
         return conn
+
+
+    def test_real_runtime_login_inherits_only_the_otp_capability(self):
+        with otp_email_outbox_worker.connect_worker(self.runtime_conninfo) as conn:
+            row = conn.execute("""
+                SELECT session_user, current_user,
+                       pg_catalog.has_function_privilege(
+                           current_user,
+                           'public.kappa_otp_outbox_claim_one()',
+                           'EXECUTE'
+                       ),
+                       pg_catalog.has_table_privilege(
+                           current_user, 'public.otp_email_outbox', 'UPDATE'
+                       )
+            """).fetchone()
+        self.assertEqual(row, (RUNTIME_ROLE, RUNTIME_ROLE, True, False))
+
+    def test_real_runtime_login_rejects_membership_with_set_role(self):
+        self.admin.execute(
+            f"GRANT {EXECUTOR_ROLE} TO {RUNTIME_ROLE} "
+            "WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+                otp_email_outbox_worker.connect_worker(self.runtime_conninfo)
+        finally:
+            self.admin.execute(
+                f"GRANT {EXECUTOR_ROLE} TO {RUNTIME_ROLE} "
+                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+            )
+
+    def test_real_runtime_login_rejects_nested_executor_membership(self):
+        nested_role = "kappa_otp_nested_guard_role"
+        self.admin.execute(
+            f"CREATE ROLE {nested_role} NOLOGIN NOSUPERUSER NOCREATEDB "
+            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+        )
+        self.admin.execute(
+            f"GRANT {nested_role} TO {EXECUTOR_ROLE} "
+            "WITH INHERIT FALSE, SET FALSE, ADMIN FALSE"
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+                otp_email_outbox_worker.connect_worker(self.runtime_conninfo)
+        finally:
+            self.admin.execute(f"REVOKE {nested_role} FROM {EXECUTOR_ROLE}")
+            self.admin.execute(f"DROP ROLE {nested_role}")
 
     def test_capability_adapter_claim_dispatch_and_finalize_sent(self):
         challenge_id, _ = self._create_job()
