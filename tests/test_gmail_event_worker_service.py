@@ -103,7 +103,7 @@ class GmailWorkerServiceTests(unittest.TestCase):
         cases = [
             (
                 "neondb_owner", "neondb_owner", True, True, True, True, True,
-                True, True, ["neon_superuser|inherit=t|set=t|admin=t"], True,
+                True, True, ["neon_superuser|inherit=t|set=t|admin=t"], True, True,
             ),
             (
                 service.EXPECTED_RUNTIME_ROLE, service.EXPECTED_RUNTIME_ROLE,
