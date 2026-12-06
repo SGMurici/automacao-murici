@@ -10,7 +10,9 @@ import otp_email_outbox_capabilities as otp_email_outbox
 
 
 EXPECTED_OTP_RUNTIME_ROLE = "kappa_otp_worker_runtime_login"
-EXPECTED_OTP_RUNTIME_MEMBERSHIPS = ["kappa_otp_outbox_worker_executor"]
+EXPECTED_OTP_RUNTIME_MEMBERSHIP = (
+    "kappa_otp_outbox_worker_executor|inherit=true|set=false|admin=false"
+)
 
 
 def connect_worker(database_url):
@@ -25,27 +27,52 @@ def connect_worker(database_url):
                        r.rolsuper,
                        r.rolcreatedb,
                        r.rolcreaterole,
+                       r.rolreplication,
                        r.rolbypassrls,
                        r.rolinherit,
-                       COALESCE(
-                           array_agg(granted.rolname ORDER BY granted.rolname)
-                               FILTER (WHERE granted.rolname IS NOT NULL),
-                           ARRAY[]::name[]
-                       ) AS memberships
+                       COALESCE((
+                           SELECT pg_catalog.array_agg(
+                               pg_catalog.format(
+                                   '%s|inherit=%s|set=%s|admin=%s',
+                                   granted.rolname,
+                                   membership.inherit_option,
+                                   membership.set_option,
+                                   membership.admin_option
+                               )
+                               ORDER BY granted.rolname
+                           )
+                             FROM pg_catalog.pg_auth_members AS membership
+                             JOIN pg_catalog.pg_roles AS granted
+                               ON granted.oid = membership.roleid
+                            WHERE membership.member = r.oid
+                       ), ARRAY[]::text[]) AS memberships,
+                       COALESCE((
+                           SELECT NOT executor.rolcanlogin
+                              AND NOT executor.rolsuper
+                              AND NOT executor.rolcreatedb
+                              AND NOT executor.rolcreaterole
+                              AND NOT executor.rolreplication
+                              AND NOT executor.rolbypassrls
+                              AND NOT executor.rolinherit
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                    FROM pg_catalog.pg_auth_members AS nested
+                                   WHERE nested.member = executor.oid
+                              )
+                             FROM pg_catalog.pg_roles AS executor
+                            WHERE executor.rolname = 'kappa_otp_outbox_worker_executor'
+                       ), FALSE) AS executor_role_is_restricted
                   FROM pg_catalog.pg_roles AS r
-                  LEFT JOIN pg_catalog.pg_auth_members AS membership
-                    ON membership.member = r.oid
-                  LEFT JOIN pg_catalog.pg_roles AS granted
-                    ON granted.oid = membership.roleid
                  WHERE r.rolname = session_user
-                 GROUP BY r.rolname, r.rolcanlogin, r.rolsuper,
-                          r.rolcreatedb, r.rolcreaterole,
-                          r.rolbypassrls, r.rolinherit
             """)
             row = cur.fetchone()
         if row is None:
             raise RuntimeError("OTP worker database principal is missing")
-        session_user, current_user, can_login, is_superuser, can_createdb, can_createrole, bypass_rls, inherits, memberships = row
+        (
+            session_user, current_user, can_login, is_superuser, can_createdb,
+            can_createrole, can_replication, bypass_rls, inherits,
+            memberships, executor_role_is_restricted,
+        ) = row
         if (
             session_user != EXPECTED_OTP_RUNTIME_ROLE
             or current_user != EXPECTED_OTP_RUNTIME_ROLE
@@ -53,16 +80,17 @@ def connect_worker(database_url):
             or is_superuser
             or can_createdb
             or can_createrole
+            or can_replication
             or bypass_rls
             or not inherits
-            or sorted(memberships or []) != EXPECTED_OTP_RUNTIME_MEMBERSHIPS
+            or sorted(memberships or []) != [EXPECTED_OTP_RUNTIME_MEMBERSHIP]
+            or not executor_role_is_restricted
         ):
             raise RuntimeError("OTP worker database principal failed least-privilege validation")
         return conn
     except Exception:
         conn.close()
         raise
-
 
 def run_once(connection_factory, batch_size=1):
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size != 1:
