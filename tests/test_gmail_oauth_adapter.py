@@ -210,5 +210,104 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         self.assertIsNone(params[7])
 
 
+    def test_processing_consent_status_requires_session_and_defaults_to_denied(self):
+        unauthenticated = self.client.get("/api/v1/gmail/consent")
+        self.assertEqual(unauthenticated.status_code, 401)
+
+        cursor = FakeCursor(fetchone_values=[(
+            True, False, None, None, None, None
+        )])
+        conn = FakeConnection(cursor)
+        with patch.object(gmail_oauth, "_db_connection", return_value=conn):
+            response = self.client.get("/api/v1/gmail/consent", headers=self.headers)
+
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertFalse(body["consent_granted"])
+        self.assertTrue(body["consent_required"])
+        self.assertEqual(body["decision"], None)
+        self.assertEqual(
+            body["current_policy_version"],
+            gmail_oauth.GMAIL_PROCESSING_CONSENT_POLICY_VERSION,
+        )
+        self.assertNotIn("access_token", body)
+        self.assertNotIn("refresh_token", body)
+        statement, params = cursor.calls[0]
+        self.assertIn("kappa_read_gmail_processing_consent_for_session", statement)
+        self.assertEqual(
+            params,
+            (
+                hashlib.sha256(self.raw_session.encode()).hexdigest(),
+                __import__("uuid").UUID(self.tenant),
+            ),
+        )
+
+    def test_processing_consent_grant_is_explicit_and_session_bound(self):
+        cursor = FakeCursor(fetchone_values=[(
+            "granted", "gmail-message-processing-v1", 17, None, 1
+        )])
+        conn = FakeConnection(cursor)
+        with patch.object(gmail_oauth, "_db_connection", return_value=conn):
+            response = self.client.post(
+                "/api/v1/gmail/consent",
+                headers=self.headers,
+                json={"decision": "granted"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["decision"], "granted")
+        self.assertEqual(response.get_json()["affected_deliveries"], 1)
+        statement, params = cursor.calls[0]
+        self.assertIn("kappa_record_gmail_processing_consent_for_session", statement)
+        self.assertEqual(
+            params,
+            (
+                hashlib.sha256(self.raw_session.encode()).hexdigest(),
+                __import__("uuid").UUID(self.tenant),
+                "granted",
+            ),
+        )
+        self.assertTrue(conn.committed)
+
+    def test_processing_consent_revocation_is_append_only_decision(self):
+        cursor = FakeCursor(fetchone_values=[(
+            "revoked", "gmail-message-processing-v1", 18, None, 2
+        )])
+        conn = FakeConnection(cursor)
+        with patch.object(gmail_oauth, "_db_connection", return_value=conn):
+            response = self.client.post(
+                "/api/v1/gmail/consent",
+                headers=self.headers,
+                json={"decision": "revoked"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["decision"], "revoked")
+        self.assertEqual(response.get_json()["affected_deliveries"], 2)
+        self.assertTrue(conn.committed)
+
+    def test_processing_consent_rejects_unknown_or_non_string_decisions(self):
+        for decision in ("yes", None, ["granted"], {"value": "granted"}):
+            with self.subTest(decision=decision):
+                response = self.client.post(
+                    "/api/v1/gmail/consent",
+                    headers=self.headers,
+                    json={"decision": decision},
+                )
+                self.assertEqual(response.status_code, 400)
+
+    def test_processing_consent_database_failure_is_not_reported_as_success(self):
+        with patch.object(
+            gmail_oauth, "_db_connection", side_effect=RuntimeError("database unavailable")
+        ):
+            response = self.client.post(
+                "/api/v1/gmail/consent",
+                headers=self.headers,
+                json={"decision": "granted"},
+            )
+        self.assertEqual(response.status_code, 503)
+
+
+
 if __name__ == "__main__":
     unittest.main()

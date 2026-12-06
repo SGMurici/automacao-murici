@@ -2,6 +2,23 @@
 -- This migration exposes metadata only to the authenticated owner. OAuth tokens
 -- remain inaccessible to the API executor; worker token retrieval is a separate
 -- capability and must be bound to an authorized event delivery.
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        -- Temporary migration-only membership: inherit the owner capabilities
+        -- while creating wrappers, then the migration's final block revokes it.
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 CREATE OR REPLACE FUNCTION public.kappa_read_google_gmail_connection_status_for_session(
     p_session_token_hash text,
     p_tenant_id uuid
@@ -59,6 +76,7 @@ AS $$
 DECLARE
     v_user_id uuid;
     v_tenant_id uuid;
+    v_revoked boolean;
 BEGIN
     IF p_external_connection_id IS NULL THEN
         RETURN false;
@@ -87,7 +105,23 @@ BEGIN
        AND c.connection_purpose = 'gmail_read'
        AND c.status <> 'revoked';
 
-    RETURN FOUND;
+    v_revoked := FOUND;
+    IF v_revoked THEN
+        -- Disconnecting the Google account also revokes the separate KAPPA
+        -- Gmail-content-processing consent. The append-only consent ledger is
+        -- the authoritative record; migration 0047 purges the aggregate summary.
+        INSERT INTO public.consent_events
+            (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
+        VALUES
+            (pg_catalog.gen_random_uuid(),v_user_id,v_tenant_id,
+             'gmail_message_processing','gmail-message-processing-v1',
+             'revoked','google_disconnect',pg_catalog.now(),
+             pg_catalog.jsonb_build_object(
+                 'surface','google_account_disconnect',
+                 'external_connection_id',p_external_connection_id::text
+             ));
+    END IF;
+    RETURN v_revoked;
 END;
 $$;
 

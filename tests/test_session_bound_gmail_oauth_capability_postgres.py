@@ -24,6 +24,8 @@ MIGRATIONS = (
     ROOT / "migrations" / "0042_google_gmail_worker_lease_token_capability.sql",
     ROOT / "migrations" / "0043_google_gmail_refresh_lease_capability.sql",
     ROOT / "migrations" / "0044_google_gmail_oauth_completion_event_outbox.sql",
+    ROOT / "migrations" / "0045_consent_events_append_only.sql",
+    ROOT / "migrations" / "0046_gmail_processing_consent_gate.sql",
 )
 
 
@@ -85,6 +87,19 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 id uuid PRIMARY KEY
             )
         """).format(schema))
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.consent_events (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid REFERENCES {}.tenants(id) ON DELETE SET NULL,
+                purpose varchar(80) NOT NULL,
+                policy_version varchar(40) NOT NULL,
+                decision varchar(12) NOT NULL CHECK (decision IN ('granted','denied','revoked')),
+                source varchar(30) NOT NULL,
+                decided_at timestamptz NOT NULL DEFAULT NOW(),
+                metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb
+            )
+        """).format(schema, schema, schema))
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.tenant_memberships (
                 tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
@@ -327,6 +342,31 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
         self.conn.execute("RELEASE SAVEPOINT test_case")
 
+    def _grant_gmail_processing_consent(self):
+        self.consent_sequence = self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.consent_events
+                    (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
+                VALUES (%s,%s,%s,'gmail_message_processing',
+                        'gmail-message-processing-v1','granted','test_fixture',NOW(),'{{}}'::jsonb)
+                RETURNING event_sequence
+            """).format(sql.Identifier(self.schema)),
+            (uuid.uuid4(), self.user_id, self.tenant_id),
+        ).fetchone()[0]
+        return self.consent_sequence
+
+    def _call_as_api_executor(self, function_name, params):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        row = self.conn.execute(
+            sql.SQL("SELECT * FROM {}." + function_name + "(%s,%s" +
+                    (",%s" if len(params) == 3 else "") + ")").format(
+                sql.Identifier(self.schema)
+            ),
+            params,
+        ).fetchone()
+        self.conn.execute("RESET ROLE")
+        return row
+
     def _call_as_executor(self, state_hash, tenant_id=None):
         self.conn.execute(f"SET ROLE {self.executor_role}")
         self.conn.execute(
@@ -348,6 +388,119 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 b"encrypted-pkce-verifier",
             ),
         ).fetchone()[0]
+
+
+    def test_gmail_processing_consent_defaults_to_denied(self):
+        row = self._call_as_api_executor(
+            "kappa_read_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id),
+        )
+        self.assertEqual(row[0:2], (True, False))
+        self.assertIsNone(row[2])
+        self.assertIsNone(row[3])
+        self.assertIsNone(row[4])
+
+    def test_explicit_gmail_consent_grant_appends_and_enqueues(self):
+        row = self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "granted"),
+        )
+        self.assertEqual(row[0:2], ("granted", "gmail-message-processing-v1"))
+        self.assertEqual(row[4], 1)
+        self.assertIsNotNone(row[2])
+
+        status = self._call_as_api_executor(
+            "kappa_read_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id),
+        )
+        self.assertTrue(status[1])
+        self.assertEqual(status[2], "granted")
+        event = self.conn.execute(
+            sql.SQL("SELECT event_type,payload,idempotency_key FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()
+        self.assertEqual(event[0], "gmail.connection.sync.requested")
+        self.assertEqual(
+            event[1],
+            {"schema_version": 1, "external_connection_id": str(self.connection_id)},
+        )
+        self.assertEqual(
+            event[2],
+            "gmail-sync:" + str(self.connection_id) + ":" + str(row[2]),
+        )
+
+    def test_gmail_consent_revocation_appends_and_cancels_pending_delivery(self):
+        granted = self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "granted"),
+        )
+        revoked = self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "revoked"),
+        )
+        self.assertGreater(revoked[2], granted[2])
+        self.assertEqual(revoked[4], 1)
+        status = self._call_as_api_executor(
+            "kappa_read_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id),
+        )
+        self.assertFalse(status[1])
+        self.assertEqual(status[2], "revoked")
+        delivery = self.conn.execute(
+            sql.SQL("SELECT status,lease_token,lease_expires_at,last_error_code FROM {}.kappa_event_deliveries").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()
+        self.assertEqual(delivery, ("dead_letter", None, None, "consent_revoked"))
+
+    def test_gmail_consent_cannot_be_recorded_for_another_tenant(self):
+        self.conn.execute("SAVEPOINT cross_tenant_consent")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT * FROM {}.kappa_record_gmail_processing_consent_for_session(
+                        %s,%s,'granted'
+                    )
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash, self.other_tenant_id),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT cross_tenant_consent")
+        self.conn.execute("RELEASE SAVEPOINT cross_tenant_consent")
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.consent_events").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_oauth_ticket_completion_fails_closed_without_processing_consent(self):
+        self.conn.execute("SAVEPOINT missing_gmail_consent")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash, self.tenant_id, self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT missing_gmail_consent")
+        self.conn.execute("RELEASE SAVEPOINT missing_gmail_consent")
+        self.assertIsNone(self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        ).fetchone()[0])
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0], 0)
 
     def test_valid_session_creates_gmail_read_state_despite_forged_gucs(self):
         state_hash = hashlib.sha256(b"state-one").hexdigest()
@@ -479,6 +632,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT after_select_denial")
 
     def test_session_bound_ticket_returns_owned_active_connection_and_is_single_use(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(f"SET ROLE {self.executor_role}")
         self.conn.execute(
             "SELECT set_config('app.user_id', %s, true), "
@@ -517,7 +671,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         })
         self.assertEqual(
             event[3],
-            "gmail-oauth-complete:" + self.ticket_hash,
+            "gmail-sync:" + str(self.connection_id) + ":" + str(self.consent_sequence),
         )
         delivery = self.conn.execute(
             sql.SQL("""
@@ -554,6 +708,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(delivery_count,1)
 
     def test_gmail_oauth_event_enqueue_is_atomic_with_ticket_consumption(self):
+        self._grant_gmail_processing_consent()
         schema = sql.Identifier(self.schema)
         self.conn.execute(sql.SQL("""
             CREATE FUNCTION {}.raise_on_gmail_delivery_insert()
@@ -593,7 +748,8 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0],0)
 
     def test_gmail_oauth_event_idempotency_reuses_only_exact_existing_event(self):
-        idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
+        self._grant_gmail_processing_consent()
+        idempotency_key = "gmail-sync:" + str(self.connection_id) + ":" + str(self.consent_sequence)
         payload = {
             "schema_version": 1,
             "external_connection_id": str(self.connection_id),
@@ -637,7 +793,8 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0],1)
 
     def test_gmail_oauth_event_idempotency_conflict_rolls_back_ticket_consumption(self):
-        idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
+        self._grant_gmail_processing_consent()
+        idempotency_key = "gmail-sync:" + str(self.connection_id) + ":" + str(self.consent_sequence)
         self.conn.execute(
             sql.SQL("""
                 INSERT INTO {}.kappa_domain_events
@@ -673,6 +830,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0],0)
 
     def test_gmail_oauth_event_requires_exact_readonly_scope_and_refresh_token(self):
+        self._grant_gmail_processing_consent()
         for savepoint, statement, params in (
             (
                 "wrong_scope",
@@ -747,6 +905,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
 
     def test_ticket_cannot_be_consumed_for_another_tenant_or_inactive_connection(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute("SAVEPOINT wrong_tenant")
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.RaiseException):
@@ -780,6 +939,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RELEASE SAVEPOINT inactive_connection")
 
     def test_expired_ticket_is_denied_without_consumption(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(
             sql.SQL("UPDATE {}.client_google_oauth_tickets SET created_at=NOW()-INTERVAL '2 minutes', expires_at=NOW()-INTERVAL '1 minute' WHERE ticket_hash=%s").format(
                 sql.Identifier(self.schema)
@@ -808,6 +968,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         )
 
     def test_callback_pkce_read_exposes_only_ciphertext_and_state_is_consumed_on_completion(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"callback-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
@@ -886,6 +1047,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(consumed_connection,new_connection_id)
 
     def test_callback_completion_replay_is_denied_and_invalid_scope_does_not_consume_state(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"callback-replay-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
@@ -1171,6 +1333,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         return delivery_id, lease_token
 
     def test_gmail_worker_token_read_requires_live_gmail_delivery_lease(self):
+        self._grant_gmail_processing_consent()
         delivery_id, lease_token = self._create_gmail_event_delivery()
         self.conn.execute("SAVEPOINT valid_gmail_worker_read")
         self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
@@ -1196,6 +1359,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
 
     def test_gmail_worker_token_read_rejects_expired_wrong_consumer_and_wrong_payload(self):
+        self._grant_gmail_processing_consent()
         expired_id, expired_token = self._create_gmail_event_delivery(expired=True)
         wrong_consumer_id, wrong_consumer_token = self._create_gmail_event_delivery(
             consumer="analytics"
@@ -1223,6 +1387,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
 
     def test_gmail_worker_token_read_rejects_cross_tenant_and_wrong_lease(self):
+        self._grant_gmail_processing_consent()
         other_tenant_id = uuid.uuid4()
         delivery_id, lease_token = self._create_gmail_event_delivery(tenant_id=other_tenant_id)
         self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
@@ -1257,6 +1422,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
 
     def test_refresh_lease_is_exclusive_and_completion_preserves_refresh_token(self):
+        self._grant_gmail_processing_consent()
         # Make the access token eligible for refresh.
         self.conn.execute(
             sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
@@ -1298,6 +1464,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row,(b"refreshed-access-cipher",b"refresh-cipher"))
 
     def test_refresh_completion_rejects_stale_delivery_lease_and_wrong_provider_error(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(
             sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
                 sql.Identifier(self.schema)
@@ -1343,6 +1510,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row,("active",b"refresh-cipher"))
 
     def test_invalid_grant_marks_only_the_leased_connection_for_reauthorization(self):
+        self._grant_gmail_processing_consent()
         self.conn.execute(
             sql.SQL("UPDATE {}.external_connections SET token_expires_at=NOW()+INTERVAL '2 minutes' WHERE id=%s").format(
                 sql.Identifier(self.schema)
