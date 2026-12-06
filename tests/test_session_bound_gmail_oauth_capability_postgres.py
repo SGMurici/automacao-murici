@@ -1077,11 +1077,13 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             mark,(delivery_id,delivery_token,self.connection_id,refresh_token,
                   lease[1],"temporarily_unavailable")
         ).fetchone()[0])
+        self.conn.execute("RESET ROLE")
         self.conn.execute(
             sql.SQL("UPDATE {}.kappa_event_deliveries SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=%s").format(
                 sql.Identifier(self.schema)
             ),(delivery_id,)
         )
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
         self.assertFalse(self.conn.execute(
             mark,(delivery_id,delivery_token,self.connection_id,refresh_token,
                   lease[1],"invalid_grant")
