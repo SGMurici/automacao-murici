@@ -60,17 +60,26 @@ BEGIN
     -- Keep challenge state internally consistent if consumption was recorded
     -- while delivery_status was still pending. Do not overwrite an existing
     -- sent/failed/uncertain state.
+    WITH consumed AS (
+        UPDATE public.otp_email_outbox o
+           SET status = 'failed',
+               payload_ciphertext = NULL,
+               lease_token = NULL,
+               lease_expires_at = NULL,
+               last_error_code = 'challenge_consumed',
+               updated_at = pg_catalog.now()
+          FROM public.otp_challenges c
+         WHERE c.id = o.challenge_id
+           AND c.consumed_at IS NOT NULL
+           AND o.status IN ('pending', 'processing')
+         RETURNING o.challenge_id
+    )
     UPDATE public.otp_challenges c
        SET delivery_status = 'failed',
            delivery_attempted_at = COALESCE(c.delivery_attempted_at, pg_catalog.now())
-     WHERE c.consumed_at IS NOT NULL
-       AND c.delivery_status = 'pending'
-       AND EXISTS (
-           SELECT 1 FROM public.otp_email_outbox o
-            WHERE o.challenge_id = c.id
-              AND o.status = 'failed'
-              AND o.last_error_code = 'challenge_consumed'
-       );
+      FROM consumed x
+     WHERE c.id = x.challenge_id
+       AND c.delivery_status = 'pending';
 
     -- Once SMTP dispatching has been committed, an expired lease is
     -- ambiguous and must become uncertain, never retryable.
