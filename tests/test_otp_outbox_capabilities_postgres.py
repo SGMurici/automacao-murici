@@ -189,6 +189,48 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         self.assertEqual(outbox, ("sent", None, "<accepted@example.test>"))
         self.assertEqual(challenge[0], "sent")
 
+
+    def test_two_sessions_consuming_after_claim_prevents_smtp_dispatch(self):
+        challenge_id, _ = self._create_job()
+        with self._as_executor() as worker_conn:
+            jobs = capabilities.claim_batch(worker_conn, 1)
+            self.assertEqual(len(jobs), 1)
+            job = jobs[0]
+            worker_conn.commit()
+
+            # A separate application transaction consumes/revokes the
+            # challenge after claim but before dispatch authorization.
+            with psycopg.connect(DATABASE_URL) as app_conn:
+                app_conn.execute(
+                    "UPDATE public.otp_challenges SET consumed_at = pg_catalog.now() WHERE id = %s",
+                    (challenge_id,),
+                )
+
+            with self.assertRaises(psycopg.errors.RaiseException):
+                capabilities.mark_dispatching(
+                    worker_conn, job["challenge_id"], job["lease_token"], job["attempts"]
+                )
+            worker_conn.rollback()
+
+            # Recovery clears the still-processing payload and lease. No
+            # SMTP call is possible because dispatch authorization failed.
+            recovered = capabilities.expire_due(worker_conn)
+            worker_conn.commit()
+
+        self.assertEqual(recovered, {"uncertain": 0, "failed": 1})
+        with psycopg.connect(DATABASE_URL) as verify_conn:
+            outbox = verify_conn.execute(
+                """SELECT status, payload_ciphertext, lease_token, last_error_code
+                   FROM public.otp_email_outbox WHERE challenge_id = %s""",
+                (challenge_id,),
+            ).fetchone()
+            challenge = verify_conn.execute(
+                "SELECT delivery_status FROM public.otp_challenges WHERE id = %s",
+                (challenge_id,),
+            ).fetchone()
+        self.assertEqual(outbox, ("failed", None, None, "challenge_consumed"))
+        self.assertEqual(challenge[0], "failed")
+
     def test_executor_cannot_write_otp_tables_directly(self):
         self._create_job()
         with self._as_executor() as conn:
