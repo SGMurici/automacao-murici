@@ -2,7 +2,7 @@
 -- The worker cannot read or write this table directly; it receives one
 -- delivery-bound store capability. Message bodies and identifiers are never persisted.
 
-DO $
+DO $$
 DECLARE
     owner_role text := 'kappa_oauth_capability_owner';
     executor_role text := 'kappa_event_gmail_integrations_executor';
@@ -71,7 +71,7 @@ BEGIN
         EXECUTE pg_catalog.format('GRANT CREATE ON SCHEMA public TO %I',owner_role);
     END IF;
 END;
-$;
+$$;
 
 CREATE TABLE public.gmail_sync_summaries (
     external_connection_id uuid PRIMARY KEY
@@ -408,7 +408,7 @@ $$;
 CREATE OR REPLACE FUNCTION public.kappa_purge_expired_gmail_sync_summaries()
 RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
+AS $$
 DECLARE v_deleted integer;
 BEGIN
     DELETE FROM public.gmail_sync_summaries
@@ -416,7 +416,7 @@ BEGIN
     GET DIAGNOSTICS v_deleted=ROW_COUNT;
     RETURN v_deleted;
 END;
-$;
+$$;
 
 CREATE OR REPLACE FUNCTION public.kappa_delete_gmail_sync_summary_for_session(
     p_session_token_hash text,
@@ -424,7 +424,7 @@ CREATE OR REPLACE FUNCTION public.kappa_delete_gmail_sync_summary_for_session(
     p_external_connection_id uuid
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
+AS $$
 DECLARE
     v_user_id uuid;
     v_tenant_id uuid;
@@ -452,7 +452,7 @@ BEGIN
     GET DIAGNOSTICS v_deleted=ROW_COUNT;
     RETURN v_deleted=1;
 END;
-$;
+$$;
 
 REVOKE ALL ON FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint,uuid,uuid,integer,jsonb)
     FROM PUBLIC,kappa_event_worker_executor,kappa_api_oauth_executor;
