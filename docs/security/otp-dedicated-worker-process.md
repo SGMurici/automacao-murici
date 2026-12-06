@@ -27,3 +27,5 @@ Do not deploy this branch before migration history, worker role, SMTP configurat
 ## Database principal validation
 
 Every worker connection validates `session_user` and `current_user` before it can claim work. The only accepted login is `kappa_otp_worker_runtime_login`, with no superuser, database-creation, role-creation, or BYPASSRLS attributes. Its direct membership list must contain exactly `kappa_otp_outbox_worker_executor`. Any owner, web, scheduler, or broader principal is rejected and the connection is closed before outbox access.
+
+The runtime identity check is a hard startup/connection gate; it is not a warning-only diagnostic.
