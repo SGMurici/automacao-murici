@@ -23,6 +23,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0041_google_gmail_session_bound_connection_management.sql",
     ROOT / "migrations" / "0042_google_gmail_worker_lease_token_capability.sql",
     ROOT / "migrations" / "0043_google_gmail_refresh_lease_capability.sql",
+    ROOT / "migrations" / "0044_google_gmail_oauth_completion_event_outbox.sql",
 )
 
 
@@ -152,10 +153,15 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         """).format(schema))
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.kappa_domain_events (
-                id uuid PRIMARY KEY,
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
                 tenant_id uuid NOT NULL,
                 event_type varchar(100) NOT NULL,
-                payload jsonb NOT NULL
+                payload jsonb NOT NULL,
+                idempotency_key varchar(160) NOT NULL,
+                occurred_at timestamptz NOT NULL DEFAULT NOW(),
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                CONSTRAINT kappa_domain_events_idempotency_unique
+                    UNIQUE (tenant_id,idempotency_key)
             )
         """).format(schema))
         cls.conn.execute(sql.SQL("""
@@ -163,10 +169,17 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 id bigserial PRIMARY KEY,
                 event_id uuid NOT NULL REFERENCES {}.kappa_domain_events(id) ON DELETE CASCADE,
                 consumer_key varchar(40) NOT NULL,
-                status varchar(20) NOT NULL,
+                status varchar(20) NOT NULL DEFAULT 'pending',
+                attempts integer NOT NULL DEFAULT 0,
+                available_at timestamptz NOT NULL DEFAULT NOW(),
                 lease_token uuid,
                 lease_expires_at timestamptz,
-                created_at timestamptz NOT NULL DEFAULT NOW()
+                last_error_code varchar(60),
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                updated_at timestamptz NOT NULL DEFAULT NOW(),
+                delivered_at timestamptz,
+                CONSTRAINT kappa_event_deliveries_consumer_unique
+                    UNIQUE (event_id,consumer_key)
             )
         """).format(schema, schema))
         cls.conn.execute(sql.SQL("""
@@ -906,10 +919,13 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         lease_token = uuid.uuid4()
         self.conn.execute(
             sql.SQL("""
-                INSERT INTO {}.kappa_domain_events (id,tenant_id,event_type,payload)
-                VALUES (%s,%s,%s,jsonb_build_object('external_connection_id',CAST(%s AS text)))
+                INSERT INTO {}.kappa_domain_events
+                    (id,tenant_id,event_type,payload,idempotency_key)
+                VALUES (%s,%s,%s,
+                    jsonb_build_object('external_connection_id',CAST(%s AS text)),%s)
             """).format(sql.Identifier(self.schema)),
-            (event_id,tenant_id,event_type,str(payload_connection_id)),
+            (event_id,tenant_id,event_type,str(payload_connection_id),
+             "worker-test:" + uuid.uuid4().hex),
         )
         delivery_id = self.conn.execute(
             sql.SQL("""
