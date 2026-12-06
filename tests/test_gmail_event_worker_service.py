@@ -1,5 +1,6 @@
 """Unit tests for Gmail worker process isolation and runtime identity."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import gmail_event_worker_service as service
@@ -27,6 +28,7 @@ class FakeConnection:
     def __init__(self, row):
         self.row = row
         self.closed = False
+        self.info = SimpleNamespace(ssl_in_use=True)
         self.cursor_instance = FakeCursor(row)
 
     def cursor(self):
@@ -89,6 +91,7 @@ class GmailWorkerServiceTests(unittest.TestCase):
             True, False, False, False, False, False, True,
             [service.EXPECTED_MEMBERSHIP],
             True,
+            True,
         )
         conn = FakeConnection(row)
         with patch.object(service.psycopg, "connect", return_value=conn):
@@ -106,18 +109,23 @@ class GmailWorkerServiceTests(unittest.TestCase):
                 service.EXPECTED_RUNTIME_ROLE, service.EXPECTED_RUNTIME_ROLE,
                 True, False, False, False, False, False, True,
                 [service.EXPECTED_MEMBERSHIP, "kappa_web_executor|inherit=t|set=f|admin=f"],
-                True,
+                True, True,
             ),
             (
                 service.EXPECTED_RUNTIME_ROLE, service.EXPECTED_RUNTIME_ROLE,
                 True, False, False, False, False, False, True,
                 ["kappa_event_gmail_integrations_executor|inherit=t|set=t|admin=f"],
-                True,
+                True, True,
             ),
             (
                 service.EXPECTED_RUNTIME_ROLE, service.EXPECTED_RUNTIME_ROLE,
                 True, False, False, False, False, False, True,
-                [service.EXPECTED_MEMBERSHIP], False,
+                [service.EXPECTED_MEMBERSHIP], True, False,
+            ),
+            (
+                service.EXPECTED_RUNTIME_ROLE, service.EXPECTED_RUNTIME_ROLE,
+                True, False, False, False, False, False, True,
+                [service.EXPECTED_MEMBERSHIP], False, True,
             ),
         ]
         for row in cases:
@@ -127,6 +135,19 @@ class GmailWorkerServiceTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "least-privilege"):
                         service.connect_worker("postgresql://untrusted")
                 self.assertTrue(conn.closed)
+
+    def test_rejects_database_connection_without_tls(self):
+        row = (
+            service.EXPECTED_RUNTIME_ROLE, service.EXPECTED_RUNTIME_ROLE,
+            True, False, False, False, False, False, True,
+            [service.EXPECTED_MEMBERSHIP], True, True,
+        )
+        conn = FakeConnection(row)
+        conn.info.ssl_in_use = False
+        with patch.object(service.psycopg, "connect", return_value=conn):
+            with self.assertRaisesRegex(RuntimeError, "TLS"):
+                service.connect_worker("postgresql://dedicated")
+        self.assertTrue(conn.closed)
 
     def test_idle_service_waits_then_stops(self):
         stop = StopEvent()
