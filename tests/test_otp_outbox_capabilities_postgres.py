@@ -126,6 +126,13 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         cls.admin.execute(f"DROP ROLE IF EXISTS {OWNER_ROLE}")
         cls.admin.close()
 
+    def setUp(self):
+        # Each test starts with an empty public fixture so claim ordering cannot
+        # accidentally lease another test's earlier pending delivery.
+        with psycopg.connect(DATABASE_URL) as conn:
+            conn.execute("DELETE FROM public.otp_email_outbox")
+            conn.execute("DELETE FROM public.otp_challenges")
+
     def _create_job(self, status="pending", consumed=False, lease_expired=False):
         challenge_id = uuid.uuid4()
         lease_token = uuid.uuid4() if status in {"processing", "dispatching"} else None
