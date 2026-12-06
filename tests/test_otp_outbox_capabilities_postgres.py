@@ -186,6 +186,53 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
 
 
     def test_real_runtime_login_inherits_only_the_otp_capability(self):
+        with psycopg.connect(self.runtime_conninfo) as diagnostic_conn:
+            diagnostic = diagnostic_conn.execute("""
+                SELECT session_user, current_user,
+                       r.rolcanlogin, r.rolsuper, r.rolcreatedb,
+                       r.rolcreaterole, r.rolreplication, r.rolbypassrls,
+                       r.rolinherit,
+                       COALESCE((
+                           SELECT pg_catalog.array_agg(
+                               pg_catalog.format(
+                                   '%s|inherit=%s|set=%s|admin=%s',
+                                   granted.rolname, membership.inherit_option,
+                                   membership.set_option, membership.admin_option
+                               ) ORDER BY granted.rolname
+                           )
+                             FROM pg_catalog.pg_auth_members membership
+                             JOIN pg_catalog.pg_roles granted
+                               ON granted.oid = membership.roleid
+                            WHERE membership.member = r.oid
+                       ), ARRAY[]::text[]),
+                       COALESCE((
+                           SELECT NOT executor.rolcanlogin
+                              AND NOT executor.rolsuper
+                              AND NOT executor.rolcreatedb
+                              AND NOT executor.rolcreaterole
+                              AND NOT executor.rolreplication
+                              AND NOT executor.rolbypassrls
+                              AND NOT executor.rolinherit
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM pg_catalog.pg_auth_members nested
+                                   WHERE nested.member = executor.oid
+                              )
+                             FROM pg_catalog.pg_roles executor
+                            WHERE executor.rolname = 'kappa_otp_outbox_worker_executor'
+                       ), FALSE)
+                  FROM pg_catalog.pg_roles r
+                 WHERE r.rolname = session_user
+            """).fetchone()
+            self.assertEqual(
+                diagnostic,
+                (
+                    RUNTIME_ROLE, RUNTIME_ROLE, True, False, False, False,
+                    False, False, True,
+                    ["kappa_otp_outbox_worker_executor|inherit=true|set=false|admin=false"],
+                    True,
+                ),
+                f"runtime principal diagnostic: {diagnostic!r}",
+            )
         with otp_email_outbox_worker.connect_worker(self.runtime_conninfo) as conn:
             row = conn.execute("""
                 SELECT session_user, current_user,
