@@ -113,6 +113,67 @@ class IdentitySessionTests(unittest.TestCase):
             None,
         ))
 
+
+    def test_resolve_session_tenant_context_derives_identity_and_locks_rows(self):
+        authenticated_at = datetime(2026, 12, 6, 10, 0, tzinfo=timezone.utc)
+        conn = FakeConnection(one=("user-db", "tenant-db", "owner", authenticated_at))
+        raw_token = "bearer-token-" + ("x" * 48)
+        context = identity_core.resolve_session_tenant_context(
+            conn, raw_token, "tenant-selector", require_recent_auth=True
+        )
+        self.assertEqual(
+            context,
+            {
+                "user_id": "user-db",
+                "tenant_id": "tenant-db",
+                "role": "owner",
+                "authenticated_at": authenticated_at,
+            },
+        )
+        query, params = conn.fake_cursor.calls[0]
+        self.assertIn("s.token_hash = %s", query)
+        self.assertIn("s.revoked_at IS NULL", query)
+        self.assertIn("s.expires_at > NOW()", query)
+        self.assertIn("u.status = 'active'", query)
+        self.assertIn("m.status = 'active'", query)
+        self.assertIn("s.authenticated_at >=", query)
+        self.assertIn("FOR SHARE OF s, u, m", query)
+        self.assertEqual(
+            params,
+            (
+                hashlib.sha256(raw_token.encode()).hexdigest(),
+                "tenant-selector",
+                True,
+                900,
+            ),
+        )
+        self.assertNotIn("user-db", params)
+        self.assertNotIn("owner", params)
+
+    def test_resolve_session_tenant_context_fails_closed_for_invalid_or_missing_context(self):
+        conn = FakeConnection(one=None)
+        self.assertIsNone(
+            identity_core.resolve_session_tenant_context(conn, "short", "tenant")
+        )
+        self.assertIsNone(
+            identity_core.resolve_session_tenant_context(
+                conn, "b" * 48, None
+            )
+        )
+        self.assertEqual(conn.fake_cursor.calls, [])
+
+    def test_resolve_session_tenant_context_rejects_invalid_recent_auth_window(self):
+        conn = FakeConnection()
+        with self.assertRaises(ValueError):
+            identity_core.resolve_session_tenant_context(
+                conn, "b" * 48, "tenant", require_recent_auth=True, max_age_seconds=30
+            )
+        with self.assertRaises(ValueError):
+            identity_core.resolve_session_tenant_context(
+                conn, "b" * 48, "tenant", require_recent_auth=1
+            )
+        self.assertEqual(conn.fake_cursor.calls, [])
+
     def test_revoked_or_expired_session_cannot_be_rotated(self):
         conn = FakeConnection(one=None)
         result = identity_core.rotate_session(conn, "o" * 48)
