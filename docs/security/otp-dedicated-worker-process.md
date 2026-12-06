@@ -29,3 +29,10 @@ Do not deploy this branch before migration history, worker role, SMTP configurat
 Every worker connection validates `session_user` and `current_user` before it can claim work. The only accepted login is `kappa_otp_worker_runtime_login`, with no superuser, database-creation, role-creation, or BYPASSRLS attributes. Its direct membership list must contain exactly `kappa_otp_outbox_worker_executor`. Any owner, web, scheduler, or broader principal is rejected and the connection is closed before outbox access.
 
 The runtime identity check is a hard startup/connection gate; it is not a warning-only diagnostic.
+
+
+## TLS and Neon membership reconciliation
+
+The dedicated worker now forces `sslmode=require` before PostgreSQL authentication and confirms that the negotiated connection is encrypted before reading the runtime principal. The only plaintext opt-out is explicit in tests against the disposable local PostgreSQL service.
+
+The current Neon homologation branch has the OTP runtime login granted to the OTP executor with `INHERIT TRUE, SET TRUE, ADMIN FALSE`. This is intentionally rejected by the worker. After the OTP migration and independent review, `ops/homologation/grant_otp_worker_membership.sql` can normalize the membership to `INHERIT TRUE, SET FALSE, ADMIN FALSE`. The script has not been executed; it is a release action, not part of CI.
