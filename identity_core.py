@@ -149,3 +149,56 @@ def revoke_all_sessions(conn, user_id):
         )
         rows = cur.fetchall()
     return len(rows)
+
+
+
+def resolve_session_tenant_context(
+    conn, raw_token, tenant_id, require_recent_auth=False, max_age_seconds=900
+):
+    """Resolve an active principal and tenant from a bearer session in this transaction.
+
+    The tenant is only a selector. User ID and role are always derived from the
+    database. Row locks keep session, user, and membership state stable until
+    the caller commits or rolls back the protected operation.
+    """
+    if not tenant_id:
+        return None
+    if not isinstance(require_recent_auth, bool):
+        raise ValueError("Indicador de reautenticação inválido.")
+    if isinstance(max_age_seconds, bool) or not 60 <= int(max_age_seconds) <= 3600:
+        raise ValueError("Janela de reautenticação fora do limite permitido.")
+    try:
+        token_hash = hash_session_token(raw_token)
+    except ValueError:
+        return None
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT s.user_id, m.tenant_id, m.role, s.authenticated_at
+               FROM auth_sessions AS s
+               JOIN app_users AS u ON u.id = s.user_id
+               JOIN tenant_memberships AS m ON m.user_id = s.user_id
+               WHERE s.token_hash = %s
+                 AND s.revoked_at IS NULL
+                 AND s.expires_at > NOW()
+                 AND u.status = 'active'
+                 AND u.deleted_at IS NULL
+                 AND m.tenant_id = %s
+                 AND m.status = 'active'
+                 AND (
+                     %s = FALSE
+                     OR s.authenticated_at >= NOW() - (%s * INTERVAL '1 second')
+                 )
+               FOR SHARE OF s, u, m""",
+            (token_hash, tenant_id, require_recent_auth, int(max_age_seconds)),
+        )
+        row = cur.fetchone()
+
+    if not row:
+        return None
+    return {
+        "user_id": row[0],
+        "tenant_id": row[1],
+        "role": row[2],
+        "authenticated_at": row[3],
+    }
