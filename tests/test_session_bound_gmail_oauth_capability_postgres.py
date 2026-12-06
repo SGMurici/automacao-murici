@@ -642,10 +642,9 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             sql.SQL("""
                 INSERT INTO {}.kappa_domain_events
                     (tenant_id,event_type,payload,idempotency_key)
-                VALUES (%s,'gmail.connection.delete.requested',
-                    '{"schema_version":1}'::jsonb,%s)
+                VALUES (%s,'gmail.connection.delete.requested',%s::jsonb,%s)
             """).format(sql.Identifier(self.schema)),
-            (self.tenant_id,idempotency_key),
+            (self.tenant_id,'{"schema_version":1}',idempotency_key),
         )
         self.conn.execute("SAVEPOINT conflicting_event")
         self.conn.execute(f"SET ROLE {self.executor_role}")
