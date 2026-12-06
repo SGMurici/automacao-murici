@@ -8,6 +8,8 @@ The customer connects a Google account to receive deterministic triage of career
 
 - `https://www.googleapis.com/auth/gmail.readonly`
 
+**Important scope distinction:** this OAuth scope is read-only but mailbox-wide at the Google permission layer; it is not technically restricted to the last 30 days. The 30-day query and 20-message cap are application-side minimization controls, not a narrower Google permission. The user-facing notice must disclose this accurately. A metadata-only design could reduce content access, but would require a separate API/query design and may miss career signals contained only in message bodies.
+
 The OAuth callback reads the Gmail profile to identify the connected account. It does not request Gmail send/modify scopes. The worker uses a fixed query `newer_than:30d` and processes at most 20 messages per delivery.
 
 ## Data handled
@@ -57,5 +59,6 @@ The current migration purges summaries when processing consent is denied/revoked
 4. Approved wording for the purpose, data categories, processing window (30 days), maximum 20 messages per sync, recipients, retention and user rights.
 5. Confirmation of Render/Neon/Google regions, contractual terms and international data-transfer requirements.
 6. Confirmation whether third-party personal data in emails is included in the user-facing notice.
+7. Explicit approval of the mailbox-wide read-only OAuth scope, or a decision to investigate a metadata-only alternative.
 
 The policy version currently referenced by the backend is `gmail-message-processing-v1`; it must not be treated as approved until the notice and these decisions are reviewed.
