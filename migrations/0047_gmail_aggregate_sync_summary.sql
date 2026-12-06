@@ -133,8 +133,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $function$
 DECLARE v_tenant_id uuid;
 BEGIN
-    IF (NEW.status IS DISTINCT FROM OLD.status AND NEW.status<>'active')
-       OR NEW.deleted_at IS NOT NULL THEN
+    IF (OLD.status='active' AND NEW.status IS DISTINCT FROM 'active')
+       OR (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL) THEN
         FOR v_tenant_id IN
             SELECT m.tenant_id
               FROM public.tenant_memberships m
