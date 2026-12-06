@@ -116,3 +116,10 @@ This directory is now the canonical source location. It is **not yet a blanket a
 The API executor receives EXECUTE only on these fixed-purpose wrappers. The NOLOGIN capability owner receives only the additional metadata SELECT columns required by the status view; existing 0040 column grants cover the revocation update. This does not call Google's remote token-revocation endpoint; remote revocation handling remains part of the Flask/service integration slice.
 
 The migration is included in the session-bound Gmail PostgreSQL integration test. It remains a forward-only Draft proposal; do not apply to Neon until exact target catalog, role ownership, ACL/RLS, migration provenance, and rollback are reconciled.
+
+
+## Gmail callback refresh-token preservation (Draft adapter follow-up)
+
+The customer OAuth Flask adapter in `gmail_oauth.py` uses the existing 0038–0041 capabilities. Google may omit `refresh_token` when a user reauthorizes an account that has already granted offline access. Migration 0040 now accepts a missing refresh-token ciphertext only when the same user/tenant/Google account already has a stored refresh token; the upsert preserves that ciphertext. A first-time connection without a refresh token is rejected and the transaction rolls back, including the OAuth state consumption. This prevents replacing a usable refresh token with NULL or creating a connection that cannot refresh.
+
+The adapter uses separate `/api/v1/gmail/oauth/*` routes and leaves the legacy Google Drive OAuth routes untouched. It requires `GOOGLE_GMAIL_REDIRECT_URI`, exact `gmail.readonly` scope, and approved database runtime membership in `kappa_api_oauth_executor`. No runtime membership or Google Console configuration is included in this Draft.
