@@ -40,3 +40,8 @@ This validation is not authorization. Migration 0044 emits the event only while 
 ## Deliberate exclusions
 
 This contract validator does not query the database, decrypt tokens, call Gmail, persist messages, classify mail, acknowledge/retry deliveries, or change connection status. Migration 0044 is the proposed producer: it derives the tenant from the session-bound ticket, uses the ticket hash for idempotency, and rolls back ticket consumption if event/delivery insertion fails. It does not dispatch or process the event. Legacy fixed-account monitor routes remain unchanged and must not be used as authorization for customer Gmail connections.
+
+
+## Purpose-specific consent gate — migration 0046
+
+A customer Gmail OAuth connection is not consent to process message content. The current event producer requires the latest append-only `gmail_message_processing` decision to be `granted` under policy `gmail-message-processing-v1`. Missing, denied, revoked, or stale-version consent blocks OAuth ticket consumption and event enqueue. A later explicit grant may enqueue one new event per active Gmail-read connection.
