@@ -16,8 +16,7 @@ GRANT SELECT (id,event_id,consumer_key,status,lease_token,lease_expires_at)
     ON public.kappa_event_deliveries TO kappa_oauth_capability_owner;
 GRANT SELECT (id,user_id,tenant_id,provider,connection_purpose,status,granted_scopes,refresh_token_ciphertext)
     ON public.external_connections TO kappa_oauth_capability_owner;
-GRANT SELECT (token_hash,user_id,expires_at,revoked_at)
-    ON public.auth_sessions TO kappa_oauth_capability_owner;
+GRANT SELECT ON public.auth_sessions TO kappa_oauth_capability_owner;
 GRANT SELECT (id,status,deleted_at)
     ON public.app_users TO kappa_oauth_capability_owner;
 GRANT SELECT (tenant_id,user_id,status)
