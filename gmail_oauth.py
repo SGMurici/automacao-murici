@@ -331,7 +331,7 @@ def gmail_processing_consent_record():
         return _json_error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
     payload = request.get_json(silent=True)
     decision = payload.get("decision") if isinstance(payload, dict) else None
-    if decision not in {"granted", "denied", "revoked"}:
+    if not isinstance(decision, str) or decision not in {"granted", "denied", "revoked"}:
         return _json_error("Decisão deve ser granted, denied ou revoked.", 400)
     try:
         with _db_connection() as conn:
