@@ -289,13 +289,13 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         # this exact platform-managed membership, not arbitrary members.
         cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
         cls.conn.execute("CREATE ROLE cloud_admin NOLOGIN SUPERUSER")
-        cls.conn.execute("SET ROLE cloud_admin")
+        cls.conn.execute("SET SESSION AUTHORIZATION cloud_admin")
         cls.conn.execute(
             sql.SQL(
                 "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
             ).format(sql.Identifier(cls.gmail_runtime_role))
         )
-        cls.conn.execute("RESET ROLE")
+        cls.conn.execute("RESET SESSION AUTHORIZATION")
         cls.conn.commit()
         cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
             DATABASE_URL,
