@@ -38,6 +38,7 @@ DECLARE
     v_uncertain integer := 0;
     v_failed integer := 0;
     v_count integer := 0;
+    v_challenge_count integer := 0;
 BEGIN
     -- A consumed challenge must not be claimed or retried. Clear its encrypted
     -- payload immediately when its outbox state is pending/processing.
@@ -55,14 +56,19 @@ BEGIN
            AND c.consumed_at IS NOT NULL
            AND o.status IN ('pending', 'processing')
          RETURNING o.challenge_id
+    ),
+    finalized AS (
+        UPDATE public.otp_challenges c
+           SET delivery_status = 'failed',
+               delivery_attempted_at = COALESCE(c.delivery_attempted_at, pg_catalog.now())
+          FROM consumed x
+         WHERE c.id = x.challenge_id
+           AND c.delivery_status = 'pending'
+         RETURNING c.id
     )
-    UPDATE public.otp_challenges c
-       SET delivery_status = 'failed',
-           delivery_attempted_at = COALESCE(c.delivery_attempted_at, pg_catalog.now())
-      FROM consumed x
-     WHERE c.id = x.challenge_id
-       AND c.delivery_status = 'pending';
-    GET DIAGNOSTICS v_count = ROW_COUNT;
+    SELECT (SELECT pg_catalog.count(*)::integer FROM consumed),
+           (SELECT pg_catalog.count(*)::integer FROM finalized)
+      INTO v_count, v_challenge_count;
     v_failed := v_failed + v_count;
 
     -- Once SMTP dispatching has been committed, an expired lease is
@@ -74,14 +80,19 @@ BEGIN
                last_error_code = 'delivery_uncertain', updated_at = pg_catalog.now()
          WHERE status = 'dispatching' AND lease_expires_at <= pg_catalog.now()
          RETURNING challenge_id
+    ),
+    finalized AS (
+        UPDATE public.otp_challenges c
+           SET delivery_status = 'uncertain',
+               delivery_attempted_at = COALESCE(c.delivery_attempted_at, pg_catalog.now()),
+               consumed_at = COALESCE(c.consumed_at, pg_catalog.now())
+          FROM stale_dispatch s
+         WHERE c.id = s.challenge_id AND c.delivery_status = 'pending'
+         RETURNING c.id
     )
-    UPDATE public.otp_challenges c
-       SET delivery_status = 'uncertain',
-           delivery_attempted_at = COALESCE(c.delivery_attempted_at, pg_catalog.now()),
-           consumed_at = COALESCE(c.consumed_at, pg_catalog.now())
-      FROM stale_dispatch s
-     WHERE c.id = s.challenge_id AND c.delivery_status = 'pending';
-    GET DIAGNOSTICS v_uncertain = ROW_COUNT;
+    SELECT (SELECT pg_catalog.count(*)::integer FROM stale_dispatch),
+           (SELECT pg_catalog.count(*)::integer FROM finalized)
+      INTO v_uncertain, v_challenge_count;
 
     -- Preserve the existing expiry and exhausted-attempt behavior.
     WITH expired AS (
@@ -98,14 +109,19 @@ BEGIN
            AND (c.expires_at <= pg_catalog.now() OR o.attempts >= 8)
            AND o.status IN ('pending', 'processing')
          RETURNING o.challenge_id
+    ),
+    finalized AS (
+        UPDATE public.otp_challenges c
+           SET delivery_status = 'failed',
+               delivery_attempted_at = COALESCE(c.delivery_attempted_at, pg_catalog.now()),
+               consumed_at = COALESCE(c.consumed_at, pg_catalog.now())
+          FROM expired e
+         WHERE c.id = e.challenge_id AND c.delivery_status = 'pending'
+         RETURNING c.id
     )
-    UPDATE public.otp_challenges c
-       SET delivery_status = 'failed',
-           delivery_attempted_at = COALESCE(c.delivery_attempted_at, pg_catalog.now()),
-           consumed_at = COALESCE(c.consumed_at, pg_catalog.now())
-      FROM expired e
-     WHERE c.id = e.challenge_id AND c.delivery_status = 'pending';
-    GET DIAGNOSTICS v_count = ROW_COUNT;
+    SELECT (SELECT pg_catalog.count(*)::integer FROM expired),
+           (SELECT pg_catalog.count(*)::integer FROM finalized)
+      INTO v_count, v_challenge_count;
     v_failed := v_failed + v_count;
 
     RETURN QUERY SELECT v_uncertain, v_failed;
