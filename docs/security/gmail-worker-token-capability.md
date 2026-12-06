@@ -45,3 +45,8 @@ Migration `0043_google_gmail_refresh_lease_capability.sql` adds one refresh leas
 The refresh capability returns only the encrypted refresh-token ciphertext and the expected prior expiry. The worker must decrypt it in its isolated runtime, call Google's token endpoint, and pass the encrypted replacement access token to the completion capability. Completion revalidates both leases and performs a compare-and-set against the expected prior expiry. If Google omits a replacement refresh token, the existing ciphertext is preserved.
 
 Only the exact provider error `invalid_grant`, reported while both leases remain valid, can transition the connection to `reauthorization_required` and clear local ciphertext. Transient network, rate-limit, and server errors do not trigger this transition. The SQL capability does not itself call Google, decrypt secrets, or emit the sync event; dispatcher/runtime integration remains separate. No migration was applied and no runtime role membership was granted.
+
+
+## Consent enforcement — migration 0046
+
+The token-read, refresh-acquisition, refresh-completion, and reauthorization capabilities now re-check the latest append-only `gmail_message_processing` consent for the connection's database-derived user and tenant. The generic worker and API cannot call the internal consent resolver. Revocation dead-letters pending/processing Gmail deliveries, clears delivery leases, and removes refresh leases. Missing consent is deny-by-default.
