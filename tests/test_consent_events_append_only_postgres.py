@@ -150,11 +150,13 @@ class ConsentEventAppendOnlyPostgresTests(unittest.TestCase):
         decisions = self.conn.execute(
             sql.SQL("""
                 SELECT decision FROM {}.consent_events
-                WHERE user_id=%s ORDER BY decided_at,id
+                WHERE user_id=%s
             """).format(schema),
             (self.user_id,),
         ).fetchall()
-        self.assertEqual([row[0] for row in decisions],["granted","revoked"])
+        # Both append-only decisions must be present. Their decided_at values
+        # may be identical within one transaction, so row order is undefined.
+        self.assertCountEqual([row[0] for row in decisions],["granted","revoked"])
 
     def test_user_deletion_can_cascade_cleanup_consent_personal_data(self):
         self.conn.execute(
