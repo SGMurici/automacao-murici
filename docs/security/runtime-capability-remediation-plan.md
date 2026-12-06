@@ -189,6 +189,8 @@ Further static review of the recovered SQL sources found that the tenant OAuth l
 
 - Migration 0030 provides one-time state and ticket **consumption** functions. Migration 0034 provides state **creation** functions, but those creators still compare caller-supplied `p_user_id`/`p_tenant_id` and custom GUCs; no bearer-session hash is validated.
 - The ticket tables exist for Google, Microsoft, LinkedIn, and LinkedIn Analytics, and migration 0030 can consume their hashes. The reviewed migrations do not expose matching ticket-creation capabilities.
+- Google OAuth state creation accepts both `gmail_read` and `gmail_send`, but migration 0035 only provides a Google Gmail connection upsert for the read-only `gmail.readonly` scope and `gmail_read` purpose. No corresponding `gmail_send` connection capability is present.
+- LinkedIn Analytics has separate state/ticket/connection tables and state-consumption support, but migration 0035 does not expose the matching analytics connection upsert/read/refresh/revoke lifecycle.
 - Migration 0035 upsert/read/refresh functions accept caller-supplied user/tenant IDs and call `kappa_oauth_connection_context_valid`, which trusts `app.user_id`, `app.tenant_id`, and `app.actor_role` GUCs. This is not an authorization boundary.
 - Migration 0035 defines reauthorization and revocation functions, but its explicit EXECUTE grants to `kappa_api_oauth_executor` cover upsert, status/token reads, and refresh—not the reauthorization/revocation functions. Those operations are not part of the current API executor contract.
 - The legacy application still writes to `oauth_states` and `google_accounts`; it does not use the client-scoped state/ticket tables or `external_connections` capabilities.
