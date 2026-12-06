@@ -41,3 +41,17 @@ The suite runs only with `TEST_DATABASE_URL` and `KAPPA_TEST_ALLOW_PUBLIC_MIGRAT
 ## Runtime integration gap
 
 A static review of the current `app.py` snapshot did not find a runtime adapter invoking migration 0031. The wrappers do not create that integration. Before any runtime membership is granted, each consumer needs an explicit adapter, bounded one-item claim, event-type allowlist, payload schema validation, idempotent side-effect handling, and lease-aware ack/retry semantics. No role, migration, database, or service is changed by this proposal.
+
+## Consumer contracts still missing
+
+The repository snapshot does not yet define executable payload/side-effect contracts for the five consumers. The fixed wrappers secure queue boundaries but do not invent these product behaviors.
+
+| Consumer | Existing evidence in reviewed snapshot | Contract still required |
+|---|---|---|
+| `push_notifications` | No runtime push dispatcher or provider adapter found | Provider choice, device-token ownership, opt-in/permission semantics, notification categories, idempotency, delivery receipts and retry policy |
+| `calendar_sync` | Migration 0033 enqueues `calendar.sync.requested` with `change_set_id` and `generation`; current calendar tests explicitly preserve local-first behavior and reject Google Calendar scopes/routes | Confirm that this consumer operates only on the internal KAPPA calendar; define change-set schema, conflict resolution, ordering, and whether any external calendar integration exists |
+| `gmail_integrations` | Legacy monitor uses `GMAIL_MONITOR_SECRET` and fixed platform accounts `SG`/`Drive1`, returning aggregate-only results | Define a platform workload identity and narrow scope; do not equate these service accounts with user-owned tenant OAuth connections |
+| `analytics` | Existing routes collect/record LinkedIn post metrics using `PUBLISH_SECRET`; automatic collection is disabled in the reviewed snapshot | Decide whether the consumer means LinkedIn metrics ingestion, product telemetry, or both; define tenant partitioning and raw-data retention |
+| `lyla_assistant` | No event consumer adapter or event payload contract found | Define trigger events, allowed data classes, tenant boundaries, model/provider boundary, idempotency, user-visible side effects, and retention |
+
+Before implementing a consumer adapter, each row needs an explicit event-type allowlist, versioned payload schema, data minimization rules, idempotent side-effect key, bounded execution time shorter than the lease, and tests for duplicate delivery, stale lease, cross-tenant access, and retry/uncertain outcomes.
