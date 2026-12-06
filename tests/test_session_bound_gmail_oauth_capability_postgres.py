@@ -243,6 +243,27 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT revoked")
         self.conn.execute("RELEASE SAVEPOINT revoked")
 
+    def test_expired_session_is_denied(self):
+        self.conn.execute(
+            sql.SQL("UPDATE {}.auth_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE token_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.token_hash,),
+        )
+        self.conn.execute("SAVEPOINT expired")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT {}.kappa_create_google_gmail_oauth_state_for_session(
+                        %s,%s,%s,%s,600
+                    )
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.tenant_id,hashlib.sha256(b"expired").hexdigest(),b"pkce"),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT expired")
+        self.conn.execute("RELEASE SAVEPOINT expired")
+
     def test_executor_cannot_call_internal_helper_or_access_tables(self):
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
