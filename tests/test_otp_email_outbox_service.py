@@ -1,5 +1,6 @@
 """Tests for the dedicated OTP worker process boundary."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import otp_email_outbox_service
@@ -86,6 +87,7 @@ class FakeConnection:
     def __init__(self, row):
         self.row = row
         self.closed = False
+        self.info = SimpleNamespace(ssl_in_use=True)
 
     def cursor(self):
         return FakeCursor(self.row)
@@ -119,8 +121,12 @@ class OtpRuntimePrincipalTests(unittest.TestCase):
     def _connect(self, conn):
         with unittest.mock.patch.object(
             otp_email_outbox_worker.psycopg, "connect", return_value=conn
-        ):
-            return otp_email_outbox_worker.connect_worker("postgresql://dedicated")
+        ) as connect:
+            result = otp_email_outbox_worker.connect_worker("postgresql://dedicated")
+        connect.assert_called_once_with(
+            "postgresql://dedicated", connect_timeout=10, sslmode="require"
+        )
+        return result
 
     def test_accepts_only_dedicated_login_with_exact_non_escalating_membership(self):
         conn = self._connection()
