@@ -796,5 +796,68 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row[0],"active")
 
 
+
+    def test_reauthorization_without_new_refresh_token_preserves_existing_ciphertext(self):
+        state_hash = hashlib.sha256(b"reauth-no-refresh-state").hexdigest()
+        self.assertTrue(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+        ticket_hash = hashlib.sha256(b"reauth-no-refresh-ticket").hexdigest()
+
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                    %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                )
+            """).format(sql.Identifier(self.schema)),
+            (
+                state_hash,ticket_hash,uuid.uuid4(),"google-subject-1","Updated Gmail label",
+                ["https://www.googleapis.com/auth/gmail.readonly"],
+                b"new-access-ciphertext",None,
+            ),
+        )
+        self.conn.execute("RESET ROLE")
+        row = self.conn.execute(
+            sql.SQL("""
+                SELECT id,status,access_token_ciphertext,refresh_token_ciphertext
+                FROM {}.external_connections WHERE id=%s
+            """).format(sql.Identifier(self.schema)),
+            (self.connection_id,),
+        ).fetchone()
+        self.assertEqual(row[0],self.connection_id)
+        self.assertEqual(row[1],"active")
+        self.assertEqual(row[2],b"new-access-ciphertext")
+        self.assertEqual(row[3],b"refresh-cipher")
+
+    def test_new_connection_without_refresh_token_is_rejected_atomically(self):
+        state_hash = hashlib.sha256(b"new-no-refresh-state").hexdigest()
+        self.assertTrue(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+        ticket_hash = hashlib.sha256(b"new-no-refresh-ticket").hexdigest()
+        self.conn.execute("SAVEPOINT missing_refresh_token")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                        %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                    )
+                """).format(sql.Identifier(self.schema)),
+                (
+                    state_hash,ticket_hash,uuid.uuid4(),"new-google-subject","New Gmail",
+                    ["https://www.googleapis.com/auth/gmail.readonly"],
+                    b"new-access-ciphertext",None,
+                ),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT missing_refresh_token")
+        self.conn.execute("RELEASE SAVEPOINT missing_refresh_token")
+        self.conn.execute("RESET ROLE")
+        self.assertIsNone(self.conn.execute(
+            sql.SQL("SELECT 1 FROM {}.external_connections WHERE external_account_id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            ("new-google-subject",),
+        ).fetchone())
+
 if __name__ == "__main__":
     unittest.main()
