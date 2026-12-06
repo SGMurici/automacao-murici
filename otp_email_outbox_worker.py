@@ -11,7 +11,7 @@ import otp_email_outbox_capabilities as otp_email_outbox
 
 EXPECTED_OTP_RUNTIME_ROLE = "kappa_otp_worker_runtime_login"
 EXPECTED_OTP_RUNTIME_MEMBERSHIP = (
-    "kappa_otp_outbox_worker_executor|inherit=true|set=false|admin=false"
+    "kappa_otp_outbox_worker_executor|inherit=t|set=f|admin=f"
 )
 
 
