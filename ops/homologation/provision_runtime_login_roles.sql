@@ -49,7 +49,7 @@ COMMENT ON ROLE kappa_analytics_runtime_login IS
 COMMENT ON ROLE kappa_gmail_integrations_runtime_login IS
     'Homologation Gmail worker login. No password, direct table privileges or executor membership until migration 0047, CI, independent review and explicit release approval.';
 
--- Expected postcondition: all four roles have LOGIN=true and all admin
+-- Expected postcondition: all five roles have LOGIN=true and all admin
 -- attributes false. No passwords, role memberships, direct table grants,
 -- sequence grants, or function EXECUTE grants are created by this script.
 SELECT rolname, rolcanlogin, rolinherit, rolsuper, rolcreatedb,
