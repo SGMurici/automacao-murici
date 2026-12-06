@@ -133,6 +133,39 @@ class OtpEmailOutboxWorkerTests(unittest.TestCase):
         mark_uncertain.assert_not_called()
         self.assertEqual(stats, {"claimed": 1, "sent": 0, "retrying": 1, "failed": 0, "uncertain": 0})
 
+
+    def test_worker_rejects_multi_item_claims(self):
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            otp_email_outbox_worker.run_once(Connection, batch_size=2)
+
+    def test_stale_or_consumed_claim_is_not_sent_when_dispatch_capability_returns_false(self):
+        job = {
+            "challenge_id": "123e4567-e89b-12d3-a456-426614174000",
+            "ciphertext": "encrypted-payload",
+            "lease_token": "lease-token",
+            "attempts": 1,
+        }
+        payload = {
+            "challenge_id": job["challenge_id"],
+            "recipient": "person@example.test",
+            "code": "00001234",
+            "purpose": "signup",
+            "expires_minutes": 10,
+        }
+        with (
+            patch.object(otp_email_outbox, "expire_due", return_value={"uncertain": 0, "failed": 0}),
+            patch.object(otp_email_outbox, "claim_batch", return_value=[job]),
+            patch.object(otp_email_outbox, "decrypt_payload", return_value=payload),
+            patch.object(otp_email_outbox, "mark_dispatching", return_value=False),
+            patch.object(otp_email_outbox_worker.email_delivery, "send_otp_email") as send_email,
+        ):
+            stats = otp_email_outbox_worker.run_once(Connection)
+
+        send_email.assert_not_called()
+        self.assertEqual(stats["claimed"], 1)
+        self.assertEqual(stats["sent"], 0)
+        self.assertEqual(stats["uncertain"], 0)
+
     def test_challenge_mismatch_is_terminal_and_never_sent(self):
         job = {
             "challenge_id": "123e4567-e89b-12d3-a456-426614174000",
