@@ -55,8 +55,8 @@ BEGIN
             ARRAY['https://www.googleapis.com/auth/gmail.readonly']::text[]
        OR p_access_token_ciphertext IS NULL
        OR pg_catalog.octet_length(p_access_token_ciphertext) < 1
-       OR p_refresh_token_ciphertext IS NULL
-       OR pg_catalog.octet_length(p_refresh_token_ciphertext) < 1
+       OR (p_refresh_token_ciphertext IS NOT NULL
+           AND pg_catalog.octet_length(p_refresh_token_ciphertext) < 1)
        OR p_token_expires_at IS NULL OR p_token_expires_at <= pg_catalog.now()
        OR p_ticket_ttl_seconds IS NULL
        OR p_ticket_ttl_seconds NOT BETWEEN 60 AND 900
@@ -107,7 +107,10 @@ BEGIN
         account_label = EXCLUDED.account_label,
         granted_scopes = EXCLUDED.granted_scopes,
         access_token_ciphertext = EXCLUDED.access_token_ciphertext,
-        refresh_token_ciphertext = EXCLUDED.refresh_token_ciphertext,
+        refresh_token_ciphertext = COALESCE(
+            EXCLUDED.refresh_token_ciphertext,
+            external_connections.refresh_token_ciphertext
+        ),
         token_expires_at = EXCLUDED.token_expires_at,
         status = 'active',
         revoked_at = NULL,
@@ -118,6 +121,18 @@ BEGIN
 
     IF v_connection_id IS NULL THEN
         RAISE EXCEPTION 'Google account is already connected to a different user in this tenant';
+    END IF;
+
+    -- Google may omit refresh_token on reauthorization. Preserve the previously
+    -- encrypted refresh token for the same owner/account; never create a new
+    -- connection that cannot refresh offline access.
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.external_connections AS c
+         WHERE c.id = v_connection_id
+           AND c.refresh_token_ciphertext IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'Google did not provide a refresh token for a new Gmail connection';
     END IF;
 
     INSERT INTO public.client_google_oauth_tickets (
