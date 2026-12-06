@@ -225,7 +225,7 @@ def run_once(connection_factory, *, token_encryption_key,
         )
     except ReauthorizationRequired:
         with connection_factory() as conn:
-            acknowledged = capabilities.acknowledge(
+            capabilities.acknowledge(
                 conn, delivery["delivery_id"], delivery["lease_token"]
             )
             conn.commit()
