@@ -780,5 +780,61 @@ class IdentityMigrationIntegrationTests(unittest.TestCase):
                 )
 
 
+
+    def test_session_tenant_context_derives_owner_and_rejects_cross_tenant_or_stale_sessions(self):
+        token = identity_core.issue_session(
+            self.conn, self.user_id, ttl_seconds=600, device_label="tenant-context-test"
+        )
+        token_hash = identity_core.hash_session_token(token)
+        self.conn.commit()
+
+        context = identity_core.resolve_session_tenant_context(
+            self.conn, token, self.tenant_id
+        )
+        self.assertEqual(context["user_id"], self.user_id)
+        self.assertEqual(context["tenant_id"], self.tenant_id)
+        self.assertEqual(context["role"], "owner")
+        self.conn.commit()
+
+        other_user = uuid.uuid4()
+        other_tenant = uuid.uuid4()
+        self.conn.execute(
+            "INSERT INTO app_users (id, status) VALUES (%s, 'active')",
+            (other_user,),
+        )
+        self.conn.execute(
+            "INSERT INTO tenants (id, tenant_type) VALUES (%s, 'personal')",
+            (other_tenant,),
+        )
+        self.conn.execute(
+            """INSERT INTO tenant_memberships (tenant_id, user_id, role, status)
+               VALUES (%s, %s, 'owner', 'active')""",
+            (other_tenant, other_user),
+        )
+        self.conn.commit()
+
+        self.assertIsNone(
+            identity_core.resolve_session_tenant_context(self.conn, token, other_tenant)
+        )
+        self.conn.rollback()
+
+        self.conn.execute(
+            "UPDATE auth_sessions SET authenticated_at = NOW() - INTERVAL '20 minutes' WHERE token_hash = %s",
+            (token_hash,),
+        )
+        self.conn.commit()
+        self.assertIsNone(
+            identity_core.resolve_session_tenant_context(
+                self.conn, token, self.tenant_id, require_recent_auth=True
+            )
+        )
+        self.conn.rollback()
+
+        identity_core.revoke_session(self.conn, token)
+        self.conn.commit()
+        self.assertIsNone(
+            identity_core.resolve_session_tenant_context(self.conn, token, self.tenant_id)
+        )
+
 if __name__ == "__main__":
     unittest.main()
