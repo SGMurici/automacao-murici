@@ -16,7 +16,6 @@ GRANT SELECT (id,event_id,consumer_key,status,lease_token,lease_expires_at)
     ON public.kappa_event_deliveries TO kappa_oauth_capability_owner;
 GRANT SELECT (id,user_id,tenant_id,provider,connection_purpose,status,granted_scopes,refresh_token_ciphertext)
     ON public.external_connections TO kappa_oauth_capability_owner;
-GRANT SELECT ON public.auth_sessions TO kappa_oauth_capability_owner;
 GRANT SELECT (id,status,deleted_at)
     ON public.app_users TO kappa_oauth_capability_owner;
 GRANT SELECT (tenant_id,user_id,status)
@@ -31,6 +30,15 @@ AS $$
     SELECT CASE
         WHEN latest.decision='granted'
          AND latest.policy_version='gmail-message-processing-v1'
+         AND EXISTS (
+             SELECT 1 FROM public.app_users u
+              WHERE u.id=p_user_id AND u.status='active' AND u.deleted_at IS NULL
+         )
+         AND EXISTS (
+             SELECT 1 FROM public.tenant_memberships m
+              WHERE m.user_id=p_user_id AND m.tenant_id=p_tenant_id
+                AND m.status='active'
+         )
         THEN latest.event_sequence
         ELSE NULL
     END
@@ -98,7 +106,7 @@ CREATE OR REPLACE FUNCTION public.kappa_record_gmail_processing_consent_for_sess
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
 DECLARE
-    v_user_id uuid; v_tenant_id uuid; v_locked_user uuid;
+    v_user_id uuid; v_tenant_id uuid;
     v_sequence bigint; v_decided_at timestamptz;
     v_affected integer := 0;
 BEGIN
@@ -115,33 +123,9 @@ BEGIN
         RAISE EXCEPTION 'Active session and tenant membership required';
     END IF;
 
-    -- Hold shared row locks against concurrent session revocation,
-    -- membership removal, and account suspension/deletion. Serialize consent
-    -- decisions per user with a transaction-scoped advisory lock.
-    SELECT s.user_id INTO v_locked_user
-      FROM public.auth_sessions s
-     WHERE s.token_hash=p_session_token_hash::char(64)
-       AND s.user_id=v_user_id AND s.revoked_at IS NULL
-       AND s.expires_at>pg_catalog.now()
-     FOR SHARE;
-    IF v_locked_user IS NULL THEN
-        RAISE EXCEPTION 'Active session required';
-    END IF;
-    SELECT u.id INTO v_locked_user
-      FROM public.app_users u
-     WHERE u.id=v_user_id AND u.status='active' AND u.deleted_at IS NULL
-     FOR SHARE;
-    IF v_locked_user IS NULL THEN
-        RAISE EXCEPTION 'Active user required';
-    END IF;
-    SELECT m.user_id INTO v_locked_user
-      FROM public.tenant_memberships m
-     WHERE m.user_id=v_user_id AND m.tenant_id=v_tenant_id
-       AND m.status='active'
-     FOR SHARE;
-    IF v_locked_user IS NULL THEN
-        RAISE EXCEPTION 'Active tenant membership required';
-    END IF;
+    -- Serialize consent decisions per user. The session resolver above
+    -- already requires a live session and active membership. Runtime token
+    -- capabilities independently re-check current user/membership state.
     PERFORM pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended(v_user_id::text,0)
     );
