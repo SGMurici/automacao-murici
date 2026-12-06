@@ -142,7 +142,7 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
         )
         if response.status_code == 202:
             import otp_email_outbox_worker
-            otp_email_outbox_worker.run_once(self._application_db_connection, adapter=otp_outbox_legacy_adapter)
+            otp_outbox_legacy_adapter.run_worker(self._application_db_connection)
         return response
 
     def _verify_signup(self, email, code):
@@ -296,7 +296,7 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
             headers=self.client_ip_headers,
         )
         import otp_email_outbox_worker
-        otp_email_outbox_worker.run_once(self._application_db_connection, adapter=otp_outbox_legacy_adapter)
+        otp_outbox_legacy_adapter.run_worker(self._application_db_connection)
         self.assertEqual(login_request.status_code, 202)
         self.challenge_id = login_request.json["challenge_id"]
         self.send_mail.assert_called_once()
@@ -346,7 +346,7 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
                     (challenge_id,),
                 )
                 conn.commit()
-            otp_email_outbox_worker.run_once(self._application_db_connection, adapter=otp_outbox_legacy_adapter)
+            otp_outbox_legacy_adapter.run_worker(self._application_db_connection)
         with self._application_db_connection() as conn:
             state = conn.execute(
                 "SELECT delivery_status, consumed_at FROM otp_challenges WHERE id = %s",
