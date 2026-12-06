@@ -1,4 +1,4 @@
-""""PostgreSQL integration tests for the append-only consent ledger guard."""
+"""PostgreSQL integration tests for the append-only consent ledger guard."""
 import os
 import unittest
 import uuid
