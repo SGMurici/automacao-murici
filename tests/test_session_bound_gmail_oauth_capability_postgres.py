@@ -490,7 +490,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
     def test_expired_ticket_is_denied_without_consumption(self):
         self.conn.execute(
-            sql.SQL("UPDATE {}.client_google_oauth_tickets SET expires_at=NOW()-INTERVAL '1 second' WHERE ticket_hash=%s").format(
+            sql.SQL("UPDATE {}.client_google_oauth_tickets SET created_at=NOW()-INTERVAL '2 minutes', expires_at=NOW()-INTERVAL '1 minute' WHERE ticket_hash=%s").format(
                 sql.Identifier(self.schema)
             ),
             (self.ticket_hash,),
