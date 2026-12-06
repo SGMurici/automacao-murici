@@ -227,10 +227,12 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
                     (challenge_id,),
                 ).fetchone()[0])
 
-            dispatch_authorized = capabilities.mark_dispatching(
-                worker_conn, job["challenge_id"], job["lease_token"], job["attempts"]
-            )
-            self.assertFalse(dispatch_authorized, "consumed challenge must not authorize SMTP")
+            with self.assertRaisesRegex(
+                psycopg.errors.RaiseException, "no longer dispatchable"
+            ):
+                capabilities.mark_dispatching(
+                    worker_conn, job["challenge_id"], job["lease_token"], job["attempts"]
+                )
             worker_conn.rollback()
 
             # Recovery clears the still-processing payload and lease. No
