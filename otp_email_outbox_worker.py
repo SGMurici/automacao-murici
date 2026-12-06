@@ -115,9 +115,9 @@ def run_once(connection_factory, batch_size=1):
 
 
 def main():
-    database_url = os.environ.get("DATABASE_URL")
+    database_url = os.environ.get("OTP_WORKER_DATABASE_URL")
     if not database_url:
-        print("DATABASE_URL não configurado.", file=sys.stderr)
+        print("OTP_WORKER_DATABASE_URL não configurado.", file=sys.stderr)
         return 2
     try:
         result = run_once(lambda: psycopg.connect(database_url, connect_timeout=10))
