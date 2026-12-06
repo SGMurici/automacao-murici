@@ -42,7 +42,7 @@ BEGIN
        AND c.tenant_id = v_tenant_id
        AND c.provider = 'google_gmail'
        AND c.connection_purpose = 'gmail_read'
-     ORDER BY c.created_at DESC, c.id;
+     ORDER BY c.updated_at DESC, c.id;
 END;
 $$;
 
@@ -101,8 +101,10 @@ GRANT EXECUTE ON FUNCTION public.kappa_read_google_gmail_connection_status_for_s
 GRANT EXECUTE ON FUNCTION public.kappa_revoke_google_gmail_connection_for_session(text,uuid,uuid)
     TO kappa_api_oauth_executor;
 
--- The dedicated NOLOGIN owner already has the narrow column privileges from
--- 0038-0040. No runtime role receives table access or token-column access.
+-- Extend only the dedicated owner with the two metadata columns used by this
+-- status view. No runtime role receives table access or token-column access.
+GRANT SELECT (revoked_at, updated_at)
+    ON public.external_connections TO kappa_oauth_capability_owner;
 DO $$
 DECLARE
     is_superuser boolean;
