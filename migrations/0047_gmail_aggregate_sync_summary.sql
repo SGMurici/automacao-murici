@@ -342,6 +342,7 @@ REVOKE ALL ON FUNCTION public.kappa_revoke_gmail_processing_on_membership_inacti
     FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
 REVOKE ALL ON FUNCTION public.kappa_purge_gmail_summary_on_user_inactive()
     FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
+GRANT USAGE ON SCHEMA public TO kappa_event_gmail_integrations_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint,uuid,uuid,integer,jsonb)
     TO kappa_event_gmail_integrations_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_read_gmail_sync_summary_for_session(text,uuid,uuid)
