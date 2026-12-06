@@ -9,6 +9,61 @@ import email_delivery
 import otp_email_outbox_capabilities as otp_email_outbox
 
 
+EXPECTED_OTP_RUNTIME_ROLE = "kappa_otp_worker_runtime_login"
+EXPECTED_OTP_RUNTIME_MEMBERSHIPS = ["kappa_otp_outbox_worker_executor"]
+
+
+def connect_worker(database_url):
+    """Connect only as the dedicated, non-admin OTP runtime principal."""
+    conn = psycopg.connect(database_url, connect_timeout=10)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT session_user,
+                       current_user,
+                       r.rolcanlogin,
+                       r.rolsuper,
+                       r.rolcreatedb,
+                       r.rolcreaterole,
+                       r.rolbypassrls,
+                       r.rolinherit,
+                       COALESCE(
+                           array_agg(granted.rolname ORDER BY granted.rolname)
+                               FILTER (WHERE granted.rolname IS NOT NULL),
+                           ARRAY[]::name[]
+                       ) AS memberships
+                  FROM pg_catalog.pg_roles AS r
+                  LEFT JOIN pg_catalog.pg_auth_members AS membership
+                    ON membership.member = r.oid
+                  LEFT JOIN pg_catalog.pg_roles AS granted
+                    ON granted.oid = membership.roleid
+                 WHERE r.rolname = session_user
+                 GROUP BY r.rolname, r.rolcanlogin, r.rolsuper,
+                          r.rolcreatedb, r.rolcreaterole,
+                          r.rolbypassrls, r.rolinherit
+            """)
+            row = cur.fetchone()
+        if row is None:
+            raise RuntimeError("OTP worker database principal is missing")
+        session_user, current_user, can_login, is_superuser, can_createdb, can_createrole, bypass_rls, inherits, memberships = row
+        if (
+            session_user != EXPECTED_OTP_RUNTIME_ROLE
+            or current_user != EXPECTED_OTP_RUNTIME_ROLE
+            or not can_login
+            or is_superuser
+            or can_createdb
+            or can_createrole
+            or bypass_rls
+            or not inherits
+            or sorted(memberships or []) != EXPECTED_OTP_RUNTIME_MEMBERSHIPS
+        ):
+            raise RuntimeError("OTP worker database principal failed least-privilege validation")
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
 def run_once(connection_factory, batch_size=1):
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size != 1:
         raise ValueError("OTP worker processes exactly one claimed item per invocation")
@@ -120,7 +175,7 @@ def main():
         print("OTP_WORKER_DATABASE_URL não configurado.", file=sys.stderr)
         return 2
     try:
-        result = run_once(lambda: psycopg.connect(database_url, connect_timeout=10))
+        result = run_once(lambda: connect_worker(database_url))
     except Exception:
         print("Falha ao executar worker de e-mail OTP.", file=sys.stderr)
         return 1
