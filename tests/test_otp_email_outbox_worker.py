@@ -2,8 +2,10 @@
 import unittest
 from unittest.mock import patch
 
-import otp_email_outbox
 import otp_email_outbox_worker
+import otp_outbox_legacy_adapter
+
+otp_email_outbox = otp_outbox_legacy_adapter
 
 
 class Connection:
