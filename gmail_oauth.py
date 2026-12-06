@@ -32,6 +32,16 @@ TICKET_TTL_SECONDS = 600
 STATE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 HEX_TOKEN_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
+GMAIL_PROCESSING_CONSENT_POLICY_VERSION = "gmail-message-processing-v1"
+GMAIL_PROCESSING_CONSENT_PURPOSE = "gmail_message_processing"
+GMAIL_PROCESSING_CONSENT_SUMMARY = (
+    "Autoriza o KAPPA a ler mensagens da conta Gmail conectada, com escopo "
+    "somente leitura, para executar a sincronização e a triagem solicitadas "
+    "no aplicativo. O KAPPA não envia, altera ou exclui mensagens. A revogação "
+    "bloqueia novos acessos de processamento; desconectar a conta Google é "
+    "uma operação separada."
+)
+
 
 def _json_error(message, status):
     return jsonify({"status": "erro", "mensagem": message}), status
@@ -279,6 +289,74 @@ def gmail_oauth_complete():
         return jsonify({"status": "ok", "connection_id": str(row[0])})
     except Exception:
         return _json_error("Não foi possível confirmar a conexão Gmail.", 503)
+
+
+@gmail_oauth_bp.get("/api/v1/gmail/consent")
+def gmail_processing_consent_status():
+    raw_token, tenant_id = _bearer_and_tenant()
+    if not raw_token:
+        return _json_error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
+    try:
+        with _db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT consent_required, consent_granted, decision,
+                              policy_version, event_sequence, decided_at
+                         FROM public.kappa_read_gmail_processing_consent_for_session(%s,%s)""",
+                    (_session_hash(raw_token), tenant_id),
+                )
+                row = cur.fetchone()
+        if not row:
+            return _json_error("Não foi possível resolver o consentimento Gmail.", 503)
+        return jsonify({
+            "status": "ok",
+            "purpose": GMAIL_PROCESSING_CONSENT_PURPOSE,
+            "consent_required": bool(row[0]),
+            "consent_granted": bool(row[1]),
+            "decision": row[2],
+            "recorded_policy_version": row[3],
+            "current_policy_version": GMAIL_PROCESSING_CONSENT_POLICY_VERSION,
+            "event_sequence": row[4],
+            "decided_at": row[5].isoformat() if row[5] else None,
+            "consent_summary": GMAIL_PROCESSING_CONSENT_SUMMARY,
+        })
+    except Exception:
+        return _json_error("Não foi possível consultar o consentimento de processamento Gmail.", 503)
+
+
+@gmail_oauth_bp.post("/api/v1/gmail/consent")
+def gmail_processing_consent_record():
+    raw_token, tenant_id = _bearer_and_tenant()
+    if not raw_token:
+        return _json_error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
+    payload = request.get_json(silent=True)
+    decision = payload.get("decision") if isinstance(payload, dict) else None
+    if decision not in {"granted", "denied", "revoked"}:
+        return _json_error("Decisão deve ser granted, denied ou revoked.", 400)
+    try:
+        with _db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT decision, policy_version, event_sequence,
+                              decided_at, affected_deliveries
+                         FROM public.kappa_record_gmail_processing_consent_for_session(%s,%s,%s)""",
+                    (_session_hash(raw_token), tenant_id, decision),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise RuntimeError("Consent event was not recorded")
+            conn.commit()
+        return jsonify({
+            "status": "ok",
+            "purpose": GMAIL_PROCESSING_CONSENT_PURPOSE,
+            "decision": row[0],
+            "policy_version": row[1],
+            "event_sequence": row[2],
+            "decided_at": row[3].isoformat() if row[3] else None,
+            "affected_deliveries": row[4],
+        })
+    except Exception:
+        return _json_error("Não foi possível registrar a decisão de consentimento Gmail.", 503)
 
 
 @gmail_oauth_bp.get("/api/v1/gmail/connections")
