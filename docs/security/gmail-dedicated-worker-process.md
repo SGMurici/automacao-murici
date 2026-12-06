@@ -25,6 +25,15 @@ Every new connection validates:
 
 Migration 0047 refuses to run if the Gmail executor already has runtime members. It grants only the fixed-purpose function capability and schema usage; it does not create a login or password. Runtime provisioning is a separate release operation after migration/review.
 
+## Hosting modes
+
+The same worker supports two deployment modes without changing its database capabilities:
+
+- Continuous Background Worker: `python gmail_event_worker_service.py`. It polls continuously and is the lower-latency option.
+- Bounded Cron Job: `python gmail_event_worker_service.py --once --max-events 10`. It processes at most 10 event deliveries, exits, and lets Render schedule the next run. Use a 5–15 minute schedule according to the required latency and backlog. Render's single-run guarantee prevents overlapping runs of the same Cron Job.
+
+The existing `automacao-murici-scheduler` Cron Job is not changed. Gmail would use a separate service and its own `GMAIL_WORKER_DATABASE_URL` and Google/token secrets. No Render service has been created.
+
 ## Processing contract
 
 - Claims only the `gmail_integrations` event consumer through fixed SQL wrappers.
