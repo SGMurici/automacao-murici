@@ -52,7 +52,7 @@ GRANT DELETE ON public.gmail_sync_summaries TO kappa_oauth_capability_owner;
 CREATE OR REPLACE FUNCTION public.kappa_purge_gmail_summary_on_consent_event()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
+AS $function$
 BEGIN
     IF NEW.purpose='gmail_message_processing'
        AND NEW.decision IN ('denied','revoked') THEN
@@ -61,7 +61,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$function$;
 
 CREATE TRIGGER trg_purge_gmail_summary_on_consent_event
 AFTER INSERT ON public.consent_events
@@ -70,7 +70,7 @@ FOR EACH ROW EXECUTE FUNCTION public.kappa_purge_gmail_summary_on_consent_event(
 CREATE OR REPLACE FUNCTION public.kappa_purge_gmail_summary_on_connection_inactive()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
+AS $function$
 BEGIN
     IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status<>'active' THEN
         DELETE FROM public.gmail_sync_summaries
@@ -78,7 +78,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$function$;
 
 CREATE TRIGGER trg_purge_gmail_summary_on_connection_inactive
 AFTER UPDATE OF status ON public.external_connections
@@ -87,7 +87,7 @@ FOR EACH ROW EXECUTE FUNCTION public.kappa_purge_gmail_summary_on_connection_ina
 CREATE OR REPLACE FUNCTION public.kappa_revoke_gmail_processing_on_membership_inactive()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
+AS $function$
 DECLARE v_user_id uuid; v_tenant_id uuid;
 BEGIN
     v_user_id:=OLD.user_id;
@@ -121,7 +121,7 @@ BEGIN
     IF TG_OP='DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END;
-$;
+$function$;
 
 CREATE TRIGGER trg_revoke_gmail_processing_on_membership_inactive
 AFTER UPDATE OF status OR DELETE ON public.tenant_memberships
@@ -130,15 +130,45 @@ FOR EACH ROW EXECUTE FUNCTION public.kappa_revoke_gmail_processing_on_membership
 CREATE OR REPLACE FUNCTION public.kappa_purge_gmail_summary_on_user_inactive()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
+AS $function$
+DECLARE v_tenant_id uuid;
 BEGIN
     IF (NEW.status IS DISTINCT FROM OLD.status AND NEW.status<>'active')
        OR NEW.deleted_at IS NOT NULL THEN
+        FOR v_tenant_id IN
+            SELECT m.tenant_id
+              FROM public.tenant_memberships m
+             WHERE m.user_id=NEW.id AND m.status='active'
+        LOOP
+            INSERT INTO public.consent_events
+                (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
+            VALUES
+                (pg_catalog.gen_random_uuid(),NEW.id,v_tenant_id,
+                 'gmail_message_processing','gmail-message-processing-v1',
+                 'revoked','account_inactive',pg_catalog.now(),
+                 pg_catalog.jsonb_build_object('surface','account_status'));
+            UPDATE public.kappa_event_deliveries d
+               SET status='dead_letter',lease_token=NULL,lease_expires_at=NULL,
+                   last_error_code='account_inactive',updated_at=pg_catalog.now()
+              FROM public.kappa_domain_events e,public.external_connections c
+             WHERE d.event_id=e.id AND d.consumer_key='gmail_integrations'
+               AND d.status IN ('pending','processing')
+               AND e.tenant_id=v_tenant_id
+               AND e.event_type='gmail.connection.sync.requested'
+               AND e.payload->>'external_connection_id'=c.id::text
+               AND c.user_id=NEW.id AND c.tenant_id=v_tenant_id
+               AND c.provider='google_gmail' AND c.connection_purpose='gmail_read';
+            DELETE FROM public.google_gmail_refresh_leases l
+             USING public.external_connections c
+             WHERE l.external_connection_id=c.id
+               AND c.user_id=NEW.id AND c.tenant_id=v_tenant_id
+               AND c.provider='google_gmail' AND c.connection_purpose='gmail_read';
+        END LOOP;
         DELETE FROM public.gmail_sync_summaries WHERE user_id=NEW.id;
     END IF;
     RETURN NEW;
 END;
-$;
+$function$;
 
 CREATE TRIGGER trg_purge_gmail_summary_on_user_inactive
 AFTER UPDATE OF status,deleted_at ON public.app_users
@@ -304,6 +334,14 @@ REVOKE ALL ON FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint
     FROM PUBLIC,kappa_event_worker_executor,kappa_api_oauth_executor;
 REVOKE ALL ON FUNCTION public.kappa_read_gmail_sync_summary_for_session(text,uuid,uuid)
     FROM PUBLIC,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_purge_gmail_summary_on_consent_event()
+    FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_purge_gmail_summary_on_connection_inactive()
+    FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_revoke_gmail_processing_on_membership_inactive()
+    FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
+REVOKE ALL ON FUNCTION public.kappa_purge_gmail_summary_on_user_inactive()
+    FROM PUBLIC,kappa_api_oauth_executor,kappa_event_worker_executor,kappa_event_gmail_integrations_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint,uuid,uuid,integer,jsonb)
     TO kappa_event_gmail_integrations_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_read_gmail_sync_summary_for_session(text,uuid,uuid)
@@ -321,6 +359,14 @@ BEGIN
     ALTER FUNCTION public.kappa_store_gmail_sync_summary_for_delivery(bigint,uuid,uuid,integer,jsonb)
         OWNER TO kappa_oauth_capability_owner;
     ALTER FUNCTION public.kappa_read_gmail_sync_summary_for_session(text,uuid,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_purge_gmail_summary_on_consent_event()
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_purge_gmail_summary_on_connection_inactive()
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_revoke_gmail_processing_on_membership_inactive()
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_purge_gmail_summary_on_user_inactive()
         OWNER TO kappa_oauth_capability_owner;
     IF NOT is_superuser THEN
         EXECUTE 'REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner';
