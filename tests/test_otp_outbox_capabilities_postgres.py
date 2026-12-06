@@ -228,7 +228,7 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
                 (
                     RUNTIME_ROLE, RUNTIME_ROLE, True, False, False, False,
                     False, False, True,
-                    ["kappa_otp_outbox_worker_executor|inherit=true|set=false|admin=false"],
+                    ["kappa_otp_outbox_worker_executor|inherit=t|set=f|admin=f"],
                     True,
                 ),
                 f"runtime principal diagnostic: {diagnostic!r}",
