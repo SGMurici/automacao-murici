@@ -185,6 +185,24 @@ The correct Gmail/Google model for these accounts is user/tenant-owned, not plat
 Require a validated Bearer session, derive the user and active tenant membership from the session hash inside the SQL capability, and store each encrypted token in `external_connections` under that derived principal. Each customer can connect their own account(s); the project owner's personal accounts follow the same flow. Connections need independent scopes, status, refresh, reauthorization and revocation. No global shared mailbox is part of the target design.
 
 The legacy fixed-account monitor must be replaced by a tenant-scoped adapter that selects only connections belonging to the authenticated workload/user context. Its current `GMAIL_MONITOR_SECRET` must not authorize access to arbitrary customer mailboxes by itself. No route cutover, token migration, or role grant is authorized by this inventory.
+### 6.4 Approved product contracts — customer-connected Gmail and event consumers
+
+The product owner approved the following direction on 2026-12-06:
+
+- **Gmail ownership:** customer-provided accounts only. Every customer explicitly connects their own Google/Gmail account(s); the project owner's `SG` and `Drive1` addresses are personal accounts to be connected through the same customer OAuth flow. They are not platform service accounts. The old fixed-account monitor is legacy behavior to replace, not a target architecture.
+- **Mailbox authorization:** Bearer session is validated; user and active tenant are derived from `auth_sessions` and `tenant_memberships` inside the SQL capability. Email/account labels and caller-supplied user/tenant/role IDs are not authorization. Tokens are encrypted and independently scoped, refreshed, reauthorized and revoked per connection. `GMAIL_MONITOR_SECRET` alone cannot authorize mailbox access.
+- **Gmail scopes:** read-only for the initial release. `gmail_send` remains out of scope until a separate product requirement and security/privacy review.
+- **Push:** start with local/in-app notifications; evaluate FCM only when background/external delivery is justified.
+- **Calendar:** preserve the internal KAPPA local-first calendar; do not infer Google Calendar integration.
+- **Analytics:** keep LinkedIn post metrics separate from KAPPA product telemetry. Telemetry remains inactive until purpose, minimization, retention and legal basis are documented.
+- **Lyla:** initially only user-initiated events and minimum KAPPA context; no automatic Gmail/document access without explicit scope and authorization.
+- **Event dispatch:** authenticated, idempotent wake-up after commit plus periodic recovery; polling is not the only delivery mechanism.
+- **Event retention:** minimum payload, no tokens or unnecessary raw email content; define deletion/retention periods with legal review before collection is activated.
+- **LinkedIn Analytics:** separate read-only connection from publishing credentials; do not reuse a publishing token as an analytics token.
+- **Sensitive provider changes:** require recent authentication (15-minute window) for connect, replace and revoke; revalidate session and membership inside the capability at operation time.
+
+These are approved product/architecture contracts, not authorization to apply migrations, grant runtime roles, migrate tokens, activate workers, change secrets, or deploy. Each implementation still requires static review, disposable PostgreSQL tests, negative role/tenant tests, target-schema reconciliation and release approval.
+
 ### 6.3 OAuth lifecycle capability gaps (migrations 0030–0035)
 
 Further static review of the recovered SQL sources found that the tenant OAuth lifecycle is not yet a complete, session-authenticated path:
