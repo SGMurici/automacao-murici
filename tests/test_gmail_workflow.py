@@ -479,7 +479,7 @@ class GmailWorkflowTests(unittest.TestCase):
 
 
     def test_customer_mailbox_can_enable_career_triage_without_static_account_allowlist(self):
-        result = gmail_workflow.classify_message(
+        result = classify_message(
             subject="Convite para entrevista",
             sender="recrutamento@example.com",
             body="Vamos agendar uma entrevista para a vaga.",
