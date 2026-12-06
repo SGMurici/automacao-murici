@@ -20,6 +20,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0038_google_gmail_session_bound_oauth_capability.sql",
     ROOT / "migrations" / "0039_google_gmail_session_bound_ticket_consumption.sql",
     ROOT / "migrations" / "0040_google_gmail_oauth_callback_completion.sql",
+    ROOT / "migrations" / "0041_google_gmail_session_bound_connection_management.sql",
 )
 
 
@@ -712,6 +713,87 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 ),
             )
         self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
+
+
+    def test_connection_status_is_session_and_tenant_scoped_and_excludes_tokens(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        status_cursor = self.conn.execute(
+            sql.SQL("""
+                SELECT external_connection_id,external_account_id,account_label,
+                       granted_scopes,connection_status,token_expires_at,revoked_at,updated_at
+                FROM {}.kappa_read_google_gmail_connection_status_for_session(%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.token_hash,self.tenant_id),
+        )
+        rows = status_cursor.fetchall()
+        returned_columns = [column.name for column in status_cursor.description]
+        self.assertNotIn("access_token_ciphertext",returned_columns)
+        self.assertNotIn("refresh_token_ciphertext",returned_columns)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][0],self.connection_id)
+        self.assertEqual(rows[0][1],"google-subject-1")
+        self.assertEqual(rows[0][4],"active")
+        self.conn.execute("SAVEPOINT cross_tenant_status")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT * FROM {}.kappa_read_google_gmail_connection_status_for_session(%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.other_tenant_id),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT cross_tenant_status")
+        self.conn.execute("RELEASE SAVEPOINT cross_tenant_status")
+        self.conn.execute("RESET ROLE")
+
+    def test_session_bound_revocation_clears_tokens_and_is_idempotent(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        revoked = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_revoke_google_gmail_connection_for_session(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.token_hash,self.tenant_id,self.connection_id),
+        ).fetchone()[0]
+        self.assertTrue(revoked)
+        self.conn.execute("RESET ROLE")
+        row = self.conn.execute(
+            sql.SQL("""
+                SELECT status,revoked_at,access_token_ciphertext,refresh_token_ciphertext
+                FROM {}.external_connections WHERE id=%s
+            """).format(sql.Identifier(self.schema)),
+            (self.connection_id,),
+        ).fetchone()
+        self.assertEqual(row[0],"revoked")
+        self.assertIsNotNone(row[1])
+        self.assertIsNone(row[2])
+        self.assertIsNone(row[3])
+
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        second = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_revoke_google_gmail_connection_for_session(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.token_hash,self.tenant_id,self.connection_id),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertFalse(second)
+
+    def test_session_bound_revocation_cannot_revoke_another_users_connection(self):
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        result = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_revoke_google_gmail_connection_for_session(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.token_hash,self.tenant_id,uuid.uuid4()),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertFalse(result)
+        row = self.conn.execute(
+            sql.SQL("SELECT status FROM {}.external_connections WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        ).fetchone()
+        self.assertEqual(row[0],"active")
 
 
 if __name__ == "__main__":
