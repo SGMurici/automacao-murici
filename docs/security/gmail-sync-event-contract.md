@@ -1,6 +1,6 @@
 # Gmail synchronization event contract
 
-**Status:** Draft contract and pure validator. No producer, dispatcher, database migration, or runtime membership is included.
+**Status:** Draft contract, pure validator, and atomic OAuth-completion producer capability (migration 0044). No dispatcher, worker loop, or runtime membership is included.
 
 ## Event envelope
 
@@ -25,7 +25,7 @@ The event row's `tenant_id` is authoritative. A producer must derive the tenant 
 
 `gmail_event_contract.py` validates the fixed consumer, exact event type, tenant UUID envelope, exact version-1 payload keys, and canonical connection UUID. Unknown versions, extra fields, and malformed values fail closed.
 
-This validation is not authorization. The database capabilities in migrations 0042/0043 remain authoritative: they match the claimed delivery lease, event row tenant, exact event type, payload connection ID, provider, purpose, active status, and exact Gmail readonly scope before returning token ciphertext or allowing refresh.
+This validation is not authorization. Migration 0044 emits the event only while consuming the matching one-time OAuth completion ticket under the active Bearer session, and inserts the event plus its Gmail delivery in the same transaction. The database capabilities in migrations 0042/0043 remain authoritative: they match the claimed delivery lease, event row tenant, exact event type, payload connection ID, provider, purpose, active status, and exact Gmail readonly scope before returning token ciphertext or allowing refresh.
 
 ## Processing rules for the future adapter
 
@@ -39,4 +39,4 @@ This validation is not authorization. The database capabilities in migrations 00
 
 ## Deliberate exclusions
 
-This contract does not publish events, query the database, decrypt tokens, call Gmail, persist messages, classify mail, acknowledge/retry deliveries, or change connection status. The producer must be added only after the exact event-outbox insertion contract and the OAuth completion transaction boundary are verified. Legacy fixed-account monitor routes remain unchanged and must not be used as authorization for customer Gmail connections.
+This contract validator does not query the database, decrypt tokens, call Gmail, persist messages, classify mail, acknowledge/retry deliveries, or change connection status. Migration 0044 is the proposed producer: it derives the tenant from the session-bound ticket, uses the ticket hash for idempotency, and rolls back ticket consumption if event/delivery insertion fails. It does not dispatch or process the event. Legacy fixed-account monitor routes remain unchanged and must not be used as authorization for customer Gmail connections.

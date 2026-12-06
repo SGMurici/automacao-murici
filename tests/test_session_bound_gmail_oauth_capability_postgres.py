@@ -23,6 +23,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0041_google_gmail_session_bound_connection_management.sql",
     ROOT / "migrations" / "0042_google_gmail_worker_lease_token_capability.sql",
     ROOT / "migrations" / "0043_google_gmail_refresh_lease_capability.sql",
+    ROOT / "migrations" / "0044_google_gmail_oauth_completion_event_outbox.sql",
 )
 
 
@@ -152,10 +153,15 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         """).format(schema))
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.kappa_domain_events (
-                id uuid PRIMARY KEY,
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
                 tenant_id uuid NOT NULL,
                 event_type varchar(100) NOT NULL,
-                payload jsonb NOT NULL
+                payload jsonb NOT NULL,
+                idempotency_key varchar(160) NOT NULL,
+                occurred_at timestamptz NOT NULL DEFAULT NOW(),
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                CONSTRAINT kappa_domain_events_idempotency_unique
+                    UNIQUE (tenant_id,idempotency_key)
             )
         """).format(schema))
         cls.conn.execute(sql.SQL("""
@@ -163,10 +169,17 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 id bigserial PRIMARY KEY,
                 event_id uuid NOT NULL REFERENCES {}.kappa_domain_events(id) ON DELETE CASCADE,
                 consumer_key varchar(40) NOT NULL,
-                status varchar(20) NOT NULL,
+                status varchar(20) NOT NULL DEFAULT 'pending',
+                attempts integer NOT NULL DEFAULT 0,
+                available_at timestamptz NOT NULL DEFAULT NOW(),
                 lease_token uuid,
                 lease_expires_at timestamptz,
-                created_at timestamptz NOT NULL DEFAULT NOW()
+                last_error_code varchar(60),
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                updated_at timestamptz NOT NULL DEFAULT NOW(),
+                delivered_at timestamptz,
+                CONSTRAINT kappa_event_deliveries_consumer_unique
+                    UNIQUE (event_id,consumer_key)
             )
         """).format(schema, schema))
         cls.conn.execute(sql.SQL("""
@@ -490,6 +503,30 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         ).fetchone()[0]
         self.assertIsNotNone(consumed_at)
 
+        event = self.conn.execute(
+            sql.SQL("""
+                SELECT tenant_id,event_type,payload,idempotency_key
+                FROM {}.kappa_domain_events
+            """).format(sql.Identifier(self.schema))
+        ).fetchone()
+        self.assertEqual(event[0],self.tenant_id)
+        self.assertEqual(event[1],"gmail.connection.sync.requested")
+        self.assertEqual(event[2],{
+            "schema_version": 1,
+            "external_connection_id": str(self.connection_id),
+        })
+        self.assertEqual(
+            event[3],
+            "gmail-oauth-complete:" + self.ticket_hash,
+        )
+        delivery = self.conn.execute(
+            sql.SQL("""
+                SELECT consumer_key,status,attempts
+                FROM {}.kappa_event_deliveries
+            """).format(sql.Identifier(self.schema))
+        ).fetchone()
+        self.assertEqual(delivery,("gmail_integrations","pending",0))
+
         self.conn.execute("SAVEPOINT replay")
         self.conn.execute(f"SET ROLE {self.executor_role}")
         with self.assertRaises(psycopg.errors.RaiseException):
@@ -502,6 +539,212 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             )
         self.conn.execute("ROLLBACK TO SAVEPOINT replay")
         self.conn.execute("RELEASE SAVEPOINT replay")
+        self.conn.execute("RESET ROLE")
+        event_count = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0]
+        delivery_count = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_event_deliveries").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0]
+        self.assertEqual(event_count,1)
+        self.assertEqual(delivery_count,1)
+
+    def test_gmail_oauth_event_enqueue_is_atomic_with_ticket_consumption(self):
+        schema = sql.Identifier(self.schema)
+        self.conn.execute(sql.SQL("""
+            CREATE FUNCTION {}.raise_on_gmail_delivery_insert()
+            RETURNS trigger LANGUAGE plpgsql AS $body$
+            BEGIN
+                RAISE EXCEPTION 'forced Gmail delivery insert failure';
+            END;
+            $body$
+        """).format(schema))
+        self.conn.execute(sql.SQL("""
+            CREATE TRIGGER fail_gmail_delivery_insert
+            BEFORE INSERT ON {}.kappa_event_deliveries
+            FOR EACH ROW EXECUTE FUNCTION {}.raise_on_gmail_delivery_insert()
+        """).format(schema,schema))
+        self.conn.execute("SAVEPOINT failed_event_enqueue")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(schema),
+                (self.token_hash,self.tenant_id,self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT failed_event_enqueue")
+        self.conn.execute("RESET ROLE")
+        consumed_at = self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(schema),
+            (self.ticket_hash,),
+        ).fetchone()[0]
+        self.assertIsNone(consumed_at)
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_domain_events").format(schema)
+        ).fetchone()[0],0)
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_event_deliveries").format(schema)
+        ).fetchone()[0],0)
+
+    def test_gmail_oauth_event_idempotency_reuses_only_exact_existing_event(self):
+        idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
+        payload = {
+            "schema_version": 1,
+            "external_connection_id": str(self.connection_id),
+        }
+        event_id = uuid.uuid4()
+        self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_domain_events
+                    (id,tenant_id,event_type,payload,idempotency_key)
+                VALUES (%s,%s,'gmail.connection.sync.requested',%s::jsonb,%s)
+            """).format(sql.Identifier(self.schema)),
+            (event_id,self.tenant_id,__import__("json").dumps(payload),idempotency_key),
+        )
+        self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_event_deliveries
+                    (event_id,consumer_key,status,attempts,available_at)
+                VALUES (%s,'gmail_integrations','pending',0,NOW())
+            """).format(sql.Identifier(self.schema)),
+            (event_id,),
+        )
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        result = self.conn.execute(
+            sql.SQL("""
+                SELECT external_connection_id
+                FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.token_hash,self.tenant_id,self.ticket_hash),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(result,self.connection_id)
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0],1)
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_event_deliveries").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0],1)
+
+    def test_gmail_oauth_event_idempotency_conflict_rolls_back_ticket_consumption(self):
+        idempotency_key = "gmail-oauth-complete:" + self.ticket_hash
+        self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_domain_events
+                    (tenant_id,event_type,payload,idempotency_key)
+                VALUES (%s,'gmail.connection.delete.requested',%s::jsonb,%s)
+            """).format(sql.Identifier(self.schema)),
+            (self.tenant_id,'{"schema_version":1}',idempotency_key),
+        )
+        self.conn.execute("SAVEPOINT conflicting_event")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            self.conn.execute(
+                sql.SQL("""
+                    SELECT external_connection_id
+                    FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                """).format(sql.Identifier(self.schema)),
+                (self.token_hash,self.tenant_id,self.ticket_hash),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT conflicting_event")
+        self.conn.execute("RELEASE SAVEPOINT conflicting_event")
+        self.conn.execute("RESET ROLE")
+        consumed_at = self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        ).fetchone()[0]
+        self.assertIsNone(consumed_at)
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_event_deliveries").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0],0)
+
+    def test_gmail_oauth_event_requires_exact_readonly_scope_and_refresh_token(self):
+        for savepoint, statement, params in (
+            (
+                "wrong_scope",
+                "UPDATE {}.external_connections SET granted_scopes=%s WHERE id=%s",
+                (["https://www.googleapis.com/auth/gmail.readonly",
+                  "https://www.googleapis.com/auth/gmail.modify"],self.connection_id),
+            ),
+            (
+                "missing_refresh",
+                "UPDATE {}.external_connections SET refresh_token_ciphertext=NULL WHERE id=%s",
+                (self.connection_id,),
+            ),
+        ):
+            self.conn.execute("SAVEPOINT " + savepoint)
+            self.conn.execute(
+                sql.SQL(statement).format(sql.Identifier(self.schema)),
+                params,
+            )
+            self.conn.execute(f"SET ROLE {self.executor_role}")
+            with self.assertRaises(psycopg.errors.RaiseException):
+                self.conn.execute(
+                    sql.SQL("""
+                        SELECT external_connection_id
+                        FROM {}.kappa_consume_google_gmail_oauth_ticket_for_session(%s,%s,%s)
+                    """).format(sql.Identifier(self.schema)),
+                    (self.token_hash,self.tenant_id,self.ticket_hash),
+                )
+            self.conn.execute("ROLLBACK TO SAVEPOINT " + savepoint)
+            self.conn.execute("RELEASE SAVEPOINT " + savepoint)
+            self.conn.execute("RESET ROLE")
+
+        self.assertIsNone(self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.ticket_hash,),
+        ).fetchone()[0])
+        self.assertEqual(self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.kappa_domain_events").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0],0)
+
+    def test_api_executor_cannot_write_event_tables_directly(self):
+        schema = sql.Identifier(self.schema)
+        self.conn.execute("SAVEPOINT deny_event_insert")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.conn.execute(
+                sql.SQL("""
+                    INSERT INTO {}.kappa_domain_events
+                        (tenant_id,event_type,payload,idempotency_key)
+                    VALUES (%s,'gmail.connection.sync.requested',%s::jsonb,'forged')
+                """).format(schema),
+                (self.tenant_id,"{}"),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT deny_event_insert")
+        self.conn.execute("RELEASE SAVEPOINT deny_event_insert")
+        self.conn.execute("SAVEPOINT deny_delivery_insert")
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.conn.execute(
+                sql.SQL("""
+                    INSERT INTO {}.kappa_event_deliveries
+                        (event_id,consumer_key,status,attempts,available_at)
+                    VALUES (%s,'gmail_integrations','pending',0,NOW())
+                """).format(schema),
+                (uuid.uuid4(),),
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT deny_delivery_insert")
+        self.conn.execute("RELEASE SAVEPOINT deny_delivery_insert")
+        self.conn.execute("RESET ROLE")
 
     def test_ticket_cannot_be_consumed_for_another_tenant_or_inactive_connection(self):
         self.conn.execute("SAVEPOINT wrong_tenant")
@@ -906,10 +1149,13 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         lease_token = uuid.uuid4()
         self.conn.execute(
             sql.SQL("""
-                INSERT INTO {}.kappa_domain_events (id,tenant_id,event_type,payload)
-                VALUES (%s,%s,%s,jsonb_build_object('external_connection_id',CAST(%s AS text)))
+                INSERT INTO {}.kappa_domain_events
+                    (id,tenant_id,event_type,payload,idempotency_key)
+                VALUES (%s,%s,%s,
+                    jsonb_build_object('external_connection_id',CAST(%s AS text)),%s)
             """).format(sql.Identifier(self.schema)),
-            (event_id,tenant_id,event_type,str(payload_connection_id)),
+            (event_id,tenant_id,event_type,str(payload_connection_id),
+             "worker-test:" + uuid.uuid4().hex),
         )
         delivery_id = self.conn.execute(
             sql.SQL("""
