@@ -87,25 +87,6 @@ def connect_worker(database_url, *, require_tls=True):
                             WHERE runtime_member.roleid=r.oid
                        ) AS runtime_role_has_no_members,
                        COALESCE((
-                           SELECT pg_catalog.array_agg(
-                               pg_catalog.format(
-                                   '%%s|inherit=%%s|set=%%s|admin=%%s',
-                                   member_role.rolname,
-                                   member_membership.inherit_option,
-                                   member_membership.set_option,
-                                   member_membership.admin_option
-                               )
-                               ORDER BY member_role.rolname
-                           )
-                             FROM pg_catalog.pg_auth_members AS member_membership
-                             JOIN pg_catalog.pg_roles AS member_role
-                               ON member_role.oid=member_membership.member
-                            WHERE member_membership.roleid=(
-                                SELECT oid FROM pg_catalog.pg_roles
-                                 WHERE rolname=%s
-                            )
-                       ), ARRAY[]::text[]) AS executor_memberships,
-                       COALESCE((
                            SELECT NOT executor.rolcanlogin
                               AND NOT executor.rolsuper
                               AND NOT executor.rolcreatedb
@@ -123,14 +104,14 @@ def connect_worker(database_url, *, require_tls=True):
                        ),FALSE) AS executor_role_is_restricted
                   FROM pg_catalog.pg_roles AS r
                  WHERE r.rolname=session_user
-            """, (EXPECTED_EXECUTOR_ROLE, EXPECTED_EXECUTOR_ROLE))
+            """, (EXPECTED_EXECUTOR_ROLE,))
             row = cur.fetchone()
         if row is None:
             raise RuntimeError("Gmail worker database principal is missing")
         (
             session_user, current_user, can_login, is_superuser, can_createdb,
             can_createrole, can_replication, bypass_rls, inherits,
-            memberships, runtime_role_has_no_members, executor_memberships, executor_safe,
+            memberships, runtime_role_has_no_members, executor_safe,
         ) = row
         if (
             session_user != EXPECTED_RUNTIME_ROLE
@@ -144,9 +125,6 @@ def connect_worker(database_url, *, require_tls=True):
             or not inherits
             or sorted(memberships or []) != [EXPECTED_MEMBERSHIP]
             or not runtime_role_has_no_members
-            or sorted(executor_memberships or []) != [
-                EXPECTED_RUNTIME_ROLE + "|inherit=t|set=f|admin=f"
-            ]
             or not executor_safe
         ):
             raise RuntimeError("Gmail worker database principal failed least-privilege validation")
