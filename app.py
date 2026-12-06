@@ -24,7 +24,6 @@ import identity_lookup
 import otp_core
 import email_delivery
 import otp_email_outbox
-import otp_email_outbox_worker
 import account_deletion_core
 import global_admin_core
 from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_triage_items
@@ -3267,33 +3266,13 @@ def cleanup_expired_pending_signups():
 
 
 def scheduler_run_cycle():
-    """Run independent remote queues without allowing one queue to starve another.
+    """Run web-owned cleanup and editorial queues.
 
-    OTP is processed first because its challenges have a short expiry. One job
-    per invocation keeps the SMTP operation within a single recoverable lease.
-    Editorial publishing retains its existing advisory lock and one-post limit.
+    OTP delivery is deliberately excluded from this web process. It is owned
+    by the dedicated otp_email_outbox_service process and its restricted DB
+    principal. The web scheduler must never fall back to DATABASE_URL for OTP.
     """
-    try:
-        otp_stats = otp_email_outbox_worker.run_once(
-            get_db_connection, batch_size=1
-        )
-        if otp_stats.get("uncertain", 0):
-            otp_result = {"status": "uncertain", **otp_stats}
-            app.logger.warning(
-                "Entrega OTP com resultado incerto; reenvio automático bloqueado: %s",
-                otp_stats["uncertain"],
-            )
-        elif otp_stats.get("failed", 0):
-            otp_result = {"status": "failed", **otp_stats}
-            app.logger.error("Falhas terminais na outbox OTP: %s", otp_stats["failed"])
-        elif otp_stats.get("retrying", 0):
-            otp_result = {"status": "retrying", **otp_stats}
-            app.logger.warning("Entregas OTP serão reprocessadas: %s", otp_stats["retrying"])
-        else:
-            otp_result = {"status": "completed", **otp_stats}
-    except Exception:
-        app.logger.exception("Falha no processamento da outbox OTP")
-        otp_result = {"status": "error"}
+    otp_result = {"status": "delegated_to_dedicated_worker"}
 
     try:
         purged_pending_signups = cleanup_expired_pending_signups()
@@ -3322,7 +3301,6 @@ def scheduler_run_cycle():
     result["otp_delivery"] = otp_result
     result["pending_signup_cleanup"] = cleanup_result
     return result
-
 
 @app.post("/scheduler/run")
 def scheduler_run():
