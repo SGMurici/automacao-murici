@@ -3,8 +3,8 @@
 -- Apply only after migration-ledger reconciliation and explicit authorization.
 
 -- Reuse the existing capability owner without leaving the migration
--- principal as a permanent member. If this temporary elevation is not
--- permitted by the target cluster's role policy, the migration must fail.
+-- principal as a permanent member. If temporary elevation is not permitted,
+-- the migration fails without changing the function.
 DO $
 DECLARE
     owner_role text := 'kappa_otp_outbox_capability_owner';
@@ -33,33 +33,15 @@ CREATE OR REPLACE FUNCTION public.kappa_otp_outbox_expire_due()
 RETURNS TABLE(uncertain integer, failed integer)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog
-AS $$
+AS $
 DECLARE
     v_uncertain integer := 0;
     v_failed integer := 0;
     v_count integer := 0;
 BEGIN
-    -- A challenge consumed while its outbox row is pending/processing must
-    -- never be claimed. Erase the encrypted delivery payload immediately.
-    -- A dispatching row is deliberately excluded: its SMTP outcome may be
-    -- ambiguous and is handled by the stale-dispatch -> uncertain transition.
-    UPDATE public.otp_email_outbox o
-       SET status = 'failed',
-           payload_ciphertext = NULL,
-           lease_token = NULL,
-           lease_expires_at = NULL,
-           last_error_code = 'challenge_consumed',
-           updated_at = pg_catalog.now()
-      FROM public.otp_challenges c
-     WHERE c.id = o.challenge_id
-       AND c.consumed_at IS NOT NULL
-       AND o.status IN ('pending', 'processing');
-    GET DIAGNOSTICS v_count = ROW_COUNT;
-    v_failed := v_failed + v_count;
-
-    -- Keep challenge state internally consistent if consumption was recorded
-    -- while delivery_status was still pending. Do not overwrite an existing
-    -- sent/failed/uncertain state.
+    -- A consumed challenge must not be claimed or retried. Clear its encrypted
+    -- payload immediately when its outbox state is pending/processing.
+    -- Dispatching is excluded because SMTP may already have accepted the mail.
     WITH consumed AS (
         UPDATE public.otp_email_outbox o
            SET status = 'failed',
@@ -80,6 +62,8 @@ BEGIN
       FROM consumed x
      WHERE c.id = x.challenge_id
        AND c.delivery_status = 'pending';
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    v_failed := v_failed + v_count;
 
     -- Once SMTP dispatching has been committed, an expired lease is
     -- ambiguous and must become uncertain, never retryable.
@@ -99,7 +83,7 @@ BEGIN
      WHERE c.id = s.challenge_id AND c.delivery_status = 'pending';
     GET DIAGNOSTICS v_uncertain = ROW_COUNT;
 
-    -- Existing expiry and exhausted-attempt behavior is retained.
+    -- Preserve the existing expiry and exhausted-attempt behavior.
     WITH expired AS (
         UPDATE public.otp_email_outbox o
            SET status = 'failed', payload_ciphertext = NULL,
@@ -126,9 +110,11 @@ BEGIN
 
     RETURN QUERY SELECT v_uncertain, v_failed;
 END;
-$$;
+$;
 
-DO $$
+-- Remove the temporary owner membership. CREATE OR REPLACE preserves the
+-- original capability owner and function ACLs from migration 0032.
+DO $
 DECLARE
     is_superuser boolean;
     owner_role text := 'kappa_otp_outbox_capability_owner';
@@ -139,4 +125,4 @@ BEGIN
         EXECUTE pg_catalog.format('REVOKE %I FROM %I', owner_role, CURRENT_USER);
     END IF;
 END;
-$$;
+$;
