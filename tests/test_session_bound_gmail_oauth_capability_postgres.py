@@ -83,7 +83,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 decision varchar(12) NOT NULL CHECK (decision IN ('granted','denied','revoked')),
                 source varchar(30) NOT NULL,
                 decided_at timestamptz NOT NULL DEFAULT NOW(),
-                metadata jsonb NOT NULL DEFAULT '{}'::jsonb
+                metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb
             )
         """).format(schema, schema, schema))
         cls.conn.execute(sql.SQL("""
@@ -348,7 +348,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 INSERT INTO {}.consent_events
                     (id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
                 VALUES (%s,%s,%s,'gmail_message_processing',
-                        'gmail-message-processing-v1','granted','test_fixture',NOW(),'{}'::jsonb)
+                        'gmail-message-processing-v1','granted','test_fixture',NOW(),'{{}}'::jsonb)
                 RETURNING event_sequence
             """).format(sql.Identifier(self.schema)),
             (uuid.uuid4(), self.user_id, self.tenant_id),
