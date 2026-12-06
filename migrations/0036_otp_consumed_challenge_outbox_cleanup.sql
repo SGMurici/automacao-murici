@@ -5,7 +5,7 @@
 -- Reuse the existing capability owner without leaving the migration
 -- principal as a permanent member. If temporary elevation is not permitted,
 -- the migration fails without changing the function.
-DO $
+DO $kappa$
 DECLARE
     owner_role text := 'kappa_otp_outbox_capability_owner';
     is_superuser boolean;
@@ -27,13 +27,13 @@ BEGIN
         EXECUTE pg_catalog.format('GRANT %I TO %I', owner_role, CURRENT_USER);
     END IF;
 END;
-$;
+$kappa$;
 
 CREATE OR REPLACE FUNCTION public.kappa_otp_outbox_expire_due()
 RETURNS TABLE(uncertain integer, failed integer)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog
-AS $
+AS $kappa$
 DECLARE
     v_uncertain integer := 0;
     v_failed integer := 0;
@@ -110,11 +110,11 @@ BEGIN
 
     RETURN QUERY SELECT v_uncertain, v_failed;
 END;
-$;
+$kappa$;
 
 -- Remove the temporary owner membership. CREATE OR REPLACE preserves the
 -- original capability owner and function ACLs from migration 0032.
-DO $
+DO $kappa$
 DECLARE
     is_superuser boolean;
     owner_role text := 'kappa_otp_outbox_capability_owner';
@@ -125,4 +125,4 @@ BEGIN
         EXECUTE pg_catalog.format('REVOKE %I FROM %I', owner_role, CURRENT_USER);
     END IF;
 END;
-$;
+$kappa$;
