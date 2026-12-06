@@ -906,7 +906,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute(
             sql.SQL("""
                 INSERT INTO {}.kappa_domain_events (id,tenant_id,event_type,payload)
-                VALUES (%s,%s,%s,jsonb_build_object('external_connection_id',%s))
+                VALUES (%s,%s,%s,jsonb_build_object('external_connection_id',CAST(%s AS text)))
             """).format(sql.Identifier(self.schema)),
             (event_id,tenant_id,event_type,str(payload_connection_id)),
         )
