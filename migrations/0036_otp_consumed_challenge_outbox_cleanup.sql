@@ -2,6 +2,33 @@
 -- before SMTP dispatch authorization. Do not rewrite historical migration 0032.
 -- Apply only after migration-ledger reconciliation and explicit authorization.
 
+-- Reuse the existing capability owner without leaving the migration
+-- principal as a permanent member. If this temporary elevation is not
+-- permitted by the target cluster's role policy, the migration must fail.
+DO $
+DECLARE
+    owner_role text := 'kappa_otp_outbox_capability_owner';
+    is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname = CURRENT_USER;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Current migration principal is missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+         WHERE rolname = owner_role AND NOT rolcanlogin
+           AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
+           AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit
+    ) THEN
+        RAISE EXCEPTION 'Expected safe NOLOGIN OTP capability owner is missing';
+    END IF;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format('GRANT %I TO %I', owner_role, CURRENT_USER);
+    END IF;
+END;
+$;
+
 CREATE OR REPLACE FUNCTION public.kappa_otp_outbox_expire_due()
 RETURNS TABLE(uncertain integer, failed integer)
 LANGUAGE plpgsql SECURITY DEFINER
@@ -89,5 +116,18 @@ BEGIN
     v_failed := v_failed + v_count;
 
     RETURN QUERY SELECT v_uncertain, v_failed;
+END;
+$$;
+
+DO $$
+DECLARE
+    is_superuser boolean;
+    owner_role text := 'kappa_otp_outbox_capability_owner';
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname = CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format('REVOKE %I FROM %I', owner_role, CURRENT_USER);
+    END IF;
 END;
 $$;
