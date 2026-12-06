@@ -38,6 +38,12 @@ Within the same transaction as the protected operation, the capability must:
 
 An internal helper may centralize this logic, but it must not be directly executable by runtime logins as a generic identity oracle. Protected wrappers should invoke it internally and consume its result without depending on mutable caller-controlled state.
 
+### 2.2.1 Application-layer resolver status
+
+PR #40 adds `identity_core.resolve_session_tenant_context` as a read-only application-layer resolver. It hashes the raw Bearer token, derives the user and role from `auth_sessions` + `app_users` + `tenant_memberships`, checks active/unexpired/non-revoked state, and supports the approved 15-minute recent-authentication gate. The tenant input remains a selector only.
+
+This helper is intentionally **not** treated as the final authorization boundary. It does not replace the database capability's own validation, and its result must not be used to authorize a later independent SQL operation. Every SECURITY DEFINER wrapper must validate the bearer hash and membership internally in the same transaction as its protected read/write. This keeps runtime grants read-only and avoids granting table UPDATE solely to support row-locking from Python.
+
 ### 2.3 GUC and SECURITY DEFINER rules
 
 Custom GUCs such as `app.user_id`, `app.tenant_id`, and `app.actor_role` must not be authorization sources. A caller can set or overwrite custom GUC values; setting them transaction-locally does not make them an identity boundary.
