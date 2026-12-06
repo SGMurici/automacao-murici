@@ -207,18 +207,23 @@ class EventConsumerCapabilityPostgresTests(unittest.TestCase):
             conn.commit()
 
         with self._as_consumer("push_notifications") as conn:
+            conn.execute("SAVEPOINT denied_cross_wrapper")
             with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(
                     "SELECT public.kappa_ack_event_delivery_analytics(%s, %s)",
                     (delivery_id, lease_token),
                 )
-            conn.rollback()
+            conn.execute("ROLLBACK TO SAVEPOINT denied_cross_wrapper")
+            conn.execute("RELEASE SAVEPOINT denied_cross_wrapper")
+
+            conn.execute("SAVEPOINT denied_internal_helper")
             with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(
                     "SELECT public.kappa_event_delivery_matches_consumer(%s, 'analytics')",
                     (delivery_id,),
                 )
-            conn.rollback()
+            conn.execute("ROLLBACK TO SAVEPOINT denied_internal_helper")
+            conn.execute("RELEASE SAVEPOINT denied_internal_helper")
             self.assertFalse(conn.execute(
                 "SELECT public.kappa_ack_event_delivery_push_notifications(%s, %s)",
                 (delivery_id, lease_token),
