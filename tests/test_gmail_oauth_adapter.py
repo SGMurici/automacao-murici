@@ -176,13 +176,15 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
         read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
         write_conn = FakeConnection(FakeCursor(fetchone_values=[(False,)]))
-        with patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]), \\
-             patch.object(gmail_oauth, "_google_post_form", return_value={
-                 "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
-                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
-             }), \\
-             patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"), \\
-             patch.object(gmail_oauth, "_revoke_google_authorization_token") as revoke:
+        with (
+            patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]),
+            patch.object(gmail_oauth, "_google_post_form", return_value={
+                "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
+                "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
+            }),
+            patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"),
+            patch.object(gmail_oauth, "_revoke_google_authorization_token") as revoke,
+        ):
             response = self.client.get(
                 "/api/v1/gmail/oauth/callback?state=" + ("e" * 43) + "&code=authorization-code"
             )
@@ -196,16 +198,18 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
         read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
         write_conn = FakeConnection(FakeCursor(fetchone_values=[(False,)]))
-        with patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]), \\
-             patch.object(gmail_oauth, "_google_post_form", return_value={
-                 "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
-                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
-             }), \\
-             patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"), \\
-             patch.object(
-                 gmail_oauth, "_revoke_google_authorization_token",
-                 side_effect=RuntimeError("synthetic provider failure"),
-             ) as revoke:
+        with (
+            patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]),
+            patch.object(gmail_oauth, "_google_post_form", return_value={
+                "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
+                "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
+            }),
+            patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"),
+            patch.object(
+                gmail_oauth, "_revoke_google_authorization_token",
+                side_effect=RuntimeError("synthetic provider failure"),
+            ) as revoke,
+        ):
             response = self.client.get(
                 "/api/v1/gmail/oauth/callback?state=" + ("f" * 43) + "&code=authorization-code"
             )
