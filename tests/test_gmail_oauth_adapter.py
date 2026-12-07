@@ -172,6 +172,49 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         self.assertNotEqual(params[7], b"plain-refresh")
         self.assertTrue(write_conn.committed)
 
+    def test_callback_revokes_ephemeral_google_grant_when_consent_was_revoked(self):
+        verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
+        read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
+        write_conn = FakeConnection(FakeCursor(fetchone_values=[(False,)]))
+        with patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]), \\
+             patch.object(gmail_oauth, "_google_post_form", return_value={
+                 "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
+                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
+             }), \\
+             patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"), \\
+             patch.object(gmail_oauth, "_revoke_google_authorization_token") as revoke:
+            response = self.client.get(
+                "/api/v1/gmail/oauth/callback?state=" + ("e" * 43) + "&code=authorization-code"
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("foi revogado", response.get_json()["mensagem"])
+        revoke.assert_called_once_with("ephemeral-refresh")
+        self.assertTrue(write_conn.committed)
+
+    def test_callback_reports_manual_google_cleanup_if_ephemeral_revocation_fails(self):
+        verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
+        read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
+        write_conn = FakeConnection(FakeCursor(fetchone_values=[(False,)]))
+        with patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]), \\
+             patch.object(gmail_oauth, "_google_post_form", return_value={
+                 "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
+                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
+             }), \\
+             patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"), \\
+             patch.object(
+                 gmail_oauth, "_revoke_google_authorization_token",
+                 side_effect=RuntimeError("synthetic provider failure"),
+             ) as revoke:
+            response = self.client.get(
+                "/api/v1/gmail/oauth/callback?state=" + ("f" * 43) + "&code=authorization-code"
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("configurações de segurança", response.get_json()["mensagem"])
+        revoke.assert_called_once_with("ephemeral-refresh")
+        self.assertTrue(write_conn.committed)
+
     def test_completion_requires_bearer_and_hex_ticket(self):
         no_auth = self.client.post("/api/v1/gmail/oauth/complete", json={"completion_ticket": "a" * 64})
         self.assertEqual(no_auth.status_code, 401)
