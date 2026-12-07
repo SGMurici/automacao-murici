@@ -1835,6 +1835,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
 
     def test_reauthorization_without_new_refresh_token_preserves_existing_ciphertext(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"reauth-no-refresh-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
@@ -1867,6 +1868,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row[3],b"refresh-cipher")
 
     def test_new_connection_without_refresh_token_is_rejected_atomically(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"new-no-refresh-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
