@@ -28,6 +28,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0046_gmail_processing_consent_gate.sql",
     ROOT / "migrations" / "0047_gmail_aggregate_sync_summary.sql",
     ROOT / "migrations" / "0048_gmail_summary_retention_and_legacy_oauth_acl_hardening.sql",
+    ROOT / "migrations" / "0049_gmail_oauth_consent_atomicity.sql",
 )
 
 
@@ -1030,7 +1031,76 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
         self.assertFalse(stored)
 
+    def test_oauth_start_requires_explicit_processing_consent(self):
+        state_hash = hashlib.sha256(b"state-without-consent").hexdigest()
+        self.assertFalse(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.client_google_oauth_states WHERE state_hash=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (state_hash,),
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_callback_after_revocation_consumes_state_without_persisting_connection_or_ticket(self):
+        self._grant_gmail_processing_consent()
+        state_hash = hashlib.sha256(b"callback-revoked-consent-state").hexdigest()
+        self.assertTrue(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+        self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "revoked"),
+        )
+
+        ticket_hash = hashlib.sha256(b"callback-revoked-consent-ticket").hexdigest()
+        connection_id = uuid.uuid4()
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        completed = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                    %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                )
+            """).format(sql.Identifier(self.schema)),
+            (
+                state_hash,ticket_hash,connection_id,"google-subject-revoked",
+                "revoked@gmail.com",
+                ["https://www.googleapis.com/auth/gmail.readonly"],
+                b"revoked-access-cipher",b"revoked-refresh-cipher",
+            ),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+
+        self.assertFalse(completed)
+        state = self.conn.execute(
+            sql.SQL("SELECT consumed_at IS NOT NULL FROM {}.client_google_oauth_states WHERE state_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (state_hash,),
+        ).fetchone()[0]
+        self.assertTrue(state)
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.external_connections WHERE external_account_id='google-subject-revoked'").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (ticket_hash,),
+            ).fetchone()[0],
+            0,
+        )
+
     def test_valid_session_creates_gmail_read_state_despite_forged_gucs(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"state-one").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
