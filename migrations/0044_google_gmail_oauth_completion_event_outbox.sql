@@ -203,9 +203,7 @@ BEGIN
       INTO function_owner
       FROM pg_catalog.pg_proc p
       JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-     WHERE n.nspname='public'
-       AND p.proname='kappa_consume_google_gmail_oauth_ticket_for_session'
-       AND pg_catalog.pg_get_function_identity_arguments(p.oid)='p_session_token_hash text, p_tenant_id uuid, p_ticket_hash text';
+     WHERE p.oid='public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)'::pg_catalog.regprocedure;
 
     IF function_owner IS DISTINCT FROM 'kappa_oauth_capability_owner' THEN
         RAISE EXCEPTION 'Gmail OAuth ticket capability has unexpected owner: %', function_owner;
