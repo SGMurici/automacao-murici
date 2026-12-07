@@ -176,3 +176,53 @@ REVOKE ALL ON FUNCTION public.kappa_consume_google_gmail_oauth_ticket_for_sessio
     FROM PUBLIC, kappa_event_worker_executor, kappa_event_gmail_integrations_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)
     TO kappa_api_oauth_executor;
+
+-- The SECURITY DEFINER function must run with the least-privilege capability
+-- owner, not with the migration login. Remove migration-only privileges before
+-- this migration completes so they do not persist between migration steps.
+ALTER FUNCTION public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)
+    OWNER TO kappa_oauth_capability_owner;
+
+DO $kappa$
+DECLARE
+    is_superuser boolean;
+    function_owner text;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+
+    IF NOT is_superuser THEN
+        EXECUTE 'REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner';
+        EXECUTE pg_catalog.format(
+            'REVOKE kappa_oauth_capability_owner FROM %I',
+            CURRENT_USER
+        );
+    END IF;
+
+    SELECT pg_catalog.pg_get_userbyid(p.proowner)
+      INTO function_owner
+      FROM pg_catalog.pg_proc p
+      JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+     WHERE n.nspname='public'
+       AND p.proname='kappa_consume_google_gmail_oauth_ticket_for_session'
+       AND pg_catalog.pg_get_function_identity_arguments(p.oid)='p_session_token_hash text, p_tenant_id uuid, p_ticket_hash text';
+
+    IF function_owner IS DISTINCT FROM 'kappa_oauth_capability_owner' THEN
+        RAISE EXCEPTION 'Gmail OAuth ticket capability has unexpected owner: %', function_owner;
+    END IF;
+
+    IF pg_catalog.has_schema_privilege(
+        'kappa_oauth_capability_owner','public','CREATE'
+    ) THEN
+        RAISE EXCEPTION 'Gmail OAuth capability owner retained CREATE on public schema';
+    END IF;
+
+    IF NOT pg_catalog.has_function_privilege(
+        'kappa_api_oauth_executor',
+        'public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)',
+        'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'Gmail OAuth API executor lost the session-bound ticket capability';
+    END IF;
+END;
+$kappa$;
