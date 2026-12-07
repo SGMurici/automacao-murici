@@ -408,6 +408,51 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
         self.conn.execute("RELEASE SAVEPOINT test_case")
         if self._committed_for_concurrency:
+            # The concurrency test commits its fixtures so independent sessions
+            # can observe them. Remove all event/OAuth dependents before deleting
+            # the fixture users and tenants; the rest of the suite assumes an
+            # empty event bus at the start of each savepoint.
+            self.conn.execute(
+                sql.SQL("""
+                    DELETE FROM {}.kappa_event_deliveries AS d
+                     USING {}.kappa_domain_events AS e
+                     WHERE d.event_id=e.id AND e.tenant_id=%s
+                """).format(sql.Identifier(self.schema),sql.Identifier(self.schema)),
+                (self.tenant_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.kappa_domain_events WHERE tenant_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.tenant_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.client_google_oauth_tickets WHERE user_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.user_id,),
+            )
+            self.conn.execute(
+                sql.SQL("""
+                    DELETE FROM {}.gmail_sync_summaries
+                     WHERE external_connection_id IN (
+                         SELECT id FROM {}.external_connections WHERE user_id=%s
+                     )
+                """).format(sql.Identifier(self.schema),sql.Identifier(self.schema)),
+                (self.user_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.external_connections WHERE user_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.user_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.client_google_oauth_states WHERE user_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.user_id,),
+            )
             self.conn.execute(
                 sql.SQL("DELETE FROM {}.app_users WHERE id IN (%s,%s)").format(
                     sql.Identifier(self.schema)
