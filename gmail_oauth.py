@@ -110,6 +110,22 @@ def _google_post_form(url, values, timeout=15):
     return payload
 
 
+def _revoke_google_authorization_token(token):
+    """Revoke an ephemeral Google token when consent is withdrawn mid-callback."""
+    if not isinstance(token, str) or not token:
+        raise ValueError("Google token is unavailable for revocation")
+    body = urllib.parse.urlencode({"token": token}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://oauth2.googleapis.com/revoke",
+        data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as response:
+        if getattr(response, "status", 200) != 200:
+            raise urllib.error.URLError("Google token revocation was not confirmed")
+
+
 def _gmail_profile(access_token):
     req = urllib.request.Request(
         GMAIL_PROFILE_URL,
@@ -257,7 +273,17 @@ def gmail_oauth_callback():
             # one-time state after detecting missing/revoked processing consent.
             conn.commit()
         if not callback_completed:
-            return _json_error("O consentimento de processamento Gmail não está ativo. Inicie uma nova autorização após conceder consentimento.", 403)
+            # Google has issued tokens, but the SQL capability rejected persistence
+            # because processing consent was revoked during the callback.
+            # Revoke the ephemeral provider grant before returning to the client.
+            try:
+                _revoke_google_authorization_token(refresh_token or access_token)
+            except Exception:
+                return _json_error(
+                    "O consentimento foi revogado e nenhuma conexão foi salva, mas o Google não confirmou a revogação do token temporário. Remova o acesso do KAPPA nas configurações de segurança da Conta Google.",
+                    502,
+                )
+            return _json_error("O consentimento de processamento Gmail não está ativo. O acesso temporário do Google foi revogado. Conceda consentimento antes de iniciar uma nova autorização.", 403)
 
         response = jsonify({
             "status": "gmail_authorizado",
