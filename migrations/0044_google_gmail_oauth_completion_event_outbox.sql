@@ -187,6 +187,7 @@ DO $kappa$
 DECLARE
     is_superuser boolean;
     function_owner text;
+    owner_can_create boolean;
 BEGIN
     SELECT rolsuper INTO is_superuser
       FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
@@ -199,8 +200,9 @@ BEGIN
         );
     END IF;
 
-    SELECT pg_catalog.pg_get_userbyid(p.proowner)
-      INTO function_owner
+    SELECT pg_catalog.pg_get_userbyid(p.proowner),
+           pg_catalog.has_schema_privilege('kappa_oauth_capability_owner',n.oid,'CREATE')
+      INTO function_owner,owner_can_create
       FROM pg_catalog.pg_proc p
       JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
      WHERE p.oid='public.kappa_consume_google_gmail_oauth_ticket_for_session(text,uuid,text)'::pg_catalog.regprocedure;
@@ -209,10 +211,8 @@ BEGIN
         RAISE EXCEPTION 'Gmail OAuth ticket capability has unexpected owner: %', function_owner;
     END IF;
 
-    IF pg_catalog.has_schema_privilege(
-        'kappa_oauth_capability_owner','public','CREATE'
-    ) THEN
-        RAISE EXCEPTION 'Gmail OAuth capability owner retained CREATE on public schema';
+    IF owner_can_create THEN
+        RAISE EXCEPTION 'Gmail OAuth capability owner retained CREATE on function schema';
     END IF;
 
     IF NOT pg_catalog.has_function_privilege(
