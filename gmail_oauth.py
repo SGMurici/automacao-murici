@@ -157,9 +157,10 @@ def gmail_oauth_start():
                     (_session_hash(raw_token), tenant_id, state_hash,
                      verifier_ciphertext, STATE_TTL_SECONDS),
                 )
-                if not cur.fetchone()[0]:
-                    raise RuntimeError("OAuth state creation was not confirmed")
+                state_created = bool(cur.fetchone()[0])
             conn.commit()
+        if not state_created:
+            return _json_error("Consentimento explícito para processamento Gmail é obrigatório antes da autorização Google.", 403)
         params = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -251,9 +252,12 @@ def gmail_oauth_callback():
                      access_ciphertext, refresh_ciphertext, expires_in,
                      TICKET_TTL_SECONDS),
                 )
-                if not cur.fetchone()[0]:
-                    raise RuntimeError("OAuth completion was not confirmed")
+                callback_completed = bool(cur.fetchone()[0])
+            # Commit even when false: the SQL capability has consumed the
+            # one-time state after detecting missing/revoked processing consent.
             conn.commit()
+        if not callback_completed:
+            return _json_error("O consentimento de processamento Gmail não está ativo. Inicie uma nova autorização após conceder consentimento.", 403)
 
         response = jsonify({
             "status": "gmail_authorizado",
