@@ -382,6 +382,24 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         """,(self.worker_login,self.worker)).fetchone()
         self.assertEqual(membership,(False,True,False))
 
+        login_flags = self.conn.execute("""
+            SELECT rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,
+                   rolreplication,rolbypassrls
+              FROM pg_catalog.pg_roles WHERE rolname=%s
+        """,(self.worker_login,)).fetchone()
+        self.assertEqual(login_flags,(True,False,False,False,False,False,False))
+        extra_memberships = self.conn.execute("""
+            SELECT count(*) FROM pg_catalog.pg_auth_members
+             WHERE member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=%s)
+               AND roleid<>(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=%s)
+        """,(self.worker_login,self.worker)).fetchone()[0]
+        self.assertEqual(extra_memberships,0)
+        memberships_granted_by_login = self.conn.execute("""
+            SELECT count(*) FROM pg_catalog.pg_auth_members
+             WHERE roleid=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=%s)
+        """,(self.worker_login,)).fetchone()[0]
+        self.assertEqual(memberships_granted_by_login,0)
+
         self.assertFalse(self.conn.execute(
             "SELECT has_function_privilege(%s,%s,'EXECUTE')",
             (self.worker_login,f"{self.schema_name}.kappa_claim_linkedin_publication_for_worker(uuid,integer)"),
