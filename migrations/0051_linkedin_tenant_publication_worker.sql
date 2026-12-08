@@ -317,7 +317,9 @@ GRANT SELECT (id,tenant_id,requested_by_user_id,external_connection_id,title,con
               lease_token,lease_expires_at,scheduled_for,last_error_code)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 
-GRANT USAGE ON SCHEMA public TO kappa_linkedin_publish_worker_executor;\n\nGRANT SELECT (id,user_id,tenant_id,provider,external_account_id,granted_scopes,
+GRANT USAGE ON SCHEMA public TO kappa_linkedin_publish_worker_executor;
+
+GRANT SELECT (id,user_id,tenant_id,provider,external_account_id,granted_scopes,
               access_token_ciphertext,token_expires_at,status,connection_purpose,updated_at)
     ON public.external_connections TO kappa_oauth_capability_owner;
 GRANT UPDATE (status,updated_at) ON public.external_connections TO kappa_oauth_capability_owner;
