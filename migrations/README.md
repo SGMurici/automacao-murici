@@ -216,3 +216,16 @@ When a queue row has no selected connection, claim succeeds only if exactly one 
 The worker retries only explicit HTTP 429 responses with bounded backoff. Network timeouts, provider 5xx, missing post IDs, and unexpected post-call failures are marked `incerto`; no blind duplicate post is attempted. HTTP 401/403 or expired/mismatched grants require reauthorization. This worker does not support media.
 
 **Deployment gates:** provision the NOLOGIN worker executor role with the approved migration principal; configure its runtime membership; set `LINKEDIN_CUSTOMER_REDIRECT_URI` to the exact HTTPS callback registered in the LinkedIn Developer Portal; run disposable PostgreSQL 16/18.7 integration tests and worker provider tests. No Render environment, DB role membership, migration, or worker service has been changed.
+
+
+## 0052 — Session-bound LinkedIn publication API capabilities (Draft)
+
+`0052_linkedin_publication_api_capabilities.sql` moves tenant queue create/list operations behind two SQL capabilities:
+- create derives user and tenant from the hashed active Bearer session; it persists the creator, enforces idempotency by tenant + client post ID + same creator + same content hash, and returns a conflict for mismatched replay or reserved post number;
+- list derives the same active session/tenant and returns only that tenant's queue rows, with an explicit authorization result for empty queues;
+- both functions are `SECURITY DEFINER`, owned by `kappa_oauth_capability_owner`, pin `search_path=pg_catalog`, and are executable only by `kappa_api_oauth_executor`;
+- the capability owner receives only the required queue column privileges and sequence usage; the API executor receives no direct queue/table privileges, and the worker executor cannot call these API capabilities.
+
+`linkedin_publications_api.py` now calls these functions instead of directly querying `auth_sessions`, `tenant_memberships`, or `linkedin_publish_queue`. The Flask adapter supports a fixed, code-configured capability schema for isolated tests; production defaults to `public`.
+
+The PostgreSQL harness applies 0050, 0051 and 0052 and tests idempotent creation, same-tenant cross-member replay denial, cross-tenant session denial, tenant-scoped listing, API/worker function separation, SECURITY DEFINER ownership and absence of direct table privileges. No runtime role membership or production migration is provisioned by this migration.
