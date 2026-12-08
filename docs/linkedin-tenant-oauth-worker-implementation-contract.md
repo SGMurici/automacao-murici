@@ -194,3 +194,14 @@ Limites e gates:
 - O encerramento sem publicação não dispara nova tentativa. Um novo post exige nova criação e aprovação explícita.
 - Definir política de retenção/eliminação de dados de auditoria antes de release, considerando LGPD e necessidade de trilha probatória.
 - CI PostgreSQL 16/18.7 do HEAD `477f0c17f89c6f8ed0d8d17d5f07e3aced159429` ainda está pendente. Manter Draft até aprovação.
+
+### Intent-aware expired lease recovery — 08/12/2026
+
+Migration `0055_linkedin_pre_dispatch_lease_recovery.sql` corrects the expired-lease boundary using the durable `dispatch_intent_at` marker introduced in 0053:
+
+- If a lease expires while `dispatch_intent_at IS NULL`, the worker has not passed the durable authorization point for provider HTTP. The queue returns to `agendado`, the claim attempt is refunded (bounded at zero), the next attempt is delayed by 30 seconds, and the state does not require manual reconciliation.
+- If a lease expires after `dispatch_intent_at` is set, provider acceptance may be unknown. The queue remains quarantined as `incerto`; no automatic retry occurs.
+- The recovery function remains SECURITY DEFINER, owned by `kappa_oauth_capability_owner`, pinned to `search_path=pg_catalog`, and executable only by the worker executor.
+- The PostgreSQL harness now tests both sides of the boundary with separate expired leases. Static contract tests verify the recovery policy and grants.
+
+This avoids unnecessary manual reconciliation for a worker crash before dispatch while preserving the no-duplicate guarantee after dispatch intent. It does not claim that every intent-marked task reached LinkedIn; those still require reconciliation.
