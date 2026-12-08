@@ -247,13 +247,13 @@ def gmail_oauth_callback():
             # A successful token exchange can still return a grant that violates
             # our exact least-privilege scope contract. Do not leave that grant
             # active when refusing to persist the connection.
-            if isinstance(access_token, str) and access_token:
+            revoke_token = (
+                refresh_token
+                if isinstance(refresh_token, str) and refresh_token
+                else access_token
+            )
+            if isinstance(revoke_token, str) and revoke_token:
                 try:
-                    revoke_token = (
-                        refresh_token
-                        if isinstance(refresh_token, str) and refresh_token
-                        else access_token
-                    )
                     _revoke_google_authorization_token(revoke_token)
                 except Exception:
                     return _json_error(
