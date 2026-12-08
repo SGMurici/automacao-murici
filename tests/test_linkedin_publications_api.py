@@ -138,6 +138,41 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertFalse(second.get_json()["created"])
         self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
 
+    def test_idempotency_key_cannot_be_replayed_by_another_member_in_same_tenant(self):
+        first = self.client.post(
+            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
+        )
+        other_user = uuid.uuid4()
+        other_token = "other-session-token-" + uuid.uuid4().hex + uuid.uuid4().hex
+        self.conn.execute(
+            "INSERT INTO app_users (id,status,deleted_at) VALUES (%s,'active',NULL)",
+            (other_user,),
+        )
+        self.conn.execute(
+            "INSERT INTO auth_sessions (token_hash,user_id,revoked_at,expires_at) "
+            "VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
+            (identity_core.hash_session_token(other_token),other_user),
+        )
+        self.conn.execute(
+            "INSERT INTO tenant_memberships (user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (other_user,self.tenant_id),
+        )
+        self.conn.commit()
+        other_headers = {
+            "Authorization": "Bearer " + other_token,
+            "X-Tenant-ID": str(self.tenant_id),
+        }
+        replay = self.client.post(
+            "/api/v1/linkedin/publications", json=self.payload, headers=other_headers
+        )
+        self.assertEqual(first.status_code,201)
+        self.assertEqual(replay.status_code,409)
+        owner = self.conn.execute(
+            "SELECT requested_by_user_id FROM linkedin_publish_queue WHERE client_post_id=%s",
+            (uuid.UUID(self.client_post_id),),
+        ).fetchone()[0]
+        self.assertEqual(owner,self.user_id)
+
     def test_reusing_client_post_id_with_changed_text_returns_conflict(self):
         first = self.client.post(
             "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
