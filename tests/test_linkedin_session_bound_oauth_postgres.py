@@ -975,6 +975,68 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             SELECT count(*) FROM {}.linkedin_publication_reconciliation_audit WHERE queue_id=%s
         """).format(s),(queue_id,)).fetchone()[0],1)
 
+    def test_concurrent_uncertain_resolutions_serialize_to_one_audit_event(self):
+        s=self.schema
+        queue_id=self._create_uncertain_queue_row()
+        self.conn.commit()
+        first=self._as_executor(
+            sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                %s,%s,%s,'close_not_published',NULL,NULL,%s)""").format(s),
+            (self.session_hash,self.tenant,queue_id,
+             "First resolution closes the ambiguous attempt"),
+        )
+        self.assertEqual(first,(True,True,"falhou"))
+
+        application_name="kappa_linkedin_reconcile_"+uuid.uuid4().hex[:12]
+        started=threading.Event()
+        results=[]
+        errors=[]
+
+        def resolve_on_second_connection():
+            try:
+                with psycopg.connect(DATABASE_URL,application_name=application_name) as second:
+                    second.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+                    started.set()
+                    result=second.execute(sql.SQL("""
+                        SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                            %s,%s,%s,'close_not_published',NULL,NULL,%s)
+                    """).format(s),(
+                        self.session_hash,self.tenant,queue_id,
+                        "Second concurrent resolution must lose",
+                    )).fetchone()
+                    second.commit()
+                    results.append(result)
+            except Exception as exc:
+                errors.append(exc)
+                started.set()
+
+        thread=threading.Thread(target=resolve_on_second_connection,daemon=True)
+        thread.start()
+        self.assertTrue(started.wait(timeout=5),"second resolution did not start")
+        wait_observed=False
+        deadline=time.monotonic()+5
+        with psycopg.connect(DATABASE_URL) as observer:
+            while time.monotonic()<deadline:
+                activity=observer.execute("""
+                    SELECT wait_event_type,state FROM pg_stat_activity
+                     WHERE application_name=%s
+                """,(application_name,)).fetchone()
+                if activity and activity[0]=="Lock" and activity[1]=="active":
+                    wait_observed=True
+                    break
+                if errors or not thread.is_alive():
+                    break
+                time.sleep(0.01)
+        self.assertTrue(wait_observed,"second resolver did not wait on the queue row lock")
+        self.conn.commit()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive(),"second resolver remained blocked after first commit")
+        self.assertEqual(errors,[])
+        self.assertEqual(results,[(True,False,None)])
+        self.assertEqual(self.conn.execute(sql.SQL("""
+            SELECT count(*) FROM {}.linkedin_publication_reconciliation_audit WHERE queue_id=%s
+        """).format(s),(queue_id,)).fetchone()[0],1)
+
     def test_uncertain_reconciliation_rejects_invalid_decision_and_audit_mutation(self):
         s=self.schema
         queue_id=self._create_uncertain_queue_row()
