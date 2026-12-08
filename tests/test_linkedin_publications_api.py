@@ -303,6 +303,25 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(state[0],"falhou")
         self.assertIsNone(state[1])
 
+    def test_reconciliation_endpoint_rejects_linkedin_url_without_post_path_identifier(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        for url in (
+            "https://linkedin.com/feed/update/",
+            "https://linkedin.com/posts/",
+            "https://linkedin.com/feed/update//urn:li:share:123",
+        ):
+            response=self.client.post(
+                f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+                json={
+                    "decision":"confirm_published",
+                    "linkedin_post_id":"urn:li:share:route-test",
+                    "linkedin_post_url":url,
+                    "evidence_note":"URL sem identificador de post não é válida",
+                },headers=self.headers,
+            )
+            self.assertEqual(response.status_code,400,url)
+
     def test_reconciliation_endpoint_rejects_non_linkedin_url(self):
         queue_id=self._insert_uncertain_publication()
         self.conn.commit()
