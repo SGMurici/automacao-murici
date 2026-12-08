@@ -232,6 +232,38 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         finally:
             self.conn.execute("RESET ROLE")
 
+    def test_runtime_roles_have_only_capability_execution_not_direct_table_access(self):
+        s = self.schema
+        protected_tables = ("linkedin_publish_queue", "external_connections")
+        for table in protected_tables:
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                direct_access = self.conn.execute(
+                    "SELECT has_table_privilege(%s, %s, %s)",
+                    (self.worker, f"{self.schema_name}.{table}", privilege),
+                ).fetchone()[0]
+                self.assertFalse(direct_access, f"worker unexpectedly has direct {privilege} on {table}")
+
+        worker_functions = (
+            ("kappa_claim_linkedin_publication_for_worker", "uuid,integer"),
+            ("kappa_read_linkedin_token_for_publication", "bigint,uuid"),
+            ("kappa_finalize_linkedin_publication_success", "bigint,uuid,text,text"),
+            ("kappa_mark_linkedin_publication_uncertain", "bigint,uuid,text"),
+            ("kappa_retry_linkedin_publication", "bigint,uuid,text,integer"),
+            ("kappa_fail_linkedin_publication", "bigint,uuid,text"),
+            ("kappa_mark_linkedin_reauthorization_required_for_publication", "bigint,uuid"),
+            ("kappa_recover_expired_linkedin_publication_leases", ""),
+        )
+        for name, signature in worker_functions:
+            function_name = f"{self.schema_name}.{name}({signature})"
+            self.assertTrue(self.conn.execute(
+                "SELECT has_function_privilege(%s, %s, 'EXECUTE')",
+                (self.worker, function_name),
+            ).fetchone()[0], f"worker cannot execute {name}")
+            self.assertFalse(self.conn.execute(
+                "SELECT has_function_privilege(%s, %s, 'EXECUTE')",
+                (self.executor, function_name),
+            ).fetchone()[0], f"API executor unexpectedly can execute {name}")
+
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
         s = self.schema
         started = self._as_executor(
