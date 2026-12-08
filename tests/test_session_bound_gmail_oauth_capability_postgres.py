@@ -7,6 +7,7 @@ wrapper; it cannot call the internal resolver or read/write protected tables.
 import hashlib
 import os
 import unittest
+import threading
 import uuid
 from pathlib import Path
 
@@ -28,6 +29,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0046_gmail_processing_consent_gate.sql",
     ROOT / "migrations" / "0047_gmail_aggregate_sync_summary.sql",
     ROOT / "migrations" / "0048_gmail_summary_retention_and_legacy_oauth_acl_hardening.sql",
+    ROOT / "migrations" / "0049_gmail_oauth_consent_atomicity.sql",
 )
 
 
@@ -335,6 +337,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             cls.conn.close()
 
     def setUp(self):
+        self._committed_for_concurrency = False
         self.conn.execute("SAVEPOINT test_case")
         self.user_id = uuid.uuid4()
         self.tenant_id = uuid.uuid4()
@@ -404,6 +407,65 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     def tearDown(self):
         self.conn.execute("ROLLBACK TO SAVEPOINT test_case")
         self.conn.execute("RELEASE SAVEPOINT test_case")
+        if self._committed_for_concurrency:
+            # The concurrency test commits its fixtures so independent sessions
+            # can observe them. Remove all event/OAuth dependents before deleting
+            # the fixture users and tenants; the rest of the suite assumes an
+            # empty event bus at the start of each savepoint.
+            self.conn.execute(
+                sql.SQL("""
+                    DELETE FROM {}.kappa_event_deliveries AS d
+                     USING {}.kappa_domain_events AS e
+                     WHERE d.event_id=e.id AND e.tenant_id=%s
+                """).format(sql.Identifier(self.schema),sql.Identifier(self.schema)),
+                (self.tenant_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.kappa_domain_events WHERE tenant_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.tenant_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.client_google_oauth_tickets WHERE user_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.user_id,),
+            )
+            self.conn.execute(
+                sql.SQL("""
+                    DELETE FROM {}.gmail_sync_summaries
+                     WHERE external_connection_id IN (
+                         SELECT id FROM {}.external_connections WHERE user_id=%s
+                     )
+                """).format(sql.Identifier(self.schema),sql.Identifier(self.schema)),
+                (self.user_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.external_connections WHERE user_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.user_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.client_google_oauth_states WHERE user_id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.user_id,),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.app_users WHERE id IN (%s,%s)").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.user_id,self.other_user_id),
+            )
+            self.conn.execute(
+                sql.SQL("DELETE FROM {}.tenants WHERE id IN (%s,%s)").format(
+                    sql.Identifier(self.schema)
+                ),
+                (self.tenant_id,self.other_tenant_id),
+            )
+            self.conn.commit()
 
     def _grant_gmail_processing_consent(self):
         self.consent_sequence = self.conn.execute(
@@ -1030,7 +1092,239 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.conn.execute("RESET ROLE")
         self.assertFalse(stored)
 
+    def test_oauth_start_requires_explicit_processing_consent(self):
+        state_hash = hashlib.sha256(b"state-without-consent").hexdigest()
+        self.assertFalse(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.client_google_oauth_states WHERE state_hash=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (state_hash,),
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_callback_after_revocation_consumes_state_without_persisting_connection_or_ticket(self):
+        self._grant_gmail_processing_consent()
+        state_hash = hashlib.sha256(b"callback-revoked-consent-state").hexdigest()
+        self.assertTrue(self._call_as_executor(state_hash))
+        self.conn.execute("RESET ROLE")
+        self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "revoked"),
+        )
+
+        ticket_hash = hashlib.sha256(b"callback-revoked-consent-ticket").hexdigest()
+        connection_id = uuid.uuid4()
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        completed = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                    %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                )
+            """).format(sql.Identifier(self.schema)),
+            (
+                state_hash,ticket_hash,connection_id,"google-subject-revoked",
+                "revoked@gmail.com",
+                ["https://www.googleapis.com/auth/gmail.readonly"],
+                b"revoked-access-cipher",b"revoked-refresh-cipher",
+            ),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+
+        self.assertFalse(completed)
+        state = self.conn.execute(
+            sql.SQL("SELECT consumed_at IS NOT NULL FROM {}.client_google_oauth_states WHERE state_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (state_hash,),
+        ).fetchone()[0]
+        self.assertTrue(state)
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.external_connections WHERE external_account_id='google-subject-revoked'").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (ticket_hash,),
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_oauth_callback_and_revocation_share_serialization_lock(self):
+        # Commit fixture rows so two independent PostgreSQL sessions can race.
+        self._grant_gmail_processing_consent()
+        first_state = hashlib.sha256(b"race-callback-first-state").hexdigest()
+        self.assertTrue(self._call_as_executor(first_state))
+        self.conn.execute("RESET ROLE")
+        self.conn.execute("RELEASE SAVEPOINT test_case")
+        self.conn.commit()
+        self.conn.execute("SAVEPOINT test_case")
+        self._committed_for_concurrency = True
+
+        first_started = threading.Event()
+        first_result = []
+        first_errors = []
+
+        def revoke_after_callback():
+            conn = psycopg.connect(DATABASE_URL)
+            try:
+                conn.execute(f"SET ROLE {self.executor_role}")
+                first_started.set()
+                row = conn.execute(
+                    sql.SQL("""
+                        SELECT * FROM {}.kappa_record_gmail_processing_consent_for_session(
+                            %s,%s,'revoked'
+                        )
+                    """).format(sql.Identifier(self.schema)),
+                    (self.token_hash,self.tenant_id),
+                ).fetchone()
+                conn.commit()
+                first_result.append(row)
+            except Exception as exc:
+                first_errors.append(exc)
+                conn.rollback()
+            finally:
+                conn.close()
+
+        # Hold the same per-user lock. Callback completes while holding it;
+        # revocation must serialize after the callback transaction commits.
+        self.conn.execute(
+            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s,0))",
+            (str(self.user_id),),
+        )
+        revoke_thread = threading.Thread(target=revoke_after_callback,daemon=True)
+        revoke_thread.start()
+        self.assertTrue(first_started.wait(5))
+
+        self.conn.execute(f"SET ROLE {self.executor_role}")
+        first_completed = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                    %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                )
+            """).format(sql.Identifier(self.schema)),
+            (
+                first_state,
+                hashlib.sha256(b"race-callback-first-ticket").hexdigest(),
+                uuid.uuid4(),
+                "google-subject-race-first",
+                "race-first@gmail.com",
+                ["https://www.googleapis.com/auth/gmail.readonly"],
+                b"race-first-access-cipher",
+                b"race-first-refresh-cipher",
+            ),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertTrue(first_completed)
+        self.conn.commit()
+        self.conn.execute("SAVEPOINT test_case")
+        revoke_thread.join(10)
+        self.assertFalse(revoke_thread.is_alive())
+        self.assertEqual(first_errors,[])
+        self.assertEqual(first_result[0][0],"revoked")
+
+        # Re-grant and create another state. This time revocation commits while
+        # holding the lock; callback must wait, observe revoked, and invalidate
+        # the state without creating a connection or ticket.
+        self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash,self.tenant_id,"granted"),
+        )
+        second_state = hashlib.sha256(b"race-revoke-first-state").hexdigest()
+        self.assertTrue(self._call_as_executor(second_state))
+        self.conn.execute("RESET ROLE")
+        self.conn.commit()
+        self.conn.execute("SAVEPOINT test_case")
+
+        second_started = threading.Event()
+        second_result = []
+        second_errors = []
+
+        def complete_after_revocation():
+            conn = psycopg.connect(DATABASE_URL)
+            try:
+                conn.execute(f"SET ROLE {self.executor_role}")
+                second_started.set()
+                completed = conn.execute(
+                    sql.SQL("""
+                        SELECT {}.kappa_complete_google_gmail_oauth_for_state(
+                            %s,%s,%s,%s,%s,%s,%s,%s,NOW()+INTERVAL '1 hour',600
+                        )
+                    """).format(sql.Identifier(self.schema)),
+                    (
+                        second_state,
+                        hashlib.sha256(b"race-revoke-first-ticket").hexdigest(),
+                        uuid.uuid4(),
+                        "google-subject-race-second",
+                        "race-second@gmail.com",
+                        ["https://www.googleapis.com/auth/gmail.readonly"],
+                        b"race-second-access-cipher",
+                        b"race-second-refresh-cipher",
+                    ),
+                ).fetchone()[0]
+                conn.commit()
+                second_result.append(completed)
+            except Exception as exc:
+                second_errors.append(exc)
+                conn.rollback()
+            finally:
+                conn.close()
+
+        self.conn.execute(
+            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s,0))",
+            (str(self.user_id),),
+        )
+        callback_thread = threading.Thread(target=complete_after_revocation,daemon=True)
+        callback_thread.start()
+        self.assertTrue(second_started.wait(5))
+        self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash,self.tenant_id,"revoked"),
+        )
+        self.conn.commit()
+        self.conn.execute("SAVEPOINT test_case")
+        callback_thread.join(10)
+        self.assertFalse(callback_thread.is_alive())
+        self.assertEqual(second_errors,[])
+        self.assertEqual(second_result,[False])
+
+        consumed = self.conn.execute(
+            sql.SQL("SELECT consumed_at IS NOT NULL FROM {}.client_google_oauth_states WHERE state_hash=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (second_state,),
+        ).fetchone()[0]
+        self.assertTrue(consumed)
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.external_connections WHERE external_account_id='google-subject-race-second'").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.client_google_oauth_tickets WHERE ticket_hash=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (hashlib.sha256(b"race-revoke-first-ticket").hexdigest(),),
+            ).fetchone()[0],
+            0,
+        )
+
     def test_valid_session_creates_gmail_read_state_despite_forged_gucs(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"state-one").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
@@ -1765,6 +2059,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
 
 
     def test_reauthorization_without_new_refresh_token_preserves_existing_ciphertext(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"reauth-no-refresh-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
@@ -1797,6 +2092,7 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         self.assertEqual(row[3],b"refresh-cipher")
 
     def test_new_connection_without_refresh_token_is_rejected_atomically(self):
+        self._grant_gmail_processing_consent()
         state_hash = hashlib.sha256(b"new-no-refresh-state").hexdigest()
         self.assertTrue(self._call_as_executor(state_hash))
         self.conn.execute("RESET ROLE")
