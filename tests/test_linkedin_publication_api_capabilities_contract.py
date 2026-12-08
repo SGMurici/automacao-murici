@@ -56,6 +56,8 @@ class LinkedInPublicationApiCapabilityContractTests(unittest.TestCase):
         self.assertIn("FOREACH privilege_name IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES']", self.sql)
         self.assertIn("has effective column privilege", self.sql)
         self.assertIn("GRANT INSERT", self.sql)
+        self.assertIn("GRANT SELECT (id,tenant_id,requested_by_user_id,client_post_id,content_hash,\n              status,scheduled_for,linkedin_post_url,updated_at)", self.sql)
+        self.assertIn("GRANT UPDATE (updated_at) ON public.linkedin_publish_queue", self.sql)
         self.assertIn("TO kappa_oauth_capability_owner", self.sql)
         self.assertIn("GRANT USAGE,SELECT ON SEQUENCE", self.sql)
 
