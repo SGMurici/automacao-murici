@@ -52,17 +52,22 @@ The existing `automacao-murici-scheduler` Cron Job is not changed. Gmail would u
 
 `GET /api/v1/gmail/connections/{external_connection_id}/summary` returns only the aggregate summary for the active user/tenant with current processing consent. It does not return message content or identifiers.
 
-## Homologation role preparation (not executed)
+## Homologation role state (catalog verified 2026-12-08)
 
 Two no-secret SQL preparation scripts are maintained separately from the migrations:
 
 - `ops/homologation/provision_kappa_capability_roles.sql` creates the NOLOGIN/NOINHERIT, non-admin owner/executor roles required by the event, OTP-outbox, and OAuth capability migrations. It does not grant memberships or privileges.
-- `ops/homologation/provision_runtime_login_roles.sql` includes the dedicated `kappa_gmail_integrations_runtime_login` alongside the existing web/scheduler/OTP/analytics logins. It creates no password and grants no executor membership or table access.
-- `ops/homologation/grant_dedicated_worker_memberships.sql` is a separate, explicit release step. It normalizes OTP's existing executor membership to `INHERIT TRUE, SET FALSE, ADMIN FALSE` and grants the Gmail login only its Gmail executor membership. It is not run by CI or by the role-creation scripts.
+- `ops/homologation/provision_runtime_login_roles.sql` creates the non-admin web/scheduler/OTP/analytics/Gmail runtime login roles without passwords or table/function privileges.
+- `ops/homologation/grant_dedicated_worker_memberships.sql` is a separate release step; it is not run by CI or by the role-creation scripts.
 
-These scripts are for the disposable homologation branch named in their headers only. They have not been run.
-A read-only inspection of the disposable Neon branch `br-delicate-snow-b6qpdscm` found that the OTP runtime membership currently has `SET TRUE`, so the strict worker correctly rejects it. The branch is also missing the Gmail executor and runtime login. The Neon-managed `neondb_owner` membership on LOGIN roles is granted by `cloud_admin` with ADMIN TRUE and INHERIT/SET FALSE; the Gmail worker allows only this exact administrative exception and rejects any other member. No database changes were made.
- The event migration still requires an explicit membership reconciliation (including Neon-managed `neondb_owner/cloud_admin` membership exceptions) before application. After migrations and review, the Gmail login must receive only the Gmail executor membership with `INHERIT TRUE, SET FALSE, ADMIN FALSE`; no password or Render secret is created by these scripts.
+A read-only catalog inspection of the disposable Neon branch `br-delicate-snow-b6qpdscm` on 2026-12-08 confirms:
+- `kappa_gmail_integrations_runtime_login` inherits only `kappa_event_gmail_integrations_executor`, with `INHERIT TRUE, SET FALSE, ADMIN FALSE`.
+- `kappa_otp_worker_runtime_login` inherits only `kappa_otp_outbox_worker_executor`, with the same membership options.
+- The Gmail and OTP runtime logins have no direct table privileges; their executors also have no direct table privileges. The workers operate through their fixed SQL capabilities.
+- `kappa_web_runtime_login` and `kappa_scheduler_runtime_login` intentionally have no executor membership yet; their capability contracts remain a release gate.
+- The Neon-managed `neondb_owner` membership on LOGIN roles is granted by `cloud_admin` with ADMIN TRUE and INHERIT/SET FALSE; this is not inherited by the runtime processes.
+
+This catalog state verifies role setup on the disposable homologation branch only. It does not prove that Render has a service configured with either dedicated worker login. No Render service or runtime secret was created or inspected, and the effective production `DATABASE_URL` principal remains unverified.
 
 ## Privacy review
 
