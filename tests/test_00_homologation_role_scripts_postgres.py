@@ -112,6 +112,26 @@ class HomologationRoleScriptTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT unsafe_runtime_login")
         self.conn.execute("RELEASE SAVEPOINT unsafe_runtime_login")
 
+    def test_existing_runtime_login_with_direct_table_grant_is_rejected(self):
+        self.conn.execute("SAVEPOINT direct_privilege_runtime_login")
+        self.conn.execute(
+            "CREATE TEMP TABLE runtime_login_guard_probe(id integer)"
+        )
+        self.conn.execute(
+            "GRANT SELECT ON TABLE pg_temp.runtime_login_guard_probe "
+            "TO kappa_linkedin_publish_worker_runtime_login"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT direct_privilege_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT direct_privilege_runtime_login")
+
     def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
         activation = (
             ROOT / "ops" / "homologation"
