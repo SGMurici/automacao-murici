@@ -79,3 +79,29 @@ Create new forward-only SQL migration(s); do not rewrite historical migrations.
 - Review SQL function ownership, EXECUTE grants, RLS interaction, and absence of public/runtime access to legacy GUC capabilities.
 - Keep PR draft until tests and security review pass.
 - No production migration, real OAuth authorization, publication, merge, or deploy without separate explicit approval.
+
+
+## Implementation progress — 08/12/2026
+
+### OAuth/session-bound connection
+- Implemented in `migrations/0050_linkedin_session_bound_oauth_capabilities.sql` and `linkedin_oauth.py`.
+- Six SQL capabilities: create state from recent authenticated session; preflight state validity; atomic callback completion; one-time ticket consumption from session; metadata-only status; session-scoped revocation.
+- Flask routes registered in `app.py`: `/api/v1/linkedin/oauth/start`, `callback`, `complete`, `status`, `revoke`.
+- Callback uses LinkedIn token introspection for active status and exact scope allowlist, then verifies stable OIDC subject before storing encrypted token.
+- No programmatic refresh is assumed; expired access tokens require member reauthorization.
+
+### Tenant-aware text dispatch
+- Added `migrations/0051_linkedin_tenant_publication_worker.sql`, `linkedin_publish_capabilities.py`, and `linkedin_publish_worker.py`.
+- Queue records are bound to `requested_by_user_id`; a tenant worker can claim only due rows belonging to that member and an active LinkedIn connection in the same tenant.
+- Claim uses row locking with `SKIP LOCKED`; token read is a narrow capability bound to queue ID + lease token + exact connection.
+- Success/failure/retry/reauthorization finalizers require the current lease. Attempts are bounded at five.
+- Expired leases, network timeouts, provider 5xx, and success responses without a post ID become `incerto`; no automatic duplicate retry.
+- 429 is the only automatic provider retry path and uses bounded backoff.
+- Multiple active LinkedIn connections for a creator/tenant fail closed until a specific connection can be selected; after first claim, queue row stays bound to that connection.
+
+### Validation and deployment status
+- Static SQL contract tests and adapter/provider unit tests added.
+- Disposable PostgreSQL integration test now applies migrations 0050 and 0051 and covers OAuth + worker claim/token read/finalize/expired lease recovery. CI run(s) have been queued; the PostgreSQL integration gate is not yet confirmed green.
+- API queue writes now persist the creating user ID and idempotency replay is restricted to that same creator.
+- No Render environment variables, runtime DB role membership, production migration, OAuth account, real post, merge, or deployment changed.
+- Required deployment inputs to collect later: provision the NOLOGIN role `kappa_linkedin_publish_worker_executor`; grant the worker runtime login membership in that role only; set `LINKEDIN_CUSTOMER_REDIRECT_URI` to the exact HTTPS callback registered in LinkedIn Developer Portal; configure a separate background worker running `python linkedin_publish_worker.py`.
