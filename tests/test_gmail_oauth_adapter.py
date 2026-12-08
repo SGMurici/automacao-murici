@@ -161,6 +161,53 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         profile.assert_not_called()
         revoke.assert_called_once_with("ephemeral-refresh")
 
+    def test_callback_revokes_google_grant_when_persistence_fails_before_commit(self):
+        verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
+        read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
+
+        class FailingCursor(FakeCursor):
+            def execute(self, query, params=None):
+                raise RuntimeError("synthetic database failure before commit")
+
+        write_conn = FakeConnection(FailingCursor())
+        with patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]), \
+             patch.object(gmail_oauth, "_google_post_form", return_value={
+                 "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
+                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
+             }), \
+             patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"), \
+             patch.object(gmail_oauth, "_revoke_google_authorization_token") as revoke:
+            response = self.client.get(
+                "/api/v1/gmail/oauth/callback?state=" + ("h" * 43) + "&code=authorization-code"
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("grant temporário do Google foi revogado", response.get_json()["mensagem"])
+        self.assertFalse(write_conn.committed)
+        revoke.assert_called_once_with("ephemeral-refresh")
+
+    def test_callback_does_not_revoke_when_database_commit_outcome_is_ambiguous(self):
+        verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
+        read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
+
+        class AmbiguousCommitConnection(FakeConnection):
+            def commit(self):
+                raise RuntimeError("synthetic ambiguous commit failure")
+
+        write_conn = AmbiguousCommitConnection(FakeCursor(fetchone_values=[(True,)]))
+        with patch.object(gmail_oauth, "_db_connection", side_effect=[read_conn, write_conn]), \
+             patch.object(gmail_oauth, "_google_post_form", return_value={
+                 "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
+                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
+             }), \
+             patch.object(gmail_oauth, "_gmail_profile", return_value="customer@example.com"), \
+             patch.object(gmail_oauth, "_revoke_google_authorization_token") as revoke:
+            response = self.client.get(
+                "/api/v1/gmail/oauth/callback?state=" + ("i" * 43) + "&code=authorization-code"
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("resultado da conclusão OAuth", response.get_json()["mensagem"])
+        revoke.assert_not_called()
+
     def test_callback_stores_only_ciphertext_and_returns_one_time_ticket(self):
         verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
         read_cursor = FakeCursor(fetchone_values=[(verifier_cipher,)])
