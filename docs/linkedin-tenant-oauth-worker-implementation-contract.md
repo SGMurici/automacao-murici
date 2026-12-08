@@ -158,3 +158,21 @@ The revocation/read-token race is now addressed at the database authorization bo
 The documented product/security semantic is that revocation blocks new dispatch intents and future token reads; it does not guarantee cancellation of a publication whose dispatch intent was already committed or whose HTTP request is already in flight. If absolute cancellation is later required, that needs a stronger provider-side protocol and a separate product decision.
 
 A PostgreSQL regression case now covers revocation after intent acquisition; the existing case still covers revocation before token read. CI on PostgreSQL 16 and 18.7 is pending. No shared database or live LinkedIn connection was changed.
+
+
+### Worker database identity enforcement — 08/12/2026
+
+The worker entrypoint now requires LINKEDIN_WORKER_EXPECTED_LOGIN in addition to LINKEDIN_WORKER_DATABASE_URL and TOKEN_ENCRYPTION_KEY.
+
+Every newly opened worker connection:
+- explicitly executes SET ROLE kappa_linkedin_publish_worker_executor;
+- verifies session_user equals the configured expected LOGIN and current_user equals the dedicated NOLOGIN executor;
+- rejects LOGIN roles with SUPERUSER, CREATEDB, CREATEROLE, REPLICATION, or BYPASSRLS;
+- verifies the executor itself is NOLOGIN and has none of those administrative attributes;
+- requires a direct membership row with SET enabled and ADMIN disabled.
+
+Any missing membership, role mismatch, or unsafe role attribute fails closed before worker capabilities are called. The LOGIN receives no direct table or sequence grants; SQL capabilities remain the only data-access path.
+
+Added tests/test_linkedin_worker_database_identity.py for valid identity, wrong LOGIN, privileged LOGIN, unsafe executor, missing SET option, ADMIN membership, and missing expected LOGIN.
+
+Runtime provisioning remains a separate release gate: the actual LOGIN name must be supplied by the operator and granted direct membership in the NOLOGIN executor. No credentials, role membership, environment variables, Render service, or live database were changed. CI must validate this implementation on PostgreSQL 16 and 18.7 before the Draft PR can advance.
