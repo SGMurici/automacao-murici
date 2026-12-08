@@ -229,3 +229,17 @@ The worker retries only explicit HTTP 429 responses with bounded backoff. Networ
 `linkedin_publications_api.py` now calls these functions instead of directly querying `auth_sessions`, `tenant_memberships`, or `linkedin_publish_queue`. The Flask adapter supports a fixed, code-configured capability schema for isolated tests; production defaults to `public`.
 
 The PostgreSQL harness applies 0050, 0051 and 0052 and tests idempotent creation, same-tenant cross-member replay denial, cross-tenant session denial, tenant-scoped listing, API/worker function separation, SECURITY DEFINER ownership and absence of direct table privileges. No runtime role membership or production migration is provisioned by this migration.
+
+
+## 0053 — LinkedIn dispatch-intent serialization against revocation (Draft)
+
+`0053_linkedin_dispatch_intent_revocation_serialization.sql` closes the race between worker token retrieval and a concurrent session-bound connection revocation:
+
+- Token retrieval now locks the exact active LinkedIn connection row, validates the live queue lease and exact tenant/member/provider/scope binding, then records `dispatch_intent_at` before returning ciphertext.
+- The OAuth revocation capability updates that same connection row. PostgreSQL row-lock ordering therefore defines a clear boundary: revocation committed first means no token/intent is issued; dispatch intent committed first means that already-authorized request may finish.
+- The worker commits the token-read/intent transaction before making the provider HTTP request. It does not hold a database transaction or row lock across the network call.
+- A later revocation still clears the stored ciphertext and prevents future dispatch intents. It cannot reliably cancel a request whose dispatch intent was already committed or whose HTTP request is in flight; this is the explicit revocation semantic.
+- A new claim and a proven retryable 429 clear the previous intent marker so the next attempt must acquire a fresh one. Ambiguous outcomes retain the marker for reconciliation/audit.
+- The migration preserves the worker-only EXECUTE boundary and grants the capability owner only the additional queue-column SELECT/UPDATE needed for the marker.
+
+The PostgreSQL harness now applies 0053 after 0050–0052 and includes a regression case for revocation after dispatch intent, in addition to the existing case where revocation before token read blocks retrieval. CI must validate both PostgreSQL 16 and 18.7 before this change is considered proven. No shared database was modified.
