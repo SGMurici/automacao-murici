@@ -362,6 +362,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(state[0],"incerto")
         self.assertIsNotNone(state[1])
+        stale_finalize=self._as_worker(
+            sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"urn:li:share:late","https://www.linkedin.com/feed/update/urn:li:share:late"),
+        )
+        self.assertFalse(stale_finalize[0])
 
     def test_recent_authentication_is_required_to_start_oauth(self):
         s=self.schema
@@ -409,6 +414,51 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 ).format(s),(self.session_hash,self.other_tenant,self.ticket_hash)).fetchone()
         finally:
             self.conn.rollback()
+
+
+    def test_worker_never_claims_legacy_or_future_scheduled_rows(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-future','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES
+                (NULL,NULL,'Legacy','Legacy queue row',NOW()-INTERVAL '1 hour','agendado',0),
+                (%s,%s,'Future','Future tenant row',NOW()+INTERVAL '1 day','agendado',0)
+        """).format(s),(self.tenant,self.user))
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(claimed)
+
+    def test_revoked_session_cannot_start_linkedin_oauth(self):
+        s=self.schema
+        revoked_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at,revoked_at)
+            VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour',NOW())
+        """).format(s),(revoked_hash,self.user))
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        rejected=False
+        try:
+            self.conn.execute(sql.SQL(
+                "SELECT {}.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)"
+            ).format(s),(revoked_hash,self.tenant,hashlib.sha256(uuid.uuid4().bytes).hexdigest(),300))
+        except psycopg.Error:
+            rejected=True
+        finally:
+            self.conn.rollback()
+        self.assertTrue(rejected)
+
 
 
 if __name__ == "__main__":
