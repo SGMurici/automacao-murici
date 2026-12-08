@@ -224,6 +224,13 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         finally:
             self.conn.execute("RESET ROLE")
 
+    def _as_worker(self, query, params):
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
+        try:
+            return self.conn.execute(query, params).fetchone()
+        finally:
+            self.conn.execute("RESET ROLE")
+
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
         s = self.schema
         started = self._as_executor(
@@ -270,6 +277,92 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             "SELECT status,access_token_ciphertext FROM {}.external_connections WHERE id=%s"
         ).format(s),(connection_id,)).fetchone()
         self.assertEqual(row,("revoked",None))
+
+    def test_worker_claims_same_tenant_owner_and_finalizes_with_lease(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Test','Approved text content',NOW()-INTERVAL '1 minute',
+                    'aguardando_conexao',0)
+        """).format(s),(self.tenant,self.user))
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        queue_id=claimed[0]
+        self.assertEqual(claimed[1],self.tenant)
+        self.assertEqual(claimed[2],self.user)
+        self.assertEqual(claimed[3],connection_id)
+        token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertEqual(token[0],connection_id)
+        self.assertEqual(token[5],b"ciphertext")
+        finalized=self._as_worker(
+            sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"urn:li:share:123","https://www.linkedin.com/feed/update/urn:li:share:123"),
+        )
+        self.assertTrue(finalized[0])
+        status=self.conn.execute(
+            sql.SQL("SELECT status,linkedin_post_id FROM {}.linkedin_publish_queue WHERE id=%s").format(s),
+            (queue_id,),
+        ).fetchone()
+        self.assertEqual(status,("publicado","urn:li:share:123"))
+
+    def test_expired_worker_lease_becomes_uncertain_not_retryable(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-2','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Test','Approved text content',NOW()-INTERVAL '1 minute',
+                    'agendado',0) RETURNING id
+        """).format(s),(self.tenant,self.user))
+        queue_id=self.conn.execute("SELECT currval(pg_get_serial_sequence(%s,'id'))",
+                                   (f"{self.schema_name}.linkedin_publish_queue",)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertEqual(claimed[0],queue_id)
+        self.conn.execute(sql.SQL("""
+            UPDATE {}.linkedin_publish_queue
+               SET lease_expires_at=NOW()-INTERVAL '1 second'
+             WHERE id=%s
+        """).format(s),(queue_id,))
+        recovered=self._as_worker(
+            sql.SQL("SELECT {}.kappa_recover_expired_linkedin_publication_leases()").format(s),
+            (),
+        )
+        self.assertEqual(recovered[0],1)
+        state=self.conn.execute(
+            sql.SQL("SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s").format(s),
+            (queue_id,),
+        ).fetchone()
+        self.assertEqual(state[0],"incerto")
+        self.assertIsNotNone(state[1])
 
     def test_recent_authentication_is_required_to_start_oauth(self):
         s=self.schema
