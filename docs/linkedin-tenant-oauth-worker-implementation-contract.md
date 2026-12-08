@@ -99,6 +99,12 @@ Create new forward-only SQL migration(s); do not rewrite historical migrations.
 - 429 is the only automatic provider retry path and uses bounded backoff.
 - Multiple active LinkedIn connections for a creator/tenant fail closed until a specific connection can be selected; after first claim, queue row stays bound to that connection.
 
+### CI concurrency correction — 08/12/2026
+
+The backend workflow previously keyed concurrency only by repository and branch. Since the workflow listens to both `push` and `pull_request`, those event types shared one concurrency group and `cancel-in-progress: true` allowed one event to cancel the other. This explained the repeated cancelled runs; they were not test failures.
+
+Updated `.github/workflows/backend-tests.yml` so the concurrency key includes `github.event_name`. Push and PR validation now occupy separate groups; newer pushes can supersede older pushes without cancelling the PR gate. On HEAD `64a55fc0ede9c1318433f8efd23fa542a7d7e097`, both push run #48152562386 and PR run #48152578635 were observed queued simultaneously, with both PostgreSQL 16 and 18.7 jobs queued in each. This confirms the event groups no longer cancel each other at dispatch time; CI completion is still pending.
+
 ### Read-only Neon runtime/ACL inspection — 08/12/2026
 
 Identified the connected Neon project `Automação Murici` (`sweet-dust-48417314`) and inspected the production branch `br-young-field-b65u7hwg`, homologation branch `br-young-mountain-b64f99o8`, and grants-test branch `br-delicate-snow-b6qpdscm`. All queries were read-only.
