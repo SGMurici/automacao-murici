@@ -17,6 +17,7 @@ MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilitie
 WORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
 PUBLICATION_API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
 DISPATCH_INTENT_MIGRATION = ROOT / "migrations" / "0053_linkedin_dispatch_intent_revocation_serialization.sql"
+RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -200,6 +201,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         dispatch_intent_migration = dispatch_intent_migration.replace("public.", f'"{cls.schema_name}".')
         dispatch_intent_migration = dispatch_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(dispatch_intent_migration, prepare=False)
+        reconciliation_migration = RECONCILIATION_MIGRATION.read_text(encoding="utf-8")
+        reconciliation_migration = reconciliation_migration.replace("public.", f'"{cls.schema_name}".')
+        reconciliation_migration = reconciliation_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(reconciliation_migration, prepare=False)
         cls.conn.commit()
 
     @classmethod
@@ -882,6 +887,116 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             self.conn.rollback()
         self.assertTrue(rejected)
 
+
+
+    def _create_uncertain_queue_row(self, *, tenant=None, user=None):
+        s=self.schema
+        return self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,
+                 attempts,reconciliation_required_at,last_error_code,error_message)
+            VALUES (%s,%s,'Uncertain post','Approved text content',
+                    NOW()-INTERVAL '1 minute','incerto',1,NOW(),
+                    'linkedin_network_outcome_unknown','linkedin_network_outcome_unknown')
+            RETURNING id
+        """).format(s),(tenant or self.tenant,user or self.user)).fetchone()[0]
+
+    def test_uncertain_reconciliation_confirm_published_is_session_bound_and_audited(self):
+        s=self.schema
+        queue_id=self._create_uncertain_queue_row()
+        result=self._as_executor(
+            sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                %s,%s,%s,'confirm_published',%s,%s,%s)""").format(s),
+            (self.session_hash,self.tenant,queue_id,"urn:li:share:confirmed",
+             "https://www.linkedin.com/feed/update/urn:li:share:confirmed",
+             "Verified post visible in the member profile"),
+        )
+        self.assertEqual(result,(True,True,"publicado"))
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,linkedin_post_id,linkedin_post_url,reconciliation_required_at
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state,("publicado","urn:li:share:confirmed",
+            "https://www.linkedin.com/feed/update/urn:li:share:confirmed",None))
+        audit=self.conn.execute(sql.SQL("""
+            SELECT tenant_id,actor_user_id,decision,linkedin_post_id,evidence_note
+              FROM {}.linkedin_publication_reconciliation_audit WHERE queue_id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(audit,(self.tenant,self.user,"confirm_published",
+            "urn:li:share:confirmed","Verified post visible in the member profile"))
+
+    def test_uncertain_reconciliation_close_never_requeues(self):
+        s=self.schema
+        queue_id=self._create_uncertain_queue_row()
+        result=self._as_executor(
+            sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                %s,%s,%s,'close_not_published',NULL,NULL,%s)""").format(s),
+            (self.session_hash,self.tenant,queue_id,
+             "Checked member profile and confirmed no post exists"),
+        )
+        self.assertEqual(result,(True,True,"falhou"))
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,reconciliation_required_at,scheduled_for,last_error_code
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state[0],"falhou")
+        self.assertIsNone(state[1])
+        self.assertEqual(state[3],"reconciliation_closed_not_published")
+        self.assertEqual(self.conn.execute(sql.SQL("""
+            SELECT count(*) FROM {}.linkedin_publication_reconciliation_audit
+             WHERE queue_id=%s
+        """).format(s),(queue_id,)).fetchone()[0],1)
+
+    def test_uncertain_reconciliation_denies_cross_tenant_and_replay(self):
+        s=self.schema
+        queue_id=self._create_uncertain_queue_row()
+        denied=self._as_executor(
+            sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                %s,%s,%s,'close_not_published',NULL,NULL,%s)""").format(s),
+            (self.session_hash,self.other_tenant,queue_id,
+             "Unauthorized tenant attempt rejected"),
+        )
+        self.assertEqual(denied,(False,False,None))
+        accepted=self._as_executor(
+            sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                %s,%s,%s,'close_not_published',NULL,NULL,%s)""").format(s),
+            (self.session_hash,self.tenant,queue_id,
+             "Checked member profile and confirmed no post exists"),
+        )
+        self.assertEqual(accepted,(True,True,"falhou"))
+        replay=self._as_executor(
+            sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                %s,%s,%s,'close_not_published',NULL,NULL,%s)""").format(s),
+            (self.session_hash,self.tenant,queue_id,
+             "Repeated resolution must not be accepted"),
+        )
+        self.assertEqual(replay,(True,False,None))
+        self.assertEqual(self.conn.execute(sql.SQL("""
+            SELECT count(*) FROM {}.linkedin_publication_reconciliation_audit WHERE queue_id=%s
+        """).format(s),(queue_id,)).fetchone()[0],1)
+
+    def test_uncertain_reconciliation_rejects_invalid_decision_and_audit_mutation(self):
+        s=self.schema
+        queue_id=self._create_uncertain_queue_row()
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        try:
+            with self.assertRaises(psycopg.Error):
+                self.conn.execute(sql.SQL("""
+                    SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                        %s,%s,%s,NULL,NULL,NULL,%s)
+                """).format(s),(self.session_hash,self.tenant,queue_id,
+                    "Invalid decision must not mutate state"))
+        finally:
+            self.conn.rollback()
+        # API executor has EXECUTE but no direct audit table privileges.
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        try:
+            with self.assertRaises(psycopg.Error):
+                self.conn.execute(sql.SQL(
+                    "SELECT * FROM {}.linkedin_publication_reconciliation_audit"
+                ).format(s))
+        finally:
+            self.conn.rollback()
 
 
 if __name__ == "__main__":
