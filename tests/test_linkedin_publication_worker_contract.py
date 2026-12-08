@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = (ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql").read_text(encoding="utf-8")
 WORKER = (ROOT / "linkedin_publish_worker.py").read_text(encoding="utf-8")
+RECOVERY_MIGRATION = (ROOT / "migrations" / "0055_linkedin_pre_dispatch_lease_recovery.sql").read_text(encoding="utf-8")
 
 
 class LinkedInPublicationWorkerContractTests(unittest.TestCase):
@@ -42,12 +43,13 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         ):
             self.assertIn(expected, read)
 
-    def test_expired_processing_lease_becomes_uncertain_not_automatically_retried(self):
-        recover = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_recover_expired_linkedin_publication_leases", 1)[1]
-        self.assertIn("status='incerto'", recover)
-        self.assertIn("reconciliation_required_at=pg_catalog.now()", recover)
-        self.assertIn("lease_expired_outcome_unknown", recover)
-        self.assertNotIn("status='agendado'", recover)
+    def test_expired_lease_recovery_distinguishes_pre_dispatch_from_post_dispatch(self):
+        self.assertIn("WHEN q.dispatch_intent_at IS NULL THEN 'agendado'", RECOVERY_MIGRATION)
+        self.assertIn("ELSE 'incerto'", RECOVERY_MIGRATION)
+        self.assertIn("GREATEST(q.attempts-1,0)", RECOVERY_MIGRATION)
+        self.assertIn("INTERVAL '30 seconds'", RECOVERY_MIGRATION)
+        self.assertIn("lease_expired_outcome_unknown", RECOVERY_MIGRATION)
+        self.assertIn("test_expired_pre_dispatch_lease_is_safely_requeued_without_consuming_attempt", (ROOT / "tests" / "test_linkedin_session_bound_oauth_postgres.py").read_text(encoding="utf-8"))
 
     def test_worker_never_uses_legacy_global_credential_or_retries_ambiguous_post(self):
         self.assertNotIn("PUBLISH_SECRET", WORKER)
@@ -72,6 +74,12 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC,kappa_api_oauth_executor", MIGRATION)
         self.assertNotIn("ON public.linkedin_publish_queue TO kappa_linkedin_publish_worker_executor", MIGRATION)
         self.assertNotIn("ON public.external_connections TO kappa_linkedin_publish_worker_executor", MIGRATION)
+
+    def test_worker_validates_encryption_key_and_api_version_before_claim(self):
+        process = WORKER.split("def process_one(", 1)[1]
+        process = process.split("def run_forever(", 1)[0]
+        self.assertLess(process.index("cipher = _fernet(token_encryption_key)"), process.index("capabilities.claim_one"))
+        self.assertLess(process.index("fullmatch(r\"[0-9]{6}\""), process.index("capabilities.claim_one"))
 
 
 if __name__ == "__main__":
