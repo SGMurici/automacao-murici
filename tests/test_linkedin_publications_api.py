@@ -131,7 +131,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
         )
         self.assertEqual(first.status_code, 201)
-        self.assertTrue(first.get_json()["created"])
+        self.assertTrue(first.get_json()["created"])\n        self.assertEqual(first.get_json()["queue_status"], "aguardando_conexao")
         self.assertEqual(second.status_code, 200)
         self.assertFalse(second.get_json()["created"])
         self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
