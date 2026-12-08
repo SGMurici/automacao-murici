@@ -242,3 +242,10 @@ Decision for this delivery: retain the existing dependency chain. The expected s
 ### Calendar-aware LinkedIn API version validation — 08/12/2026
 
 The worker validates `LINKEDIN_API_VERSION` before lease recovery or queue claim. Validation now requires the exact `YYYYMM` shape **and** a calendar month from `01` through `12`; values such as `202600` and `202613` fail closed before any queue attempt is consumed. Regression coverage includes malformed strings, invalid months, and a valid month.
+
+
+### Explicit LinkedIn API version required at worker startup — 08/12/2026
+
+The worker no longer silently falls back to a hard-coded `202608` API version when `LINKEDIN_API_VERSION` is missing. Startup now requires the environment variable and validates the exact `YYYYMM` shape with month 01–12 before entering the polling loop. Direct `process_one` calls also fail before lease recovery or queue claim when neither an explicit argument nor the environment variable is supplied.
+
+This prevents a deployment with incomplete configuration from appearing healthy while using an implicit API version. Orchestration, startup identity, and static contract tests cover missing values, malformed values, invalid calendar months, and a valid explicit version.
