@@ -33,6 +33,7 @@ RUNTIME_ROLE_NAMES = (
     "kappa_otp_worker_runtime_login",
     "kappa_analytics_runtime_login",
     "kappa_gmail_integrations_runtime_login",
+    "kappa_linkedin_publish_worker_runtime_login",
 )
 ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 
