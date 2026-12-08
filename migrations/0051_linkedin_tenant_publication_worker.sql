@@ -320,6 +320,7 @@ GRANT SELECT (id,tenant_id,requested_by_user_id,external_connection_id,title,con
 GRANT USAGE ON SCHEMA public TO kappa_linkedin_publish_worker_executor;\n\nGRANT SELECT (id,user_id,tenant_id,provider,external_account_id,granted_scopes,
               access_token_ciphertext,token_expires_at,status,connection_purpose,updated_at)
     ON public.external_connections TO kappa_oauth_capability_owner;
+GRANT UPDATE (status,updated_at) ON public.external_connections TO kappa_oauth_capability_owner;
 
 -- Transfer ownership before asserting the final ACL/owner invariant.
 DO $
