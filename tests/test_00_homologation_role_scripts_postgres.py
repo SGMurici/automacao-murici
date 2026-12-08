@@ -13,7 +13,7 @@ SCRIPTS = (
     ROOT / "ops" / "homologation" / "provision_kappa_capability_roles.sql",
     ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql",
 )
-ROLE_NAMES = (
+CAPABILITY_ROLE_NAMES = (
     "kappa_event_capability_owner",
     "kappa_event_worker_executor",
     "kappa_event_push_notifications_executor",
@@ -25,12 +25,16 @@ ROLE_NAMES = (
     "kappa_otp_outbox_worker_executor",
     "kappa_oauth_capability_owner",
     "kappa_api_oauth_executor",
+    "kappa_linkedin_publish_worker_executor",
+)
+RUNTIME_ROLE_NAMES = (
     "kappa_web_runtime_login",
     "kappa_scheduler_runtime_login",
     "kappa_otp_worker_runtime_login",
     "kappa_analytics_runtime_login",
     "kappa_gmail_integrations_runtime_login",
 )
+ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
@@ -68,9 +72,9 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "SELECT rolname,rolcanlogin,rolinherit,rolsuper,rolcreatedb,"
             "rolcreaterole,rolreplication,rolbypassrls "
             "FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
-            (list(ROLE_NAMES[:11]),),
+            (list(CAPABILITY_ROLE_NAMES),),
         ).fetchall()
-        self.assertEqual(len(rows), 11)
+        self.assertEqual(len(rows), len(CAPABILITY_ROLE_NAMES))
         for row in rows:
             with self.subTest(role=row[0]):
                 self.assertEqual(row[1:], (False, False, False, False, False, False, False))
@@ -82,9 +86,9 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid) "
             "FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_authid a ON a.oid=r.oid "
             "WHERE r.rolname = ANY(%s)",
-            (list(ROLE_NAMES[11:]),),
+            (list(RUNTIME_ROLE_NAMES),),
         ).fetchall()
-        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(rows), len(RUNTIME_ROLE_NAMES))
         for row in rows:
             with self.subTest(role=row[0]):
                 self.assertEqual(row[1:8], (True, True, False, False, False, False, False))
