@@ -82,6 +82,22 @@ BEGIN
            AND q.reconciliation_required_at IS NULL
            AND q.attempts<5
            AND c.access_token_ciphertext IS NOT NULL
+           AND (
+                (q.external_connection_id IS NOT NULL AND c.id=q.external_connection_id)
+                OR (
+                    q.external_connection_id IS NULL
+                    AND (
+                        SELECT pg_catalog.count(*)
+                          FROM public.external_connections AS c2
+                         WHERE c2.user_id=q.requested_by_user_id
+                           AND c2.tenant_id=q.tenant_id
+                           AND c2.provider='linkedin'
+                           AND c2.connection_purpose IS NULL
+                           AND c2.status='active'
+                           AND c2.access_token_ciphertext IS NOT NULL
+                    )=1
+                )
+           )
          ORDER BY q.scheduled_for,q.id
          FOR UPDATE OF q SKIP LOCKED
          LIMIT 1
@@ -244,7 +260,7 @@ BEGIN
     RETURNING c.id INTO v_connection_id;
     IF v_connection_id IS NULL THEN RETURN false; END IF;
     UPDATE public.linkedin_publish_queue AS q
-       SET status='aguardando_conexao',external_connection_id=NULL,
+       SET status='aguardando_conexao',
            last_error_code='reauthorization_required',
            error_message='reauthorization_required',
            lease_token=NULL,lease_expires_at=NULL,locked_at=NULL,updated_at=pg_catalog.now()
