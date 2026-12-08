@@ -244,5 +244,4 @@ BEGIN
         REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
         EXECUTE pg_catalog.format('REVOKE kappa_oauth_capability_owner FROM %I',CURRENT_USER);
     END IF;
-END;
-$;
+END;$$;
