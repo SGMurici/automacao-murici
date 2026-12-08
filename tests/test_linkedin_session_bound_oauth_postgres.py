@@ -18,6 +18,7 @@ WORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worke
 PUBLICATION_API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
 DISPATCH_INTENT_MIGRATION = ROOT / "migrations" / "0053_linkedin_dispatch_intent_revocation_serialization.sql"
 RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
+LEASE_RECOVERY_MIGRATION = ROOT / "migrations" / "0055_linkedin_pre_dispatch_lease_recovery.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -205,6 +206,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         reconciliation_migration = reconciliation_migration.replace("public.", f'"{cls.schema_name}".')
         reconciliation_migration = reconciliation_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(reconciliation_migration, prepare=False)
+        lease_recovery_migration = LEASE_RECOVERY_MIGRATION.read_text(encoding="utf-8")
+        lease_recovery_migration = lease_recovery_migration.replace("public.", f'"{cls.schema_name}".')
+        lease_recovery_migration = lease_recovery_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(lease_recovery_migration, prepare=False)
         cls.conn.commit()
 
     @classmethod
@@ -779,14 +784,14 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertIsNone(token_after_revoke)
 
-    def test_expired_worker_lease_becomes_uncertain_not_retryable(self):
+    def test_expired_pre_dispatch_lease_is_safely_requeued_without_consuming_attempt(self):
         s=self.schema
         connection_id=uuid.uuid4()
         self.conn.execute(sql.SQL("""
             INSERT INTO {}.external_connections
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
-            VALUES (%s,%s,%s,'linkedin','member-subject-2','Test account',
+            VALUES (%s,%s,%s,'linkedin','member-subject-pre-dispatch','Test account',
                     ARRAY['email','openid','profile','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
@@ -812,12 +817,70 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (),
         )
         self.assertEqual(recovered[0],1)
-        state=self.conn.execute(
-            sql.SQL("SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s").format(s),
-            (queue_id,),
-        ).fetchone()
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,reconciliation_required_at,attempts,dispatch_intent_at,
+                   scheduled_for,last_error_code
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state[0],"agendado")
+        self.assertIsNone(state[1])
+        self.assertEqual(state[2],0)
+        self.assertIsNone(state[3])
+        self.assertGreater(state[4],datetime.now(timezone.utc))
+        self.assertEqual(state[5],"worker_interrupted_before_dispatch")
+        stale_finalize=self._as_worker(
+            sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"urn:li:share:late","https://www.linkedin.com/feed/update/urn:li:share:late"),
+        )
+        self.assertFalse(stale_finalize[0])
+
+    def test_expired_post_dispatch_lease_becomes_uncertain_not_retryable(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-post-dispatch','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Test','Approved text content',NOW()-INTERVAL '1 minute',
+                    'agendado',0) RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertEqual(claimed[0],queue_id)
+        token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNotNone(token)
+        self.conn.commit()
+        self.conn.execute(sql.SQL("""
+            UPDATE {}.linkedin_publish_queue
+               SET lease_expires_at=NOW()-INTERVAL '1 second'
+             WHERE id=%s
+        """).format(s),(queue_id,))
+        recovered=self._as_worker(
+            sql.SQL("SELECT {}.kappa_recover_expired_linkedin_publication_leases()").format(s),
+            (),
+        )
+        self.assertEqual(recovered[0],1)
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,reconciliation_required_at,attempts,dispatch_intent_at
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
         self.assertEqual(state[0],"incerto")
         self.assertIsNotNone(state[1])
+        self.assertEqual(state[2],1)
+        self.assertIsNotNone(state[3])
         stale_finalize=self._as_worker(
             sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
             (queue_id,lease,"urn:li:share:late","https://www.linkedin.com/feed/update/urn:li:share:late"),
