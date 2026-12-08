@@ -101,6 +101,7 @@ Create new forward-only SQL migration(s); do not rewrite historical migrations.
 
 ### Validation and deployment status
 - Static SQL contract tests and adapter/provider unit tests added.
+- All credential-bearing LinkedIn OAuth, introspection, userinfo, and publication HTTP requests reject redirects; this prevents forwarding bearer tokens, authorization codes, or client secrets to redirect targets. Dedicated redirect-policy, OAuth adapter, worker-provider, and static contract regression tests cover the fail-closed behavior.
 - Disposable PostgreSQL integration test now applies migrations 0050 and 0051 and covers OAuth + worker claim/token read/finalize/expired lease recovery. CI run(s) have been queued; the PostgreSQL integration gate is not yet confirmed green.
 - API queue writes now persist the creating user ID and idempotency replay is restricted to that same creator.
 - No Render environment variables, runtime DB role membership, production migration, OAuth account, real post, merge, or deployment changed.
