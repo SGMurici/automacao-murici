@@ -248,7 +248,9 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     "SELECT {}.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)"
                 ).format(s),(stale_hash,self.tenant,hashlib.sha256(uuid.uuid4().bytes).hexdigest(),300))
         finally:
-            self.conn.execute("RESET ROLE")
+            # An expected SQL exception aborts the current transaction; rollback
+            # also resets SET ROLE before the next test.
+            self.conn.rollback()
 
     def test_cross_tenant_session_cannot_consume_completion_ticket(self):
         s=self.schema
@@ -277,7 +279,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     "SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)"
                 ).format(s),(self.session_hash,self.other_tenant,self.ticket_hash)).fetchone()
         finally:
-            self.conn.execute("RESET ROLE")
+            self.conn.rollback()
 
 
 if __name__ == "__main__":
