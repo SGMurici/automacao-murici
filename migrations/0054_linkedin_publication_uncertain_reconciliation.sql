@@ -36,6 +36,7 @@ CREATE TABLE public.linkedin_publication_reconciliation_audit (
             AND linkedin_post_url IS NOT NULL
             AND pg_catalog.length(linkedin_post_url) BETWEEN 1 AND 2048
             AND linkedin_post_url ~ '^https://(www\.)?linkedin\.com/(feed/update/|posts/)[^/[:space:]?#]'
+            AND linkedin_post_url !~ '^https://(www\.)?linkedin\.com/(feed/update/|posts/)(\.|\.\.)(/|[?#]|$)'
         )
         OR
         (decision='close_not_published'
@@ -114,6 +115,7 @@ BEGIN
            OR p_linkedin_post_url IS NULL
            OR pg_catalog.length(p_linkedin_post_url) NOT BETWEEN 1 AND 2048
            OR p_linkedin_post_url !~ '^https://(www\.)?linkedin\.com/(feed/update/|posts/)[^/[:space:]?#]'
+           OR p_linkedin_post_url ~ '^https://(www\.)?linkedin\.com/(feed/update/|posts/)(\.|\.\.)(/|[?#]|$)'
            OR p_linkedin_post_url ~ '[[:space:]]'
         THEN RAISE EXCEPTION 'A valid LinkedIn post identifier and URL are required'; END IF;
     ELSIF p_linkedin_post_id IS NOT NULL OR p_linkedin_post_url IS NOT NULL THEN
