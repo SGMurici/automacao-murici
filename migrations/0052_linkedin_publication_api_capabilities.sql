@@ -197,7 +197,7 @@ END;
 $$;
 
 DO $
-DECLARE is_superuser boolean; runtime_role text;
+DECLARE is_superuser boolean; runtime_role text; table_name text; column_name text;
 BEGIN
     FOREACH runtime_role IN ARRAY ARRAY[
         'kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor'
@@ -214,24 +214,37 @@ BEGIN
            OR pg_catalog.has_sequence_privilege(runtime_role,'public.linkedin_publish_queue_id_seq','SELECT')
            OR pg_catalog.has_sequence_privilege(runtime_role,'public.linkedin_publish_queue_id_seq','UPDATE')
         THEN RAISE EXCEPTION 'LinkedIn runtime executor has direct table/sequence privileges: %',runtime_role; END IF;
-    END LOOP;
 
-    IF EXISTS (
-        SELECT 1
-          FROM pg_catalog.pg_attribute a
-          JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
-          JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-          CROSS JOIN LATERAL pg_catalog.aclexplode(
-              COALESCE(a.attacl,ARRAY[]::pg_catalog.aclitem[])
-          ) acl
-         WHERE n.nspname='public'
-           AND c.relname IN ('linkedin_publish_queue','external_connections')
-           AND a.attnum>0 AND NOT a.attisdropped
-           AND acl.grantee IN (
-               SELECT oid FROM pg_catalog.pg_roles
-                WHERE rolname IN ('kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor')
-           )
-    ) THEN RAISE EXCEPTION 'LinkedIn runtime executor has column-level table privileges'; END IF;
+        FOREACH table_name IN ARRAY ARRAY['linkedin_publish_queue','external_connections'] LOOP
+            FOR column_name IN
+                SELECT a.attname
+                  FROM pg_catalog.pg_attribute a
+                  JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                 WHERE n.nspname='public' AND c.relname=table_name
+                   AND a.attnum>0 AND NOT a.attisdropped
+            LOOP
+                IF pg_catalog.has_any_column_privilege(
+                    runtime_role,pg_catalog.format('public.%I',table_name),
+                    'SELECT'
+                ) AND EXISTS (
+                    SELECT 1
+                      FROM pg_catalog.pg_attribute a
+                     WHERE a.attrelid=pg_catalog.to_regclass(
+                               pg_catalog.format('public.%I',table_name)
+                           )
+                       AND a.attname=column_name
+                       AND pg_catalog.has_column_privilege(
+                           runtime_role,
+                           pg_catalog.format('public.%I',table_name),
+                           column_name,'SELECT'
+                       )
+                ) THEN
+                    RAISE EXCEPTION 'LinkedIn runtime executor has effective column SELECT privilege: %.%.%',runtime_role,table_name,column_name;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END LOOP;
 
     SELECT rolsuper INTO is_superuser
       FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
