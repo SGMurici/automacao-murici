@@ -208,12 +208,13 @@ ALTER FUNCTION public.kappa_resolve_linkedin_publication_uncertain_for_session(
     text,uuid,bigint,text,text,text,text
 ) OWNER TO kappa_oauth_capability_owner;
 
-DO $$
+DO $
 DECLARE
     f regprocedure := 'public.kappa_resolve_linkedin_publication_uncertain_for_session(text,uuid,bigint,text,text,text,text)'::regprocedure;
     v_owner text;
     v_config text[];
     v_secdef boolean;
+    runtime_role text;
 BEGIN
     SELECT pg_catalog.pg_get_userbyid(p.proowner),p.proconfig,p.prosecdef
       INTO v_owner,v_config,v_secdef
@@ -231,11 +232,27 @@ BEGIN
             WHERE p.oid=f AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
        )
     THEN RAISE EXCEPTION 'LinkedIn reconciliation capability ACL/owner invariant failed'; END IF;
-    IF pg_catalog.has_table_privilege('kappa_api_oauth_executor',
-        'public.linkedin_publication_reconciliation_audit','INSERT')
-       OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor',
-        'public.linkedin_publication_reconciliation_audit','SELECT')
-    THEN RAISE EXCEPTION 'LinkedIn reconciliation runtime has direct audit-table access'; END IF;
+    FOREACH runtime_role IN ARRAY ARRAY[
+        'kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor'
+    ] LOOP
+        IF pg_catalog.has_table_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit','SELECT')
+           OR pg_catalog.has_table_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit','INSERT')
+           OR pg_catalog.has_table_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit','UPDATE')
+           OR pg_catalog.has_table_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit','DELETE')
+           OR pg_catalog.has_table_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit','TRUNCATE')
+           OR pg_catalog.has_sequence_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit_id_seq','USAGE')
+           OR pg_catalog.has_sequence_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit_id_seq','SELECT')
+           OR pg_catalog.has_sequence_privilege(runtime_role,
+                'public.linkedin_publication_reconciliation_audit_id_seq','UPDATE')
+        THEN RAISE EXCEPTION 'LinkedIn reconciliation runtime has direct audit-table/sequence access: %',runtime_role; END IF;
+    END LOOP;
 END;
 $$;
 
