@@ -1,4 +1,4 @@
-"""Regression contract for safe cross-event GitHub Actions serialization."""
+"""Regression contract for single authoritative PR validation runs."""
 from pathlib import Path
 import re
 import unittest
@@ -9,7 +9,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "backend-tests.yml"
 
 
 class BackendWorkflowConcurrencyContractTests(unittest.TestCase):
-    def test_push_and_pull_request_share_group_without_cancelling_active_run(self):
+    def test_feature_branch_validation_runs_once_per_pull_request_update(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         match = re.search(
             r"(?ms)^concurrency:\s*\n\s*group:\s*(.+?)\n\s*cancel-in-progress:\s*(\w+)",
@@ -20,7 +20,9 @@ class BackendWorkflowConcurrencyContractTests(unittest.TestCase):
         self.assertNotIn("github.event_name", group)
         self.assertIn("github.event.pull_request.head.repo.full_name || github.repository", group)
         self.assertIn("github.event.pull_request.head.ref || github.ref_name", group)
-        self.assertEqual(cancel, "false")
+        self.assertEqual(cancel, "true")
+        self.assertNotRegex(source, r"(?m)^\s*push:\s*$")
+        self.assertIn("pull_request:", source)
 
 
 if __name__ == "__main__":
