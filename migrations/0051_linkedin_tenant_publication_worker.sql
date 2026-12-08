@@ -248,7 +248,7 @@ DECLARE v_connection_id uuid;
 BEGIN
     IF p_queue_id IS NULL OR p_queue_id<1 OR p_lease_token IS NULL THEN RETURN false; END IF;
     UPDATE public.external_connections AS c
-       SET status='reauthorization_required',updated_at=pg_catalog.now()
+       SET status='reauthorization_required',access_token_ciphertext=NULL,updated_at=pg_catalog.now()
       FROM public.linkedin_publish_queue AS q
      WHERE q.id=p_queue_id AND q.tenant_id IS NOT NULL
        AND q.status='processando' AND q.lease_token=p_lease_token
