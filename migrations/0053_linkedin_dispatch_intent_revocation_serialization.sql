@@ -38,7 +38,7 @@ BEGIN
        AND q.tenant_id IS NOT NULL
        AND q.status='processando'
        AND q.lease_token=p_lease_token
-       AND q.lease_expires_at>pg_catalog.now()
+       AND q.lease_expires_at>pg_catalog.clock_timestamp()
        AND q.reconciliation_required_at IS NULL
        AND c.provider='linkedin'
        AND c.connection_purpose IS NULL
@@ -50,12 +50,12 @@ BEGIN
     IF NOT FOUND THEN RETURN; END IF;
 
     UPDATE public.linkedin_publish_queue AS q
-       SET dispatch_intent_at=pg_catalog.now(),updated_at=pg_catalog.now()
+       SET dispatch_intent_at=pg_catalog.clock_timestamp(),updated_at=pg_catalog.now()
      WHERE q.id=p_queue_id
        AND q.tenant_id IS NOT NULL
        AND q.status='processando'
        AND q.lease_token=p_lease_token
-       AND q.lease_expires_at>pg_catalog.now()
+       AND q.lease_expires_at>pg_catalog.clock_timestamp()
        AND q.reconciliation_required_at IS NULL;
     IF NOT FOUND THEN RETURN; END IF;
 
@@ -71,7 +71,7 @@ BEGIN
        AND q.tenant_id IS NOT NULL
        AND q.status='processando'
        AND q.lease_token=p_lease_token
-       AND q.lease_expires_at>pg_catalog.now()
+       AND q.lease_expires_at>pg_catalog.clock_timestamp()
        AND q.dispatch_intent_at IS NOT NULL
        AND q.reconciliation_required_at IS NULL
        AND c.provider='linkedin'
