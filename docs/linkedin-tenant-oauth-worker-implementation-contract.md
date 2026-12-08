@@ -99,6 +99,26 @@ Create new forward-only SQL migration(s); do not rewrite historical migrations.
 - 429 is the only automatic provider retry path and uses bounded backoff.
 - Multiple active LinkedIn connections for a creator/tenant fail closed until a specific connection can be selected; after first claim, queue row stays bound to that connection.
 
+### Read-only Neon runtime/ACL inspection — 08/12/2026
+
+Identified the connected Neon project `Automação Murici` (`sweet-dust-48417314`) and inspected the production branch `br-young-field-b65u7hwg`, homologation branch `br-young-mountain-b64f99o8`, and grants-test branch `br-delicate-snow-b6qpdscm`. All queries were read-only.
+
+Observed facts:
+- Production branch currently exposes `linkedin_publish_queue` among the inspected LinkedIn tables; `external_connections`, OAuth state/ticket tables, and the capability roles queried were absent. The new OAuth/worker migrations are not installed there.
+- Homologation and grants-test branches contain the existing queue, connection, OAuth state, and ticket tables, but migrations 0050/0051 are not present. Existing tables have RLS disabled and zero policies.
+- On the grants-test branch, direct table privilege checks for `kappa_web_runtime_login`, `kappa_scheduler_runtime_login`, `kappa_api_oauth_executor`, and `kappa_oauth_capability_owner` returned false for SELECT/INSERT/UPDATE on the queue and SELECT/UPDATE on external connections. Table ACLs showed ownership-level privileges only.
+- `kappa_api_oauth_executor` and `kappa_oauth_capability_owner` exist as NOLOGIN, NOINHERIT, non-superuser, non-BYPASSRLS roles; their existing LinkedIn functions are SECURITY DEFINER, owned by the capability owner, pinned to `search_path=pg_catalog`, and executable only by the API executor/owner as applicable.
+- The grants-test branch has no `kappa_linkedin_publish_worker_executor` role. The web runtime login is not a member of `kappa_api_oauth_executor`; the scheduler runtime login is not a member either. This means the API runtime-role membership and dedicated worker executor/login must be provisioned and validated before the new endpoints/worker can run under least privilege.
+- RLS is currently off on these tables. Because runtime roles have no direct table grants and the design uses narrow SECURITY DEFINER capabilities, do not enable RLS mechanically: first design/test policies compatible with the capability owner, otherwise the capabilities themselves may lose access. Keep direct table grants absent.
+
+Deployment gates:
+1. Provision the dedicated NOLOGIN worker executor and a separate LOGIN principal with membership only in that executor; no web app credential reuse.
+2. Ensure the actual web runtime LOGIN role has membership in `kappa_api_oauth_executor` (and no direct table grants), then test function EXECUTE and direct table denial.
+3. Apply 0050/0051 only on an approved homologation branch after CI passes; verify role ownership, function ACLs, runtime membership, table ACLs, and resulting queue behavior before any production migration.
+4. Decide whether RLS is required as additional defense-in-depth only after policy design and a test branch exercise.
+
+No Neon writes, branch creation, role changes, migration application, or production changes were made.
+
 ### Validation and deployment status
 - Static SQL contract tests and adapter/provider unit tests added.
 - All credential-bearing LinkedIn OAuth, introspection, userinfo, and publication HTTP requests reject redirects; this prevents forwarding bearer tokens, authorization codes, or client secrets to redirect targets. Dedicated redirect-policy, OAuth adapter, worker-provider, and static contract regression tests cover the fail-closed behavior.
