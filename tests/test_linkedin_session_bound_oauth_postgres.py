@@ -390,7 +390,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 )
         api_functions = (
             ("kappa_create_linkedin_publication_for_session",
-             "text,uuid,uuid,text,integer,text,text,timestamp with time zone"),
+             "text,uuid,uuid,text,integer,text,text,timestamptz"),
             ("kappa_list_linkedin_publications_for_session","text,uuid,integer"),
         )
         for name,signature in api_functions:
