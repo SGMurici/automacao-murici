@@ -34,7 +34,6 @@ from linkedin_publications_api import create_linkedin_publications_blueprint
 app = Flask(__name__)
 
 app.register_blueprint(gmail_oauth_bp)
-app.register_blueprint(create_linkedin_publications_blueprint(get_db_connection, parse_scheduled_for, safe_error_response))
 
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.config.update(
@@ -1045,6 +1044,9 @@ def parse_scheduled_for(value):
         )
 
     return parsed.astimezone(timezone.utc)
+
+
+app.register_blueprint(create_linkedin_publications_blueprint(get_db_connection, parse_scheduled_for, safe_error_response))
 
 
 def scheduler_recover_expired_processing(lease_minutes=15):
