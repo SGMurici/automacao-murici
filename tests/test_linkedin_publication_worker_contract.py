@@ -1,0 +1,67 @@
+"""Security-contract checks for the tenant-scoped LinkedIn publication worker."""
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION = (ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql").read_text(encoding="utf-8")
+WORKER = (ROOT / "linkedin_publish_worker.py").read_text(encoding="utf-8")
+
+
+class LinkedInPublicationWorkerContractTests(unittest.TestCase):
+    def test_worker_capabilities_are_security_definer_with_pinned_search_path(self):
+        self.assertEqual(MIGRATION.count("LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog"), 8)
+        self.assertEqual(MIGRATION.count("OWNER TO kappa_oauth_capability_owner"), 16)
+
+    def test_claim_is_tenant_and_creator_scoped_and_uses_skip_locked(self):
+        claim = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_claim_linkedin_publication_for_worker", 1)[1]
+        claim = claim.split("CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1)[0]
+        for expected in (
+            "q.tenant_id IS NOT NULL",
+            "q.requested_by_user_id IS NOT NULL",
+            "c.user_id=q.requested_by_user_id",
+            "c.tenant_id=q.tenant_id",
+            "c.provider='linkedin'",
+            "c.status='active'",
+            "FOR UPDATE OF q SKIP LOCKED",
+            "q.status IN ('aguardando_conexao','agendado')",
+        ):
+            self.assertIn(expected, claim)
+
+    def test_token_read_requires_current_queue_lease_and_exact_connection_scope(self):
+        read = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1)[1]
+        read = read.split("CREATE OR REPLACE FUNCTION public.kappa_finalize_linkedin_publication_success", 1)[0]
+        for expected in (
+            "q.lease_token=p_lease_token",
+            "q.lease_expires_at>pg_catalog.now()",
+            "c.id=q.external_connection_id",
+            "c.user_id=q.requested_by_user_id",
+            "c.tenant_id=q.tenant_id",
+            "c.provider='linkedin'",
+            "c.status='active'",
+            "c.granted_scopes=ARRAY['email','openid','profile','w_member_social']::text[]",
+        ):
+            self.assertIn(expected, read)
+
+    def test_expired_processing_lease_becomes_uncertain_not_automatically_retried(self):
+        recover = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_recover_expired_linkedin_publication_leases", 1)[1]
+        self.assertIn("status='incerto'", recover)
+        self.assertIn("reconciliation_required_at=pg_catalog.now()", recover)
+        self.assertIn("lease_expired_outcome_unknown", recover)
+        self.assertNotIn("status='agendado'", recover)
+
+    def test_worker_never_uses_legacy_global_credential_or_retries_ambiguous_post(self):
+        self.assertNotIn("PUBLISH_SECRET", WORKER)
+        self.assertIn("AmbiguousLinkedInOutcome", WORKER)
+        self.assertIn("linkedin_network_outcome_unknown", WORKER)
+        self.assertIn("linkedin_provider_5xx", WORKER)
+        self.assertIn("kappa_mark_linkedin_publication_uncertain", (ROOT / "linkedin_publish_capabilities.py").read_text(encoding="utf-8"))
+
+    def test_worker_executor_has_function_grants_but_no_direct_table_grants(self):
+        self.assertIn("TO kappa_linkedin_publish_worker_executor", MIGRATION)
+        self.assertIn("FROM PUBLIC,kappa_api_oauth_executor", MIGRATION)
+        self.assertNotIn("ON public.linkedin_publish_queue TO kappa_linkedin_publish_worker_executor", MIGRATION)
+        self.assertNotIn("ON public.external_connections TO kappa_linkedin_publish_worker_executor", MIGRATION)
+
+
+if __name__ == "__main__":
+    unittest.main()
