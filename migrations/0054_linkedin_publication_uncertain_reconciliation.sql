@@ -32,7 +32,9 @@ CREATE TABLE public.linkedin_publication_reconciliation_audit (
         (decision='confirm_published'
             AND linkedin_post_id IS NOT NULL
             AND pg_catalog.length(linkedin_post_id) BETWEEN 1 AND 512
+            AND linkedin_post_id !~ '[[:space:]]'
             AND linkedin_post_url IS NOT NULL
+            AND pg_catalog.length(linkedin_post_url) BETWEEN 1 AND 2048
             AND linkedin_post_url ~ '^https://(www\.)?linkedin\.com/'
         )
         OR
@@ -108,7 +110,9 @@ BEGIN
     IF p_decision='confirm_published' THEN
         IF p_linkedin_post_id IS NULL
            OR pg_catalog.length(p_linkedin_post_id) NOT BETWEEN 1 AND 512
+           OR p_linkedin_post_id ~ '[[:space:]]'
            OR p_linkedin_post_url IS NULL
+           OR pg_catalog.length(p_linkedin_post_url) NOT BETWEEN 1 AND 2048
            OR p_linkedin_post_url !~ '^https://(www\.)?linkedin\.com/'
            OR p_linkedin_post_url ~ '[[:space:]]'
         THEN RAISE EXCEPTION 'A valid LinkedIn post identifier and URL are required'; END IF;
