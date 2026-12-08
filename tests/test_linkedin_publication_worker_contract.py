@@ -52,6 +52,10 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         self.assertIn("lease_expired_outcome_unknown", RECOVERY_MIGRATION)
         self.assertIn("test_expired_pre_dispatch_lease_is_safely_requeued_without_consuming_attempt", (ROOT / "tests" / "test_linkedin_session_bound_oauth_postgres.py").read_text(encoding="utf-8"))
 
+    def test_pre_dispatch_generic_error_waits_for_lease_recovery(self):
+        self.assertIn('"recovery_pending"', WORKER)
+        self.assertIn("test_unexpected_pre_dispatch_error_is_left_for_lease_recovery", (ROOT / "tests" / "test_linkedin_publish_worker_orchestration.py").read_text(encoding="utf-8"))
+
     def test_uncertain_quarantine_requires_durable_dispatch_intent(self):
         self.assertIn("q.dispatch_intent_at IS NOT NULL", UNCERTAIN_INTENT_MIGRATION)
         self.assertIn("test_uncertain_capability_refuses_pre_dispatch_lease_and_accepts_dispatch_intent", (ROOT / "tests" / "test_linkedin_session_bound_oauth_postgres.py").read_text(encoding="utf-8"))
