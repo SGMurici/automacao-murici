@@ -327,7 +327,6 @@ def linkedin_oauth_status():
             "status": "ok",
             "connections": [{
                 "external_connection_id": str(row[0]),
-                "external_account_id": row[1],
                 "account_label": row[2],
                 "granted_scopes": list(row[3] or []),
                 "connection_status": row[4],
