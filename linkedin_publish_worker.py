@@ -116,6 +116,9 @@ def _provider_publish(access_token, external_account_id, content, api_version):
     except urllib.error.HTTPError as error:
         status = error.code
         retry_after = error.headers.get("Retry-After") if error.headers else None
+        if status == 408:
+            # A request timeout does not prove that LinkedIn rejected the POST.
+            raise AmbiguousLinkedInOutcome("linkedin_provider_timeout") from None
         if status == 429:
             try:
                 delay = int(retry_after) if retry_after else 60
