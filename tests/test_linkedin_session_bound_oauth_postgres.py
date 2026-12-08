@@ -13,6 +13,7 @@ DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"
 WORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
+PUBLICATION_API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -102,6 +103,9 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             CREATE TABLE {}.linkedin_publish_queue (
                 id bigserial PRIMARY KEY,
                 tenant_id uuid,
+                client_post_id uuid,
+                content_hash char(64),
+                post_number integer,
                 external_connection_id uuid,
                 title text,
                 content text NOT NULL,
@@ -117,6 +121,9 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 created_at timestamptz NOT NULL DEFAULT NOW(),
                 updated_at timestamptz NOT NULL DEFAULT NOW()
             );
+            CREATE UNIQUE INDEX linkedin_queue_client_post_unique
+                ON {}.linkedin_publish_queue(tenant_id,client_post_id)
+                WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL;
             CREATE TABLE {}.client_linkedin_oauth_tickets (
                 ticket_hash char(64) PRIMARY KEY,
                 user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
@@ -134,7 +141,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     ON DELETE CASCADE
             );
         """).format(
-            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
+            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
         ))
 
         cls.conn.execute(sql.SQL("""
@@ -178,6 +185,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         worker_migration = worker_migration.replace("public.", f'"{cls.schema_name}".')
         worker_migration = worker_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(worker_migration, prepare=False)
+        api_migration = PUBLICATION_API_MIGRATION.read_text(encoding="utf-8")
+        api_migration = api_migration.replace("public.", f'"{cls.schema_name}".')
+        api_migration = api_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(api_migration, prepare=False)
         cls.conn.commit()
 
     @classmethod
