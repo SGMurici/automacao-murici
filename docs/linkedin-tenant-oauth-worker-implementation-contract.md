@@ -120,15 +120,26 @@ Observed facts:
 Deployment gates:
 1. Provision the dedicated NOLOGIN worker executor and a separate LOGIN principal with membership only in that executor; no web app credential reuse.
 2. Ensure the actual web runtime LOGIN role has membership in `kappa_api_oauth_executor` (and no direct table grants), then test function EXECUTE and direct table denial.
-3. Apply 0050/0051 only on an approved homologation branch after CI passes; verify role ownership, function ACLs, runtime membership, table ACLs, and resulting queue behavior before any production migration.
+3. Apply 0050/0051/0052 only on an approved homologation branch after CI passes; verify role ownership, function ACLs, runtime membership, table ACLs, and resulting queue behavior before any production migration.
 4. Decide whether RLS is required as additional defense-in-depth only after policy design and a test branch exercise.
 
 No Neon writes, branch creation, role changes, migration application, or production changes were made.
 
+### Session-bound publication queue API — 08/12/2026
+
+A real runtime-role inspection showed that the queue API still performed direct SQL against `linkedin_publish_queue` and `auth_sessions`, while the grants-test branch intentionally denied direct table access to runtime roles. To keep least privilege consistent, added `migrations/0052_linkedin_publication_api_capabilities.sql`:
+- `kappa_create_linkedin_publication_for_session` derives the user/tenant from the active hashed session, persists `requested_by_user_id`, enforces idempotency for the same creator and payload, and returns conflicts for changed replay/colliding reserved post numbers.
+- `kappa_list_linkedin_publications_for_session` derives the same principal and limits results to the resolved tenant.
+- Both are SECURITY DEFINER, owned by `kappa_oauth_capability_owner`, pin `search_path=pg_catalog`, and grant EXECUTE only to `kappa_api_oauth_executor`. The capability owner gets only the required queue column privileges and sequence usage; API and worker executor roles get no direct queue table privileges.
+- `linkedin_publications_api.py` now calls these capabilities rather than directly querying `auth_sessions`, `tenant_memberships` or `linkedin_publish_queue`.
+- The PostgreSQL harness now applies 0050, 0051 and 0052 and adds session-bound create/list, same-tenant cross-member idempotency denial, cross-tenant denial, role separation, owner/search_path and direct-table-denial assertions. The API route integration fixture uses a restricted API executor role and a schema-scoped copy of 0052.
+
+This closes the mismatch between the queue API's SQL access pattern and the intended least-privilege runtime roles. CI must still confirm the new migration and tests on PostgreSQL 16 and 18.7.
+
 ### Validation and deployment status
 - Static SQL contract tests and adapter/provider unit tests added.
 - All credential-bearing LinkedIn OAuth, introspection, userinfo, and publication HTTP requests reject redirects; this prevents forwarding bearer tokens, authorization codes, or client secrets to redirect targets. Dedicated redirect-policy, OAuth adapter, worker-provider, and static contract regression tests cover the fail-closed behavior.
-- Disposable PostgreSQL integration test now applies migrations 0050 and 0051 and covers OAuth + worker claim/token read/finalize/expired lease recovery. CI run(s) have been queued; the PostgreSQL integration gate is not yet confirmed green.
+- Disposable PostgreSQL integration test now applies migrations 0050, 0051 and 0052 and covers OAuth, tenant queue create/list capabilities, worker claim/token read/finalize/expired lease recovery, role separation and direct-table denial. CI run(s) have been queued; the PostgreSQL integration gate is not yet confirmed green.
 - API queue writes now persist the creating user ID and idempotency replay is restricted to that same creator.
 - No Render environment variables, runtime DB role membership, production migration, OAuth account, real post, merge, or deployment changed.
 - Required deployment inputs to collect later: provision the NOLOGIN role `kappa_linkedin_publish_worker_executor`; grant a dedicated `LINKEDIN_WORKER_DATABASE_URL` login membership in that role only (never reuse the web app `DATABASE_URL`); set `LINKEDIN_CUSTOMER_REDIRECT_URI` to the exact HTTPS callback registered in LinkedIn Developer Portal; configure a separate background worker running `python linkedin_publish_worker.py`.
