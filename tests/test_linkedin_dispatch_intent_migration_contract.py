@@ -27,7 +27,9 @@ class LinkedInDispatchIntentMigrationContractTests(unittest.TestCase):
         retry = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_retry_linkedin_publication", 1)[1]
         self.assertIn("dispatch_intent_at=NULL", claim)
         self.assertIn("dispatch_intent_at=NULL", retry)
-        self.assertNotIn("dispatch_intent_at=NULL", MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_uncertain", 1)[-1])
+        uncertain = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_uncertain", 1)[1]
+        uncertain = uncertain.split("CREATE OR REPLACE FUNCTION public.kappa_retry_linkedin_publication", 1)[0]
+        self.assertNotIn("dispatch_intent_at=NULL", uncertain)
 
     def test_capabilities_remain_security_definer_and_worker_only(self):
         self.assertIn("OWNER TO kappa_oauth_capability_owner", MIGRATION)
