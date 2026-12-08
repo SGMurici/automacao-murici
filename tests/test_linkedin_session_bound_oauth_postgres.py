@@ -558,6 +558,56 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(status,("publicado","urn:li:share:123"))
 
+    def test_revocation_after_dispatch_intent_is_serialized_and_auditable(self):
+        s = self.schema
+        connection_id = uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-intent','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s), (connection_id,self.user,self.tenant,b"ciphertext"))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Dispatch intent','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+        """).format(s), (self.tenant,self.user))
+        lease = uuid.uuid4()
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        token = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (claimed[0],lease),
+        )
+        self.assertIsNotNone(token)
+        self.assertEqual(token[5],b"ciphertext")
+        intent_at = self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(claimed[0],)).fetchone()[0]
+        self.assertIsNotNone(intent_at)
+        # The worker commits this capability transaction before making HTTP.
+        self.conn.commit()
+        revoked = self._as_executor(
+            sql.SQL("SELECT {}.kappa_revoke_linkedin_connection_for_session(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,connection_id),
+        )
+        self.assertTrue(revoked[0])
+        state = self.conn.execute(sql.SQL("""
+            SELECT q.dispatch_intent_at,c.status,c.access_token_ciphertext
+              FROM {}.linkedin_publish_queue q
+              JOIN {}.external_connections c ON c.id=q.external_connection_id
+             WHERE q.id=%s
+        """).format(s,s),(claimed[0],)).fetchone()
+        self.assertIsNotNone(state[0])
+        self.assertEqual(state[1],"revoked")
+        self.assertIsNone(state[2])
+
     def test_revocation_after_claim_blocks_worker_token_read(self):
         s = self.schema
         connection_id = uuid.uuid4()
