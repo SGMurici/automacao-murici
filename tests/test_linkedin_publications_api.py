@@ -47,6 +47,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             cur.execute("""CREATE TABLE linkedin_publish_queue (
                 id BIGSERIAL PRIMARY KEY,
                 tenant_id UUID,
+                requested_by_user_id UUID REFERENCES app_users(id),
                 client_post_id UUID,
                 content_hash CHAR(64),
                 post_number INTEGER,
