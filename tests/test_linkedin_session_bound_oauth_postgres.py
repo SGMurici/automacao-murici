@@ -276,6 +276,17 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 )
             """, (function_name,)).fetchone()[0]
             self.assertFalse(public_execute, f"PUBLIC unexpectedly can execute {name}")
+            function_security = self.conn.execute("""
+                SELECT pg_get_userbyid(p.proowner),p.prosecdef,
+                       COALESCE(p.proconfig,ARRAY[]::text[])
+                  FROM pg_proc p
+                 WHERE p.oid=%s::regprocedure
+            """, (function_name,)).fetchone()
+            self.assertEqual(function_security[0],self.owner,
+                             f"{name} must be owned by the non-login capability owner")
+            self.assertTrue(function_security[1],f"{name} must be SECURITY DEFINER")
+            self.assertIn("search_path=pg_catalog",function_security[2],
+                          f"{name} must pin search_path to pg_catalog")
 
         for role in (self.owner, self.worker):
             flags = self.conn.execute("""
