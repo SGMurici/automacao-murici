@@ -254,3 +254,12 @@ This prevents a deployment with incomplete configuration from appearing healthy 
 ### CI trigger deduplication — 08/12/2026
 
 The backend regression workflow now uses pull-request updates as the single authoritative trigger for proposed feature branches. The redundant `push` trigger was removed from this workflow because every push to a branch with an open PR already generates a pull-request synchronization event; running both events duplicated the PostgreSQL 16/18.7 matrix and the shared concurrency group could cancel runs before jobs started. The PR-scoped concurrency group now cancels obsolete runs for the same source branch, retaining validation for the latest PR HEAD. A static regression test enforces the PR-only trigger and concurrency contract.
+
+
+### Uncertain quarantine requires committed dispatch intent — 08/12/2026
+
+Migration `0056_linkedin_uncertain_requires_dispatch_intent.sql` tightens the worker-only capability `kappa_mark_linkedin_publication_uncertain`: it now updates a queue row only when the current lease is valid and `dispatch_intent_at IS NOT NULL`. A generic worker exception before token-read/dispatch-intent commit can no longer move a definitely pre-dispatch item into manual reconciliation. The lease remains active until expiry; migration 0055 then safely requeues it and refunds the unstarted claim attempt.
+
+Once dispatch intent is durable, ambiguous network/provider outcomes remain eligible for immediate quarantine as `incerto`, preserving the no-blind-retry rule. The capability remains SECURITY DEFINER with pinned `search_path=pg_catalog`, owned by `kappa_oauth_capability_owner`, executable only by the worker executor, and inaccessible to PUBLIC/API executor.
+
+The disposable PostgreSQL harness now applies migrations 0050–0056 and tests both sides of the boundary: pre-intent quarantine is rejected without mutating the queue; after setting dispatch intent, quarantine succeeds. A static security-contract test also asserts the SQL guard. No shared database has been migrated.
