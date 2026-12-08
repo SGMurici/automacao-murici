@@ -11,24 +11,15 @@ on:
       - 'recovery/**'
       - 'security/**'
       - 'test/**'
-  push:
-    branches:
-      - fix/foundation-batch-2026-11-10
-      - 'fix/**'
-      - 'feat/**'
-      - 'integration/**'
-      - 'recovery/**'
-      - 'security/**'
-      - 'test/**'
 
 permissions:
   contents: read
 
 concurrency:
-  # push and pull_request for the same source branch share one group.
-  # Keep the latest queued run; do not cancel the active run when both events fire.
+  # PR updates are the authoritative validation for proposed feature branches.
+  # Cancel obsolete runs for the same PR so only the latest HEAD is validated.
   group: backend-tests-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   python-tests:
