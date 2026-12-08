@@ -136,7 +136,7 @@ def create_linkedin_publications_blueprint(
                                 LIMIT 1
                            )
                            INSERT INTO linkedin_publish_queue (
-                               tenant_id, client_post_id, content_hash, post_number,
+                               tenant_id, requested_by_user_id, client_post_id, content_hash, post_number,
                                title, content, scheduled_for, status, attempts,
                                created_at, updated_at
                            )
