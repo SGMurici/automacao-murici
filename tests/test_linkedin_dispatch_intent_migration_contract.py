@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = (ROOT / "linkedin_publish_worker.py").read_text(encoding="utf-8")
 MIGRATION = (ROOT / "migrations" / "0053_linkedin_dispatch_intent_revocation_serialization.sql").read_text(encoding="utf-8")
+BASE_WORKER_MIGRATION = (ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql").read_text(encoding="utf-8")
 
 
 class LinkedInDispatchIntentMigrationContractTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class LinkedInDispatchIntentMigrationContractTests(unittest.TestCase):
         retry = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_retry_linkedin_publication", 1)[1]
         self.assertIn("dispatch_intent_at=NULL", claim)
         self.assertIn("dispatch_intent_at=NULL", retry)
-        uncertain = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_uncertain", 1)[1]
+        uncertain = BASE_WORKER_MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_uncertain", 1)[1]
         uncertain = uncertain.split("CREATE OR REPLACE FUNCTION public.kappa_retry_linkedin_publication", 1)[0]
         self.assertNotIn("dispatch_intent_at=NULL", uncertain)
 
