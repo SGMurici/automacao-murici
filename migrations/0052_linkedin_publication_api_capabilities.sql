@@ -131,6 +131,14 @@ BEGIN
 END;
 $$;
 
+-- Runtime executors must use the capabilities, never direct queue/token table access.
+REVOKE ALL ON TABLE public.linkedin_publish_queue
+    FROM kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON TABLE public.external_connections
+    FROM kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON SEQUENCE public.linkedin_publish_queue_id_seq
+    FROM kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
+
 -- The capability owner, not the web runtime, is the only role with table access.
 GRANT SELECT (id,tenant_id,requested_by_user_id,client_post_id,content_hash,
               status,scheduled_for,linkedin_post_url)
