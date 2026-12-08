@@ -172,7 +172,7 @@ def process_one(connection_factory, *, token_encryption_key, linkedin_api_versio
         if linkedin_api_version is not None
         else os.environ.get("LINKEDIN_API_VERSION", "202608")
     )
-    if not isinstance(api_version, str) or not re.fullmatch(r"[0-9]{6}", api_version):
+    if not isinstance(api_version, str) or not re.fullmatch(r"[0-9]{4}(0[1-9]|1[0-2])", api_version):
         raise ValueError("LINKEDIN_API_VERSION must use YYYYMM format")
 
     lease_token = uuid.uuid4()
