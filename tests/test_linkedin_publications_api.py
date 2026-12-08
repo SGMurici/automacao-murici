@@ -272,6 +272,20 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(len(other_items), 1)
         self.assertEqual(other_items[0]["client_post_id"], str(other_client_post_id))
 
+    def test_create_rejects_post_number_outside_postgresql_integer_range(self):
+        for invalid_number in (0, -1, 2147483648, True, "7"):
+            with self.subTest(post_number=invalid_number):
+                payload = dict(self.payload, post_number=invalid_number)
+                response = self.client.post(
+                    "/api/v1/linkedin/publications", json=payload, headers=self.headers
+                )
+                self.assertEqual(response.status_code, 400)
+        valid = dict(self.payload, post_number=2147483647)
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=valid, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 201)
+
     def test_missing_bearer_is_rejected(self):
         response = self.client.get(
             "/api/v1/linkedin/publications",
