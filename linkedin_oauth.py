@@ -19,6 +19,8 @@ import psycopg
 from cryptography.fernet import Fernet
 from flask import Blueprint, jsonify, redirect, request
 
+from linkedin_http import open_no_redirect
+
 
 linkedin_oauth_bp = Blueprint("linkedin_oauth", __name__)
 
@@ -102,7 +104,7 @@ def _post_form(url, values, timeout=15):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with open_no_redirect(req, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         # Do not read/log provider response bodies; they can contain sensitive data.
@@ -120,7 +122,7 @@ def _get_userinfo(access_token):
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with open_no_redirect(req, timeout=15) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"LinkedIn userinfo returned HTTP {error.code}") from None
