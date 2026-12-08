@@ -294,6 +294,13 @@ def gmail_oauth_callback():
                 conn.commit()
                 completion_committed = True
         except Exception:
+            if completion_committed:
+                # The transaction committed; never revoke credentials that are
+                # already persisted merely because connection cleanup failed.
+                return _json_error(
+                    "A conexão Gmail foi persistida, mas a finalização da resposta falhou. Verifique a conexão antes de repetir a autorização.",
+                    503,
+                )
             if completion_commit_attempted:
                 # Commit outcome is ambiguous. Revoking here could invalidate
                 # credentials that the database actually persisted.
