@@ -1,5 +1,7 @@
 """Least-privilege identity checks for the LinkedIn publication worker."""
+import os
 import unittest
+from unittest.mock import patch
 
 import linkedin_publish_worker as worker
 
@@ -69,6 +71,30 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
     def test_requires_an_explicit_expected_login(self):
         with self.assertRaisesRegex(RuntimeError, "EXPECTED_LOGIN"):
             worker._verify_worker_connection(_Cursor(self._valid_row()), "")
+
+    def test_main_requires_expected_login(self):
+        with patch.dict(os.environ, {
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+        }, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "LINKEDIN_WORKER_EXPECTED_LOGIN"):
+                worker.main()
+
+    def test_main_routes_connections_through_identity_verifier(self):
+        captured = {}
+        sentinel = object()
+        with patch.dict(os.environ, {
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+        }, clear=True), patch.object(worker, "run_forever",
+            side_effect=lambda factory, **kwargs: captured.update(factory=factory, **kwargs)
+        ), patch.object(worker, "_worker_connection_factory", return_value=sentinel) as verified:
+            worker.main()
+            self.assertIs(captured["factory"](), sentinel)
+            verified.assert_called_once_with(
+                "postgresql://worker/db", "kappa_linkedin_worker_login"
+            )
 
 
 if __name__ == "__main__":
