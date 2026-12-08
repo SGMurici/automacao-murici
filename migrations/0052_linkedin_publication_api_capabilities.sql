@@ -196,9 +196,43 @@ BEGIN
 END;
 $$;
 
-DO $$
-DECLARE is_superuser boolean;
+DO $
+DECLARE is_superuser boolean; runtime_role text;
 BEGIN
+    FOREACH runtime_role IN ARRAY ARRAY[
+        'kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor'
+    ] LOOP
+        IF pg_catalog.has_table_privilege(runtime_role,'public.linkedin_publish_queue','SELECT')
+           OR pg_catalog.has_table_privilege(runtime_role,'public.linkedin_publish_queue','INSERT')
+           OR pg_catalog.has_table_privilege(runtime_role,'public.linkedin_publish_queue','UPDATE')
+           OR pg_catalog.has_table_privilege(runtime_role,'public.linkedin_publish_queue','DELETE')
+           OR pg_catalog.has_table_privilege(runtime_role,'public.external_connections','SELECT')
+           OR pg_catalog.has_table_privilege(runtime_role,'public.external_connections','INSERT')
+           OR pg_catalog.has_table_privilege(runtime_role,'public.external_connections','UPDATE')
+           OR pg_catalog.has_table_privilege(runtime_role,'public.external_connections','DELETE')
+           OR pg_catalog.has_sequence_privilege(runtime_role,'public.linkedin_publish_queue_id_seq','USAGE')
+           OR pg_catalog.has_sequence_privilege(runtime_role,'public.linkedin_publish_queue_id_seq','SELECT')
+           OR pg_catalog.has_sequence_privilege(runtime_role,'public.linkedin_publish_queue_id_seq','UPDATE')
+        THEN RAISE EXCEPTION 'LinkedIn runtime executor has direct table/sequence privileges: %',runtime_role; END IF;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_attribute a
+          JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+          CROSS JOIN LATERAL pg_catalog.aclexplode(
+              COALESCE(a.attacl,ARRAY[]::pg_catalog.aclitem[])
+          ) acl
+         WHERE n.nspname='public'
+           AND c.relname IN ('linkedin_publish_queue','external_connections')
+           AND a.attnum>0 AND NOT a.attisdropped
+           AND acl.grantee IN (
+               SELECT oid FROM pg_catalog.pg_roles
+                WHERE rolname IN ('kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor')
+           )
+    ) THEN RAISE EXCEPTION 'LinkedIn runtime executor has column-level table privileges'; END IF;
+
     SELECT rolsuper INTO is_superuser
       FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
     IF NOT is_superuser THEN
@@ -206,4 +240,4 @@ BEGIN
         EXECUTE pg_catalog.format('REVOKE kappa_oauth_capability_owner FROM %I',CURRENT_USER);
     END IF;
 END;
-$$;
+$;
