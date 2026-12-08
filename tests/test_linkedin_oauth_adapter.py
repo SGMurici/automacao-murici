@@ -24,6 +24,23 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         provider.assert_not_called()
 
+    def test_oauth_provider_redirects_fail_closed_without_exposing_response_body(self):
+        import io
+        import urllib.error
+
+        redirect = urllib.error.HTTPError(
+            "https://www.linkedin.com/oauth/v2/accessToken", 302, "redirect",
+            {"Location": "https://attacker.example/collect"}, io.BytesIO(b"secret response"),
+        )
+        with patch.object(linkedin_oauth, "open_no_redirect", side_effect=redirect):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 302") as raised:
+                linkedin_oauth._post_form(linkedin_oauth.TOKEN_URL, {"client_secret": "secret"})
+            self.assertNotIn("secret response", str(raised.exception))
+
+            with self.assertRaisesRegex(RuntimeError, "HTTP 302") as raised:
+                linkedin_oauth._get_userinfo("opaque-access-token")
+            self.assertNotIn("secret response", str(raised.exception))
+
     def test_completion_status_and_revocation_require_bearer(self):
         self.assertEqual(
             self.client.post("/api/v1/linkedin/oauth/complete", json={}).status_code,
