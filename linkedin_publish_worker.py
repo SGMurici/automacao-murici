@@ -326,6 +326,7 @@ def _verify_worker_connection(conn, expected_login):
         or any((login_super,login_createdb,login_createrole,login_replication,login_bypassrls))
         or executor_can_login is not False
         or any((executor_super,executor_createdb,executor_createrole,executor_replication,executor_bypassrls))
+        or _inherit_option is not False
         or set_option is not True
         or admin_option is not False
     ):
