@@ -233,7 +233,7 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
                 ),
                 f"runtime principal diagnostic: {diagnostic!r}",
             )
-        with otp_email_outbox_worker.connect_worker(self.runtime_conninfo) as conn:
+        with otp_email_outbox_worker.connect_worker(self.runtime_conninfo, require_tls=False) as conn:
             row = conn.execute("""
                 SELECT session_user, current_user,
                        pg_catalog.has_function_privilege(
@@ -254,7 +254,7 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         )
         try:
             with self.assertRaisesRegex(RuntimeError, "least-privilege"):
-                otp_email_outbox_worker.connect_worker(self.runtime_conninfo)
+                otp_email_outbox_worker.connect_worker(self.runtime_conninfo, require_tls=False)
         finally:
             self.admin.execute(
                 f"GRANT {EXECUTOR_ROLE} TO {RUNTIME_ROLE} "
@@ -273,7 +273,7 @@ class OtpOutboxCapabilityPostgresTests(unittest.TestCase):
         )
         try:
             with self.assertRaisesRegex(RuntimeError, "least-privilege"):
-                otp_email_outbox_worker.connect_worker(self.runtime_conninfo)
+                otp_email_outbox_worker.connect_worker(self.runtime_conninfo, require_tls=False)
         finally:
             self.admin.execute(f"REVOKE {nested_role} FROM {EXECUTOR_ROLE}")
             self.admin.execute(f"DROP ROLE {nested_role}")

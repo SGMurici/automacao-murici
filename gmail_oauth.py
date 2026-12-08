@@ -35,11 +35,18 @@ HEX_TOKEN_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 GMAIL_PROCESSING_CONSENT_POLICY_VERSION = "gmail-message-processing-v1"
 GMAIL_PROCESSING_CONSENT_PURPOSE = "gmail_message_processing"
 GMAIL_PROCESSING_CONSENT_SUMMARY = (
-    "Autoriza o KAPPA a ler mensagens da conta Gmail conectada, com escopo "
-    "somente leitura, para executar a sincronização e a triagem solicitadas "
-    "no aplicativo. O KAPPA não envia, altera ou exclui mensagens. A revogação "
-    "bloqueia novos acessos de processamento; desconectar a conta Google é "
-    "uma operação separada."
+    "O escopo Google gmail.readonly permite tecnicamente leitura da caixa postal "
+    "inteira (mailbox-wide). O KAPPA limita cada entrega a até 20 mensagens "
+    "correspondentes aos últimos 30 dias; esses limites são controles internos "
+    "de minimização e não restrições impostas pelo Google. O acesso é somente "
+    "de leitura: o KAPPA não envia, altera ou exclui mensagens. Corpo, assunto, "
+    "remetente, snippet e identificadores são processados temporariamente, mas "
+    "não são persistidos nem enviados a provedores externos de IA. Persistem "
+    "somente contagens agregadas por categoria/prioridade e metadados mínimos; "
+    "os resumos expiram 90 dias após a última sincronização. Revogar o "
+    "consentimento interrompe o processamento e apaga os resumos; excluir o "
+    "resumo mantém a conta conectada; desconectar Google também revoga o "
+    "consentimento de processamento."
 )
 
 
@@ -357,6 +364,53 @@ def gmail_processing_consent_record():
         })
     except Exception:
         return _json_error("Não foi possível registrar a decisão de consentimento Gmail.", 503)
+
+
+@gmail_oauth_bp.get("/api/v1/gmail/connections/<uuid:external_connection_id>/summary")
+def gmail_sync_summary(external_connection_id):
+    raw_token, tenant_id = _bearer_and_tenant()
+    if not raw_token:
+        return _json_error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
+    try:
+        with _db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT external_connection_id,messages_scanned,summary,synced_at,expires_at
+                         FROM public.kappa_read_gmail_sync_summary_for_session(%s,%s,%s)""",
+                    (_session_hash(raw_token), tenant_id, external_connection_id),
+                )
+                row = cur.fetchone()
+        if not row:
+            return _json_error("Resumo Gmail indisponível para esta conexão.", 404)
+        return jsonify({
+            "status": "ok",
+            "external_connection_id": str(row[0]),
+            "messages_scanned": row[1],
+            "summary": row[2],
+            "synced_at": row[3].isoformat() if row[3] else None,
+            "expires_at": row[4].isoformat() if row[4] else None,
+        })
+    except Exception:
+        return _json_error("Não foi possível consultar o resumo de sincronização Gmail.", 503)
+
+
+@gmail_oauth_bp.delete("/api/v1/gmail/connections/<uuid:external_connection_id>/summary")
+def gmail_sync_summary_delete(external_connection_id):
+    raw_token, tenant_id = _bearer_and_tenant()
+    if not raw_token:
+        return _json_error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
+    try:
+        with _db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT public.kappa_delete_gmail_sync_summary_for_session(%s,%s,%s)""",
+                    (_session_hash(raw_token), tenant_id, external_connection_id),
+                )
+                deleted = bool(cur.fetchone()[0])
+            conn.commit()
+        return jsonify({"status": "ok", "deleted": deleted})
+    except Exception:
+        return _json_error("Não foi possível excluir o resumo Gmail.", 503)
 
 
 @gmail_oauth_bp.get("/api/v1/gmail/connections")

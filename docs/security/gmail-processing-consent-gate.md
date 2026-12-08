@@ -10,7 +10,7 @@
 - Source: fixed by the server as `gmail_settings`
 - Consent is scoped to the authenticated user and active tenant.
 
-The consent summary returned by the API is: “Autoriza o KAPPA a ler mensagens da conta Gmail conectada, com escopo somente leitura, para executar a sincronização e a triagem solicitadas no aplicativo. O KAPPA não envia, altera ou exclui mensagens. A revogação bloqueia novos acessos de processamento; desconectar a conta Google é uma operação separada.”
+The consent summary returned by the API is: “Autoriza o KAPPA a ler até 20 mensagens da conta Gmail conectada, filtradas para os últimos 30 dias, usando acesso somente leitura para classificação local de assuntos de carreira. O KAPPA não envia, altera ou exclui mensagens, não envia conteúdo a provedores externos de IA e persiste somente contagens agregadas por categoria/prioridade — nunca corpo, assunto, remetente, snippet ou identificadores das mensagens. A revogação bloqueia novos acessos e apaga os resumos agregados; desconectar a conta Google é uma operação separada.”
 
 This is a technical summary, not the final legal notice. Before production activation, legal/product review must define and publish the full purpose, exact message fields/content processed, any AI/subprocessor disclosure, retention/deletion period, and data-subject request handling. Until then, the Gmail worker remains unprovisioned and no message content may be processed.
 
@@ -43,3 +43,9 @@ The client cannot choose user ID, tenant ID, purpose, policy version, source, or
 - Consent revocation prevents new token retrieval/refresh and cancels queued/in-flight delivery leases. A Google API request already in progress at the instant of revocation cannot be retroactively cancelled; the worker must recheck consent before each new provider request.
 - OAuth disconnection remains a separate action.
 - No migration was applied to Neon, no role membership was provisioned, and no Render worker or secret was created.
+
+## Aggregate-only worker output — migration 0047
+
+The dedicated Gmail worker is bounded to 20 messages matching `newer_than:30d` per event. It performs deterministic local triage and persists only aggregate category/priority/unclassified-signal counts. Message bodies, subjects, senders, snippets, and message identifiers are not persisted. No external AI provider is called by this worker.
+
+The summary table is accessible only through the delivery-bound worker store capability and session/tenant-bound read capability. It uses RLS with FORCE RLS and a capability-owner policy. Consent denial/revocation, account inactivity, tenant-membership removal, and connection deactivation purge stored summaries and/or cancel delivery/refresh leases.

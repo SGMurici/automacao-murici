@@ -26,6 +26,8 @@ MIGRATIONS = (
     ROOT / "migrations" / "0044_google_gmail_oauth_completion_event_outbox.sql",
     ROOT / "migrations" / "0045_consent_events_append_only.sql",
     ROOT / "migrations" / "0046_gmail_processing_consent_gate.sql",
+    ROOT / "migrations" / "0047_gmail_aggregate_sync_summary.sql",
+    ROOT / "migrations" / "0048_gmail_summary_retention_and_legacy_oauth_acl_hardening.sql",
 )
 
 
@@ -266,10 +268,71 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
             cls.conn.execute(source, prepare=False)
 
+        cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login"
+        cls.gmail_runtime_password = "kappa-test-gmail-runtime-only"
+        cls.conn.execute(
+            sql.SQL(
+                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
+            ).format(
+                sql.Identifier(cls.gmail_runtime_role),
+                sql.Literal(cls.gmail_runtime_password),
+            )
+        )
+        cls.conn.execute(
+            sql.SQL(
+                "GRANT kappa_event_gmail_integrations_executor TO {} "
+                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+            ).format(sql.Identifier(cls.gmail_runtime_role))
+        )
+        # Neon grants its administrative owner role to LOGIN roles with
+        # ADMIN OPTION but without INHERIT/SET. The worker must allow only
+        # this exact platform-managed membership, not arbitrary members.
+        cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
+        cls.conn.execute(
+            sql.SQL(
+                "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
+            ).format(sql.Identifier(cls.gmail_runtime_role))
+        )
+        cls.conn.commit()
+        cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
+            DATABASE_URL,
+            user=cls.gmail_runtime_role,
+            password=cls.gmail_runtime_password,
+        )
+
     @classmethod
     def tearDownClass(cls):
-        cls.conn.rollback()
-        cls.conn.close()
+        try:
+            cls.conn.execute(
+                sql.SQL("REVOKE kappa_event_gmail_integrations_executor FROM {}").format(
+                    sql.Identifier(cls.gmail_runtime_role)
+                )
+            )
+            cls.conn.execute(
+                sql.SQL("REVOKE {} FROM neondb_owner").format(
+                    sql.Identifier(cls.gmail_runtime_role)
+                )
+            )
+            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(
+                sql.Identifier(cls.gmail_runtime_role)
+            ))
+            cls.conn.execute("DROP ROLE IF EXISTS neondb_owner")
+            cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(
+                sql.Identifier(cls.schema)
+            ))
+            for role in (
+                "kappa_event_gmail_integrations_executor",
+                "kappa_event_worker_executor",
+                cls.executor_role,
+                cls.owner_role,
+            ):
+                cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(
+                    sql.Identifier(role)
+                ))
+            cls.conn.commit()
+        finally:
+            cls.conn.close()
 
     def setUp(self):
         self.conn.execute("SAVEPOINT test_case")
@@ -354,6 +417,47 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             (uuid.uuid4(), self.user_id, self.tenant_id),
         ).fetchone()[0]
         return self.consent_sequence
+
+    def _store_test_gmail_summary(self, delivery_id, lease_token):
+        summary = {
+            "total": 1,
+            "categories": {"entrevista": 1},
+            "priorities": {"alta": 1},
+            "unclassified_signals": {},
+        }
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        stored = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_store_gmail_sync_summary_for_delivery(
+                    %s,%s,%s,%s,%s::jsonb
+                )
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id, lease_token, self.connection_id, 1, __import__("json").dumps(summary)),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        return stored, summary
+
+    def _create_gmail_processing_delivery(self):
+        consent = self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "granted"),
+        )
+        delivery_id = self.conn.execute(
+            sql.SQL("SELECT id FROM {}.kappa_event_deliveries").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0]
+        lease_token = uuid.uuid4()
+        self.conn.execute(
+            sql.SQL("""
+                UPDATE {}.kappa_event_deliveries
+                   SET status='processing',attempts=1,lease_token=%s,
+                       lease_expires_at=NOW()+INTERVAL '5 minutes'
+                 WHERE id=%s
+            """).format(sql.Identifier(self.schema)),
+            (lease_token, delivery_id),
+        )
+        return delivery_id, lease_token, consent[2]
 
     def _call_as_api_executor(self, function_name, params):
         self.conn.execute(f"SET ROLE {self.executor_role}")
@@ -501,6 +605,430 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 sql.Identifier(self.schema)
             )
         ).fetchone()[0], 0)
+
+
+    def test_gmail_worker_runtime_login_is_exact_restricted_principal(self):
+        from gmail_event_worker_service import connect_worker
+
+        neon_admin_membership = self.conn.execute("""
+            SELECT member_role.rolname,m.inherit_option,m.set_option,m.admin_option
+              FROM pg_catalog.pg_auth_members m
+              JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+              JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+             WHERE member_role.rolname='neondb_owner'
+               AND granted_role.rolname=%s
+        """, (self.gmail_runtime_role,)).fetchall()
+        self.assertEqual(
+            neon_admin_membership,
+            [("neondb_owner",False,False,True)],
+        )
+        with connect_worker(self.gmail_runtime_conninfo, require_tls=False) as conn:
+            row = conn.execute("SELECT session_user,current_user").fetchone()
+        self.assertEqual(
+            row,
+            ("kappa_gmail_integrations_runtime_login",
+             "kappa_gmail_integrations_runtime_login"),
+        )
+
+    def test_gmail_worker_rejects_escalating_neon_owner_membership_options(self):
+        from gmail_event_worker_service import connect_worker
+
+        with psycopg.connect(DATABASE_URL) as grant_conn:
+            grant_conn.execute(
+                sql.SQL(
+                    "GRANT {} TO neondb_owner WITH INHERIT TRUE, SET TRUE, ADMIN TRUE"
+                ).format(sql.Identifier(self.gmail_runtime_role))
+            )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+                connect_worker(self.gmail_runtime_conninfo, require_tls=False)
+        finally:
+            with psycopg.connect(DATABASE_URL) as grant_conn:
+                grant_conn.execute(
+                    sql.SQL(
+                        "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
+                    ).format(sql.Identifier(self.gmail_runtime_role))
+                )
+
+    def test_gmail_worker_executor_stores_only_aggregate_summary_under_live_lease(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        summary = {
+            "total": 1,
+            "categories": {"entrevista": 1},
+            "priorities": {"alta": 1},
+            "unclassified_signals": {},
+        }
+        self.conn.execute(f"SET ROLE kappa_event_gmail_integrations_executor")
+        stored = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_store_gmail_sync_summary_for_delivery(
+                    %s,%s,%s,%s,%s::jsonb
+                )
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id, lease_token, self.connection_id, 1, __import__("json").dumps(summary)),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertTrue(stored)
+        row = self.conn.execute(
+            sql.SQL("""
+                SELECT messages_scanned,summary,last_event_id
+                  FROM {}.gmail_sync_summaries
+                 WHERE external_connection_id=%s
+            """).format(sql.Identifier(self.schema)),
+            (self.connection_id,),
+        ).fetchone()
+        self.assertEqual(row[0], 1)
+        self.assertEqual(row[1], summary)
+        self.assertIsNotNone(row[2])
+
+    def test_gmail_worker_rejects_summary_containing_message_content(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        unsafe_summary = {
+            "total": 1,
+            "categories": {"entrevista": 1},
+            "priorities": {"alta": 1},
+            "unclassified_signals": {},
+            "message_body": "private email body",
+        }
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        stored = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_store_gmail_sync_summary_for_delivery(
+                    %s,%s,%s,%s,%s::jsonb
+                )
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id, lease_token, self.connection_id, 1, __import__("json").dumps(unsafe_summary)),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertFalse(stored)
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_api_reads_only_aggregate_summary_for_own_tenant(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        summary = {
+            "total": 1,
+            "categories": {"entrevista": 1},
+            "priorities": {"alta": 1},
+            "unclassified_signals": {},
+        }
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_store_gmail_sync_summary_for_delivery(
+                    %s,%s,%s,%s,%s::jsonb
+                )
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id, lease_token, self.connection_id, 1, __import__("json").dumps(summary)),
+        )
+        self.conn.execute("RESET ROLE")
+        row = self._call_as_api_executor(
+            "kappa_read_gmail_sync_summary_for_session",
+            (self.token_hash, self.tenant_id, self.connection_id),
+        )
+        self.assertEqual(row[0], self.connection_id)
+        self.assertEqual(row[1], 1)
+        self.assertEqual(row[2], summary)
+
+    def test_gmail_consent_revocation_purges_existing_summary(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        summary = {
+            "total": 1,
+            "categories": {"entrevista": 1},
+            "priorities": {"alta": 1},
+            "unclassified_signals": {},
+        }
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_store_gmail_sync_summary_for_delivery(
+                    %s,%s,%s,%s,%s::jsonb
+                )
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id, lease_token, self.connection_id, 1, __import__("json").dumps(summary)),
+        )
+        self.conn.execute("RESET ROLE")
+        self._call_as_api_executor(
+            "kappa_record_gmail_processing_consent_for_session",
+            (self.token_hash, self.tenant_id, "revoked"),
+        )
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+
+    def test_membership_deactivation_revokes_consent_and_purges_summary(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+        self.conn.execute(
+            sql.SQL("""
+                UPDATE {}.tenant_memberships
+                   SET status='inactive'
+                 WHERE user_id=%s AND tenant_id=%s
+            """).format(sql.Identifier(self.schema)),
+            (self.user_id, self.tenant_id),
+        )
+        latest = self.conn.execute(
+            sql.SQL("""
+                SELECT decision,source FROM {}.consent_events
+                 WHERE user_id=%s AND tenant_id=%s
+                   AND purpose='gmail_message_processing'
+                 ORDER BY event_sequence DESC LIMIT 1
+            """).format(sql.Identifier(self.schema)),
+            (self.user_id, self.tenant_id),
+        ).fetchone()
+        self.assertEqual(latest, ("revoked", "membership_revocation"))
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT status FROM {}.kappa_event_deliveries WHERE id=%s").format(
+                    sql.Identifier(self.schema)
+                ),
+                (delivery_id,),
+            ).fetchone()[0],
+            "dead_letter",
+        )
+
+    def test_account_inactivation_revokes_consent_and_purges_summary(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+        self.conn.execute(
+            sql.SQL("UPDATE {}.app_users SET status='deletion_pending' WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.user_id,),
+        )
+        latest = self.conn.execute(
+            sql.SQL("""
+                SELECT decision,source FROM {}.consent_events
+                 WHERE user_id=%s AND tenant_id=%s
+                   AND purpose='gmail_message_processing'
+                 ORDER BY event_sequence DESC LIMIT 1
+            """).format(sql.Identifier(self.schema)),
+            (self.user_id, self.tenant_id),
+        ).fetchone()
+        self.assertEqual(latest, ("revoked", "account_inactive"))
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_connection_deactivation_purges_aggregate_summary(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+        self.conn.execute(
+            sql.SQL("UPDATE {}.external_connections SET status='revoked' WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        )
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_google_disconnect_revokes_processing_consent_and_purges_summary(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+
+        revoked = self._call_as_api_executor(
+            "kappa_revoke_google_gmail_connection_for_session",
+            (self.token_hash, self.tenant_id, self.connection_id),
+        )
+        self.assertTrue(revoked[0])
+        latest = self.conn.execute(
+            sql.SQL("""
+                SELECT decision,source FROM {}.consent_events
+                 WHERE user_id=%s AND tenant_id=%s
+                   AND purpose='gmail_message_processing'
+                 ORDER BY event_sequence DESC LIMIT 1
+            """).format(sql.Identifier(self.schema)),
+            (self.user_id,self.tenant_id),
+        ).fetchone()
+        self.assertEqual(latest,("revoked","google_disconnect"))
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+        connection = self.conn.execute(
+            sql.SQL("SELECT status,access_token_ciphertext,refresh_token_ciphertext FROM {}.external_connections WHERE id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        ).fetchone()
+        self.assertEqual(connection,("revoked",None,None))
+
+    def test_summary_retention_is_90_days_and_manual_delete_is_session_bound(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+        expiry = self.conn.execute(
+            sql.SQL("SELECT expires_at-synced_at FROM {}.gmail_sync_summaries WHERE external_connection_id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        ).fetchone()[0]
+        self.assertEqual(expiry.total_seconds(),90*24*60*60)
+
+        deleted = self._call_as_api_executor(
+            "kappa_delete_gmail_sync_summary_for_session",
+            (self.token_hash,self.tenant_id,self.connection_id),
+        )
+        self.assertTrue(deleted[0])
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_worker_purges_expired_aggregate_summaries(self):
+        delivery_id, lease_token, _ = self._create_gmail_processing_delivery()
+        stored, _ = self._store_test_gmail_summary(delivery_id, lease_token)
+        self.assertTrue(stored)
+        self.conn.execute(
+            sql.SQL("UPDATE {}.gmail_sync_summaries SET expires_at=NOW()-INTERVAL '1 second' WHERE external_connection_id=%s").format(
+                sql.Identifier(self.schema)
+            ),
+            (self.connection_id,),
+        )
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        deleted = self.conn.execute(
+            sql.SQL("SELECT {}.kappa_purge_expired_gmail_sync_summaries()").format(
+                sql.Identifier(self.schema)
+            )
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(deleted,1)
+        self.assertEqual(
+            self.conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                    sql.Identifier(self.schema)
+                )
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_legacy_guc_oauth_capabilities_are_revoked_but_session_bound_remain(self):
+        legacy_signatures = (
+            f"{self.schema}.kappa_create_google_oauth_state(text,uuid,uuid,text,bytea,integer)",
+            f"{self.schema}.kappa_consume_google_oauth_ticket(text,uuid,uuid)",
+            f"{self.schema}.kappa_consume_google_oauth_state(text)",
+        )
+        for signature in legacy_signatures:
+            allowed = self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (self.executor_role,signature),
+            ).fetchone()[0]
+            self.assertFalse(allowed,signature)
+
+        secure_signature = (
+            f"{self.schema}.kappa_create_google_gmail_oauth_state_for_session"
+            "(text,uuid,text,bytea,integer)"
+        )
+        self.assertTrue(self.conn.execute(
+            "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+            (self.executor_role,secure_signature),
+        ).fetchone()[0])
+
+    def test_worker_and_api_roles_have_no_direct_summary_table_access(self):
+        self.conn.execute("SAVEPOINT summary_direct_access")
+        for role in ("kappa_api_oauth_executor", "kappa_event_gmail_integrations_executor"):
+            self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.conn.execute(
+                    sql.SQL("SELECT count(*) FROM {}.gmail_sync_summaries").format(
+                        sql.Identifier(self.schema)
+                    )
+                )
+            self.conn.execute("ROLLBACK TO SAVEPOINT summary_direct_access")
+            self.conn.execute("RELEASE SAVEPOINT summary_direct_access")
+            self.conn.execute("SAVEPOINT summary_direct_access")
+        self.conn.execute("ROLLBACK TO SAVEPOINT summary_direct_access")
+        self.conn.execute("RELEASE SAVEPOINT summary_direct_access")
+
+    def test_summary_store_denies_missing_consent(self):
+        event_id = uuid.uuid4()
+        lease_token = uuid.uuid4()
+        delivery_id = self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_domain_events
+                    (id,tenant_id,event_type,payload,idempotency_key)
+                VALUES (%s,%s,'gmail.connection.sync.requested',
+                        %s::jsonb,%s)
+                RETURNING id
+            """).format(sql.Identifier(self.schema)),
+            (
+                event_id, self.tenant_id,
+                __import__("json").dumps({
+                    "schema_version": 1,
+                    "external_connection_id": str(self.connection_id),
+                }),
+                "no-consent-summary:" + str(event_id),
+            ),
+        ).fetchone()[0]
+        delivery_id = self.conn.execute(
+            sql.SQL("""
+                INSERT INTO {}.kappa_event_deliveries
+                    (event_id,consumer_key,status,attempts,lease_token,lease_expires_at)
+                VALUES (%s,'gmail_integrations','processing',1,%s,NOW()+INTERVAL '5 minutes')
+                RETURNING id
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id, lease_token),
+        ).fetchone()[0]
+        summary = {
+            "total": 1,
+            "categories": {"entrevista": 1},
+            "priorities": {"alta": 1},
+            "unclassified_signals": {},
+        }
+        self.conn.execute("SET ROLE kappa_event_gmail_integrations_executor")
+        stored = self.conn.execute(
+            sql.SQL("""
+                SELECT {}.kappa_store_gmail_sync_summary_for_delivery(
+                    %s,%s,%s,%s,%s::jsonb
+                )
+            """).format(sql.Identifier(self.schema)),
+            (delivery_id, lease_token, self.connection_id, 1, __import__("json").dumps(summary)),
+        ).fetchone()[0]
+        self.conn.execute("RESET ROLE")
+        self.assertFalse(stored)
 
     def test_valid_session_creates_gmail_read_state_despite_forged_gucs(self):
         state_hash = hashlib.sha256(b"state-one").hexdigest()
