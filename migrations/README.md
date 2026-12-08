@@ -259,3 +259,16 @@ Both outcomes append exactly one audit record with queue, tenant, actor, decisio
 The Flask route is `POST /api/v1/linkedin/publications/{queue_id}/reconciliation`. It validates the decision, evidence and LinkedIn URL before calling the capability. A repeated or non-uncertain resolution returns conflict. This is a manual evidence-based resolution, not automated proof from LinkedIn's API and not a retry mechanism.
 
 The migration is included in the disposable PostgreSQL 16/18.7 integration harness. Keep this slice Draft until both PostgreSQL jobs pass. No shared database, production role, LinkedIn account, worker service, or post has been changed.
+
+## LinkedIn tenant OAuth / worker — forward migrations 0050–0055 (Draft)
+
+These migrations are a forward-only implementation sequence for the customer-owned LinkedIn OAuth and tenant-scoped text publication worker. They are not approved for a shared or production database.
+
+- `0050_linkedin_session_bound_oauth_capabilities.sql`: session-bound OAuth state, callback completion, one-time ticket, status and revocation capabilities.
+- `0051_linkedin_tenant_publication_worker.sql`: least-privilege worker capabilities, leases, bounded retry and uncertain-outcome handling.
+- `0052_linkedin_publication_api_capabilities.sql`: tenant/member-scoped queue creation and listing.
+- `0053_linkedin_dispatch_intent_revocation_serialization.sql`: durable dispatch-intent marker serialized against connection revocation.
+- `0054_linkedin_publication_uncertain_reconciliation.sql`: append-only manual resolution audit and session-bound terminal reconciliation.
+- `0055_linkedin_pre_dispatch_lease_recovery.sql`: expired leases before dispatch intent are safely requeued with the unstarted claim attempt refunded; leases after dispatch intent remain `incerto` and require reconciliation.
+
+The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgres.py` applies 0050–0055 in order. Run the complete backend regression workflow on PostgreSQL 16 and 18.7 before considering the Draft PR for review. Do not glob-apply these files or infer that a source migration is already installed on any Neon branch.
