@@ -21,7 +21,7 @@ class _FakeResponse:
 
 
 class LinkedInPublishWorkerProviderTests(unittest.TestCase):
-    @patch("linkedin_publish_worker.urllib.request.urlopen", return_value=_FakeResponse())
+    @patch("linkedin_publish_worker.open_no_redirect", return_value=_FakeResponse())
     def test_publishes_approved_text_and_returns_post_identifier(self, urlopen):
         post_id, post_url = worker._provider_publish(
             "opaque-access-token", "member-123", "Approved publication text", "202608"
@@ -33,7 +33,7 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
         self.assertEqual(request.get_header("X-restli-protocol-version"), "2.0.0")
         self.assertNotIn("opaque-access-token", request.data.decode("utf-8"))
 
-    @patch("linkedin_publish_worker.urllib.request.urlopen")
+    @patch("linkedin_publish_worker.open_no_redirect")
     def test_rate_limit_is_retryable_with_bounded_delay(self, urlopen):
         urlopen.side_effect = urllib.error.HTTPError(
             "https://api.linkedin.com/rest/posts", 429, "rate limited",
@@ -45,7 +45,7 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
         self.assertEqual(raised.exception.delay_seconds, 45)
         self.assertNotIn("private provider body", str(raised.exception))
 
-    @patch("linkedin_publish_worker.urllib.request.urlopen")
+    @patch("linkedin_publish_worker.open_no_redirect")
     def test_server_error_is_ambiguous_and_never_retryable(self, urlopen):
         urlopen.side_effect = urllib.error.HTTPError(
             "https://api.linkedin.com/rest/posts", 503, "unavailable",
@@ -54,7 +54,7 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
         with self.assertRaises(worker.AmbiguousLinkedInOutcome):
             worker._provider_publish("token", "member-123", "Approved publication text", "202608")
 
-    @patch("linkedin_publish_worker.urllib.request.urlopen")
+    @patch("linkedin_publish_worker.open_no_redirect")
     def test_provider_http_408_is_ambiguous_and_never_retryable(self, urlopen):
         urlopen.side_effect = urllib.error.HTTPError(
             "https://api.linkedin.com/rest/posts", 408, "request timeout",
@@ -64,13 +64,13 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
             worker._provider_publish("token", "member-123", "Approved publication text", "202608")
         self.assertEqual(raised.exception.code, "linkedin_provider_timeout")
 
-    @patch("linkedin_publish_worker.urllib.request.urlopen")
+    @patch("linkedin_publish_worker.open_no_redirect")
     def test_network_timeout_is_ambiguous(self, urlopen):
         urlopen.side_effect = TimeoutError("socket timed out")
         with self.assertRaises(worker.AmbiguousLinkedInOutcome):
             worker._provider_publish("token", "member-123", "Approved publication text", "202608")
 
-    @patch("linkedin_publish_worker.urllib.request.urlopen")
+    @patch("linkedin_publish_worker.open_no_redirect")
     def test_unauthorized_provider_response_requires_reauthorization(self, urlopen):
         urlopen.side_effect = urllib.error.HTTPError(
             "https://api.linkedin.com/rest/posts", 401, "unauthorized",
@@ -80,7 +80,7 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
             worker._provider_publish("token", "member-123", "Approved publication text", "202608")
 
     def test_invalid_member_subject_or_payload_fails_before_network(self):
-        with patch("linkedin_publish_worker.urllib.request.urlopen") as urlopen:
+        with patch("linkedin_publish_worker.open_no_redirect") as urlopen:
             with self.assertRaises(worker.PermanentLinkedInError):
                 worker._provider_publish("token", "member with spaces", "Approved publication text", "202608")
             with self.assertRaises(worker.PermanentLinkedInError):
