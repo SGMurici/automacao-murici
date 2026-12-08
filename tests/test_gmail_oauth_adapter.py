@@ -140,6 +140,23 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         profile.assert_not_called()
         revoke.assert_called_once_with("refresh")
 
+    def test_callback_revokes_refresh_grant_when_access_token_is_missing(self):
+        verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
+        read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
+        with patch.object(gmail_oauth, "_db_connection", return_value=read_conn), \
+             patch.object(gmail_oauth, "_google_post_form", return_value={
+                 "refresh_token": "ephemeral-refresh",
+                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE,
+             }), \
+             patch.object(gmail_oauth, "_gmail_profile") as profile, \
+             patch.object(gmail_oauth, "_revoke_google_authorization_token") as revoke:
+            response = self.client.get(
+                "/api/v1/gmail/oauth/callback?state=" + ("k" * 43) + "&code=authorization-code"
+            )
+        self.assertEqual(response.status_code, 400)
+        profile.assert_not_called()
+        revoke.assert_called_once_with("ephemeral-refresh")
+
     def test_callback_reports_manual_cleanup_when_out_of_scope_grant_cannot_be_revoked(self):
         verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
         read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
