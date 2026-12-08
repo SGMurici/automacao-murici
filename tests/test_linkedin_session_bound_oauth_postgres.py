@@ -106,7 +106,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     ON DELETE CASCADE
             );
         """).format(
-            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
+            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
         ))
 
         cls.conn.execute(sql.SQL("""
@@ -256,11 +256,19 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at)
             VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour')
         """).format(s),(hashlib.sha256(uuid.uuid4().bytes).hexdigest(),self.other_user))
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject','Test account',
+                    ARRAY['w_member_social']::text[],%s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         self.conn.execute(sql.SQL("""
             INSERT INTO {}.client_linkedin_oauth_tickets
                 (ticket_hash,user_id,tenant_id,external_connection_id,expires_at)
             VALUES (%s,%s,%s,%s,NOW()+INTERVAL '5 minutes')
-        """).format(s),(self.ticket_hash,self.user,self.tenant,uuid.uuid4()))
+        """).format(s),(self.ticket_hash,self.user,self.tenant,connection_id))
         # A different tenant selector cannot resolve the first user's session.
         self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
         try:
