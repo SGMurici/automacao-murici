@@ -80,6 +80,11 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         process = process.split("def run_forever(", 1)[0]
         self.assertLess(process.index("cipher = _fernet(token_encryption_key)"), process.index("capabilities.claim_one"))
         self.assertLess(process.index("fullmatch(r\"[0-9]{4}(0[1-9]|1[0-2])\""), process.index("capabilities.claim_one"))
+        self.assertIn('os.environ.get("LINKEDIN_API_VERSION")', process)
+        self.assertNotIn('os.environ.get("LINKEDIN_API_VERSION", "202608")', process)
+        main = WORKER.split("def main():", 1)[1]
+        self.assertIn('os.environ.get("LINKEDIN_API_VERSION")', main)
+        self.assertIn("linkedin_api_version=api_version", main)
 
 
 if __name__ == "__main__":
