@@ -15,7 +15,7 @@ MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilitie
 WORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
 
 
-@unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
+@unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
 class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
