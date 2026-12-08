@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKER = (ROOT / "linkedin_publish_worker.py").read_text(encoding="utf-8")
 MIGRATION = (ROOT / "migrations" / "0053_linkedin_dispatch_intent_revocation_serialization.sql").read_text(encoding="utf-8")
 
 
@@ -12,6 +13,7 @@ class LinkedInDispatchIntentMigrationContractTests(unittest.TestCase):
         self.assertIn("GRANT SELECT (dispatch_intent_at)", MIGRATION)
         self.assertIn("GRANT UPDATE (dispatch_intent_at)", MIGRATION)
         self.assertIn("dispatch_intent_at=pg_catalog.clock_timestamp()", MIGRATION)
+        self.assertIn("q.lease_expires_at>pg_catalog.clock_timestamp()", MIGRATION)
 
     def test_token_read_serializes_against_revocation_before_returning_ciphertext(self):
         read = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1)[1]
@@ -30,6 +32,13 @@ class LinkedInDispatchIntentMigrationContractTests(unittest.TestCase):
         uncertain = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_uncertain", 1)[1]
         uncertain = uncertain.split("CREATE OR REPLACE FUNCTION public.kappa_retry_linkedin_publication", 1)[0]
         self.assertNotIn("dispatch_intent_at=NULL", uncertain)
+
+    def test_worker_commits_dispatch_intent_before_provider_http(self):
+        read = WORKER.index("token_data = capabilities.read_token")
+        commit = WORKER.index("conn.commit()", read)
+        provider = WORKER.index("_provider_publish(", commit)
+        self.assertLess(read, commit)
+        self.assertLess(commit, provider)
 
     def test_capabilities_remain_security_definer_and_worker_only(self):
         self.assertIn("OWNER TO kappa_oauth_capability_owner", MIGRATION)
