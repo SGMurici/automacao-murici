@@ -17,6 +17,7 @@ from linkedin_publications_api import create_linkedin_publications_blueprint
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
 API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
+RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql""
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
@@ -61,6 +62,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 client_post_id UUID,content_hash CHAR(64),post_number INTEGER,title TEXT,
                 content TEXT NOT NULL,scheduled_for TIMESTAMPTZ NOT NULL,
                 status VARCHAR(30) NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,
+                reconciliation_required_at TIMESTAMPTZ,published_at TIMESTAMPTZ,
+                linkedin_post_id TEXT,last_error_code VARCHAR(80),error_message TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),linkedin_post_url TEXT
             )""")
@@ -112,6 +115,12 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         migration = migration.replace("kappa_api_oauth_executor", cls.executor)
         migration = migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
         cls.admin.execute(migration, prepare=False)
+        reconciliation_migration = RECONCILIATION_MIGRATION.read_text(encoding="utf-8")
+        reconciliation_migration = reconciliation_migration.replace("public.", f'"{cls.schema}".')
+        reconciliation_migration = reconciliation_migration.replace("kappa_oauth_capability_owner", cls.owner)
+        reconciliation_migration = reconciliation_migration.replace("kappa_api_oauth_executor", cls.executor)
+        reconciliation_migration = reconciliation_migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
+        cls.admin.execute(reconciliation_migration, prepare=False)
 
     @classmethod
     def tearDownClass(cls):
@@ -123,7 +132,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.conn = psycopg.connect(DATABASE_URL)
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
-        self.conn.execute("TRUNCATE linkedin_publish_queue,auth_sessions,tenant_memberships,app_users RESTART IDENTITY CASCADE")
+        self.conn.execute("TRUNCATE linkedin_publication_reconciliation_audit,linkedin_publish_queue,auth_sessions,tenant_memberships,app_users RESTART IDENTITY CASCADE")
         self.user_id = uuid.uuid4()
         self.tenant_id = uuid.uuid4()
         self.other_tenant_id = uuid.uuid4()
@@ -241,6 +250,73 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             headers={"X-Tenant-ID": str(self.tenant_id)},
         )
         self.assertEqual(response.status_code, 401)
+
+
+    def _insert_uncertain_publication(self):
+        return self.conn.execute("""
+            INSERT INTO linkedin_publish_queue
+                (tenant_id,requested_by_user_id,content,scheduled_for,status,
+                 attempts,reconciliation_required_at,last_error_code,error_message)
+            VALUES (%s,%s,'Ambiguous approved post',NOW()-INTERVAL '1 minute',
+                    'incerto',1,NOW(),'linkedin_network_outcome_unknown',
+                    'linkedin_network_outcome_unknown')
+            RETURNING id
+        """,(self.tenant_id,self.user_id)).fetchone()[0]
+
+    def test_reconciliation_endpoint_confirms_published_and_rejects_replay(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        payload={
+            "decision":"confirm_published",
+            "linkedin_post_id":"urn:li:share:route-test",
+            "linkedin_post_url":"https://www.linkedin.com/feed/update/urn:li:share:route-test",
+            "evidence_note":"Post verificado no perfil do titular da conta",
+        }
+        response=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json=payload,headers=self.headers,
+        )
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.get_json()["queue_status"],"publicado")
+        replay=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json=payload,headers=self.headers,
+        )
+        self.assertEqual(replay.status_code,409)
+
+    def test_reconciliation_endpoint_closes_without_requeue(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        response=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json={
+                "decision":"close_not_published",
+                "evidence_note":"Perfil conferido; nenhuma publicação encontrada",
+            },headers=self.headers,
+        )
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.get_json()["queue_status"],"falhou")
+        state=self.conn.execute(
+            "SELECT status,reconciliation_required_at FROM linkedin_publish_queue WHERE id=%s",
+            (queue_id,),
+        ).fetchone()
+        self.assertEqual(state[0],"falhou")
+        self.assertIsNone(state[1])
+
+    def test_reconciliation_endpoint_rejects_non_linkedin_url(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        response=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json={
+                "decision":"confirm_published",
+                "linkedin_post_id":"urn:li:share:route-test",
+                "linkedin_post_url":"https://linkedin.com.attacker.example/post",
+                "evidence_note":"URL suspeita não deve ser aceita",
+            },headers=self.headers,
+        )
+        self.assertEqual(response.status_code,400)
+
 
 
 if __name__ == "__main__":
