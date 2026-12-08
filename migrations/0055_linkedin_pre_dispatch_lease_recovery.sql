@@ -2,6 +2,21 @@
 -- Before intent, no provider POST can have started: requeue safely and refund the claim.
 -- After intent, the provider outcome may be unknown: quarantine for manual reconciliation.
 
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 CREATE OR REPLACE FUNCTION public.kappa_recover_expired_linkedin_publication_leases()
 RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
@@ -77,5 +92,17 @@ BEGIN
             WHERE p.oid=f AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
        )
     THEN RAISE EXCEPTION 'LinkedIn expired-lease recovery capability invariant failed'; END IF;
+END;
+$$;
+
+DO $$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
+        EXECUTE pg_catalog.format('REVOKE kappa_oauth_capability_owner FROM %I',CURRENT_USER);
+    END IF;
 END;
 $$;
