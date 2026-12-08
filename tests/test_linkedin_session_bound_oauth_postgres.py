@@ -301,12 +301,12 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         ).fetchone()[0], "worker must not create objects in the application schema")
         sequence_access = self.conn.execute("""
             SELECT EXISTS (
-                SELECT 1 FROM pg_catalog.pg_class sequence
-                JOIN pg_catalog.pg_namespace namespace ON namespace.oid=sequence.relnamespace
-                WHERE namespace.nspname=%s AND sequence.relkind='S'
-                  AND (has_sequence_privilege(%s,sequence.oid,'USAGE')
-                       OR has_sequence_privilege(%s,sequence.oid,'SELECT')
-                       OR has_sequence_privilege(%s,sequence.oid,'UPDATE'))
+                SELECT 1 FROM pg_catalog.pg_class seq
+                JOIN pg_catalog.pg_namespace ns ON ns.oid=seq.relnamespace
+                WHERE ns.nspname=%s AND seq.relkind='S'
+                  AND (has_sequence_privilege(%s,seq.oid,'USAGE')
+                       OR has_sequence_privilege(%s,seq.oid,'SELECT')
+                       OR has_sequence_privilege(%s,seq.oid,'UPDATE'))
             )
         """,(self.schema_name,self.worker,self.worker,self.worker)).fetchone()[0]
         self.assertFalse(sequence_access,"worker must not access sequences directly")
@@ -399,12 +399,12 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         ).fetchone()[0], "LOGIN must not create objects in the application schema")
         login_sequence_access = self.conn.execute("""
             SELECT EXISTS (
-                SELECT 1 FROM pg_catalog.pg_class sequence
-                JOIN pg_catalog.pg_namespace namespace ON namespace.oid=sequence.relnamespace
-                WHERE namespace.nspname=%s AND sequence.relkind='S'
-                  AND (has_sequence_privilege(%s,sequence.oid,'USAGE')
-                       OR has_sequence_privilege(%s,sequence.oid,'SELECT')
-                       OR has_sequence_privilege(%s,sequence.oid,'UPDATE'))
+                SELECT 1 FROM pg_catalog.pg_class seq
+                JOIN pg_catalog.pg_namespace ns ON ns.oid=seq.relnamespace
+                WHERE ns.nspname=%s AND seq.relkind='S'
+                  AND (has_sequence_privilege(%s,seq.oid,'USAGE')
+                       OR has_sequence_privilege(%s,seq.oid,'SELECT')
+                       OR has_sequence_privilege(%s,seq.oid,'UPDATE'))
             )
         """,(self.schema_name,self.worker_login,self.worker_login,self.worker_login)).fetchone()[0]
         self.assertFalse(login_sequence_access,"LOGIN must not access sequences directly")
