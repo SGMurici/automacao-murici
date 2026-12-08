@@ -132,7 +132,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.conn = psycopg.connect(DATABASE_URL)
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
-        self.conn.execute("TRUNCATE linkedin_publication_reconciliation_audit,linkedin_publish_queue,auth_sessions,tenant_memberships,app_users RESTART IDENTITY CASCADE")
+        self.conn.execute("TRUNCATE linkedin_publish_queue,auth_sessions,tenant_memberships,app_users CASCADE")
         self.user_id = uuid.uuid4()
         self.tenant_id = uuid.uuid4()
         self.other_tenant_id = uuid.uuid4()
