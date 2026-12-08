@@ -263,6 +263,35 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 "SELECT has_function_privilege(%s, %s, 'EXECUTE')",
                 (self.executor, function_name),
             ).fetchone()[0], f"API executor unexpectedly can execute {name}")
+            public_execute = self.conn.execute("""
+                SELECT EXISTS (
+                    SELECT 1
+                      FROM pg_proc p
+                      CROSS JOIN LATERAL aclexplode(
+                          COALESCE(p.proacl,acldefault('f',p.proowner))
+                      ) acl
+                     WHERE p.oid=%s::regprocedure
+                       AND acl.grantee=0
+                       AND acl.privilege_type='EXECUTE'
+                )
+            """, (function_name,)).fetchone()[0]
+            self.assertFalse(public_execute, f"PUBLIC unexpectedly can execute {name}")
+
+        for role in (self.owner, self.worker):
+            flags = self.conn.execute("""
+                SELECT rolsuper,rolcanlogin,rolcreatedb,rolcreaterole,
+                       rolreplication,rolinherit,rolbypassrls
+                  FROM pg_roles WHERE rolname=%s
+            """, (role,)).fetchone()
+            self.assertEqual(flags,(False,False,False,False,False,False,False))
+        self.assertFalse(self.conn.execute(
+            "SELECT pg_has_role(%s,%s,'MEMBER')",
+            (self.worker,self.owner),
+        ).fetchone()[0], "worker must not inherit or assume capability-owner role")
+        self.assertFalse(self.conn.execute(
+            "SELECT pg_has_role(%s,%s,'MEMBER')",
+            (self.executor,self.owner),
+        ).fetchone()[0], "API executor must not inherit or assume capability-owner role")
 
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
         s = self.schema
