@@ -386,6 +386,26 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             "SELECT has_function_privilege(%s,%s,'EXECUTE')",
             (self.worker_login,f"{self.schema_name}.kappa_claim_linkedin_publication_for_worker(uuid,integer)"),
         ).fetchone()[0], "LOGIN must not inherit executor function privileges")
+
+        worker_functions = (
+            ("kappa_claim_linkedin_publication_for_worker", "uuid,integer"),
+            ("kappa_read_linkedin_token_for_publication", "bigint,uuid"),
+            ("kappa_finalize_linkedin_publication_success", "bigint,uuid,text,text"),
+            ("kappa_mark_linkedin_publication_uncertain", "bigint,uuid,text"),
+            ("kappa_retry_linkedin_publication", "bigint,uuid,text,integer"),
+            ("kappa_fail_linkedin_publication", "bigint,uuid,text"),
+            ("kappa_mark_linkedin_reauthorization_required_for_publication", "bigint,uuid"),
+            ("kappa_recover_expired_linkedin_publication_leases", ""),
+        )
+        for name, signature in worker_functions:
+            function_name = f"{self.schema_name}.{name}({signature})"
+            self.assertFalse(
+                self.conn.execute(
+                    "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                    (self.worker_login, function_name),
+                ).fetchone()[0],
+                f"LOGIN must not directly or implicitly execute {name}",
+            )
         for table in ("linkedin_publish_queue","external_connections"):
             for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
                 self.assertFalse(self.conn.execute(
