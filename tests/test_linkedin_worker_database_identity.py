@@ -24,9 +24,9 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
         return (
             "kappa_linkedin_worker_login",
             "kappa_linkedin_publish_worker_executor",
-            True, False, False, False, False, False,
+            True, False, False, False, False, False, False,
             False, False, False, False, False, False,
-            False, True, False,
+            False, True, False, False, False,
         )
 
     def test_accepts_only_expected_login_set_to_dedicated_executor(self):
@@ -47,13 +47,13 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
 
     def test_rejects_privileged_login_even_when_role_switch_succeeds(self):
         row = list(self._valid_row())
-        row[3] = True  # LOGIN is superuser
+        row[4] = True  # LOGIN is superuser
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
     def test_rejects_executor_that_can_login(self):
         row = list(self._valid_row())
-        row[8] = True
+        row[9] = True
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
@@ -64,14 +64,28 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
         row = list(self._valid_row())
-        row[15] = False
+        row[16] = False
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
         row = list(self._valid_row())
-        row[16] = True
+        row[17] = True
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+    def test_rejects_login_with_inherit_enabled(self):
+        row = list(self._valid_row())
+        row[3] = True
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+    def test_rejects_unexpected_role_memberships(self):
+        for index in (18, 19):
+            with self.subTest(membership_index=index):
+                row = list(self._valid_row())
+                row[index] = True
+                with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+                    worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
     def test_requires_an_explicit_expected_login(self):
         with self.assertRaisesRegex(RuntimeError, "EXPECTED_LOGIN"):
