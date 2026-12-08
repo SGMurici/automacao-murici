@@ -925,6 +925,23 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertEqual(audit,(self.tenant,self.user,"confirm_published",
             "urn:li:share:confirmed","Verified post visible in the member profile"))
 
+    def test_uncertain_reconciliation_rejects_url_without_post_identifier(self):
+        s=self.schema
+        queue_id=self._create_uncertain_queue_row()
+        with self.assertRaises(psycopg.Error):
+            self._as_executor(
+                sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                    %s,%s,%s,'confirm_published',%s,%s,%s)""").format(s),
+                (self.session_hash,self.tenant,queue_id,"urn:li:share:missing-url-id",
+                 "https://www.linkedin.com/feed/update/",
+                 "URL must include the actual post path identifier"),
+            )
+        self.conn.rollback()
+        state=self.conn.execute(sql.SQL(
+            "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state[0],"incerto")
+
     def test_uncertain_reconciliation_close_never_requeues(self):
         s=self.schema
         queue_id=self._create_uncertain_queue_row()
