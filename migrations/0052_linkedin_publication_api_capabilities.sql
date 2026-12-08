@@ -1,6 +1,21 @@
 -- Session-bound capabilities for tenant LinkedIn publication queue API.
 -- Web runtime receives EXECUTE only; no direct table grants are required.
 
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 CREATE OR REPLACE FUNCTION public.kappa_create_linkedin_publication_for_session(
     p_session_token_hash text,
     p_tenant_id uuid,
@@ -170,5 +185,17 @@ BEGIN
            )
         THEN RAISE EXCEPTION 'LinkedIn publication API capability ACL/owner invariant failed: %',f; END IF;
     END LOOP;
+END;
+$$;
+
+DO $$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
+        EXECUTE pg_catalog.format('REVOKE kappa_oauth_capability_owner FROM %I',CURRENT_USER);
+    END IF;
 END;
 $$;
