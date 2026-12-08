@@ -366,6 +366,42 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(status,("publicado","urn:li:share:123"))
 
+    def test_revocation_after_claim_blocks_worker_token_read(self):
+        s = self.schema
+        connection_id = uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-revoke-race','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s), (connection_id,self.user,self.tenant,b"ciphertext"))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Revoke race','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+        """).format(s), (self.tenant,self.user))
+        lease = uuid.uuid4()
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+
+        revoked = self._as_executor(
+            sql.SQL("SELECT {}.kappa_revoke_linkedin_connection_for_session(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,connection_id),
+        )
+        self.assertTrue(revoked[0])
+
+        token_after_revoke = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (claimed[0],lease),
+        )
+        self.assertIsNone(token_after_revoke)
+
     def test_expired_worker_lease_becomes_uncertain_not_retryable(self):
         s=self.schema
         connection_id=uuid.uuid4()
