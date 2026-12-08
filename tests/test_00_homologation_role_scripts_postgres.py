@@ -96,6 +96,20 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 self.assertIsNone(row[8])
                 self.assertFalse(row[9])
 
+    def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_worker_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "GRANT kappa_linkedin_publish_worker_executor", activation
+        )
+        self.assertIn("WITH INHERIT FALSE, SET TRUE, ADMIN FALSE", activation)
+        self.assertIn("kappa_linkedin_publish_worker_runtime_login", activation)
+        self.assertNotIn("PASSWORD", activation.upper())
+        self.assertNotIn("GRANT EXECUTE", activation.upper())
+        self.assertNotIn("GRANT SELECT", activation.upper())
+
     def test_role_scripts_do_not_grant_table_privileges_or_memberships(self):
         memberships = self.conn.execute(
             "SELECT count(*) FROM pg_catalog.pg_auth_members "
