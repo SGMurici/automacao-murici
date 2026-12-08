@@ -63,7 +63,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
             with patch.object(worker, "_provider_publish",
                               side_effect=worker.AmbiguousLinkedInOutcome("linkedin_network_outcome_unknown")):
                 result = worker.process_one(
-                    self.connection_factory, token_encryption_key=self.key
+                    self.connection_factory, token_encryption_key=self.key, linkedin_api_version="202608"
                 )
         self.assertEqual(result["status"], "incerto")
         mark_uncertain.assert_called_once_with(
@@ -78,7 +78,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
             with patch.object(worker, "_provider_publish",
                               side_effect=worker.RetryableLinkedInError("linkedin_rate_limited", 45)):
                 result = worker.process_one(
-                    self.connection_factory, token_encryption_key=self.key
+                    self.connection_factory, token_encryption_key=self.key, linkedin_api_version="202608"
                 )
         self.assertEqual(result["status"], "retry_scheduled")
         retry.assert_called_once_with(
@@ -93,7 +93,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
             with patch.object(worker, "_provider_publish",
                               return_value=("urn:li:share:73", "https://www.linkedin.com/feed/update/urn:li:share:73")):
                 result = worker.process_one(
-                    self.connection_factory, token_encryption_key=self.key
+                    self.connection_factory, token_encryption_key=self.key, linkedin_api_version="202608"
                 )
         self.assertEqual(result["status"], "published")
         finalize.assert_called_once_with(
@@ -110,7 +110,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
             with patch.object(worker, "_provider_publish",
                               return_value=("urn:li:share:74", "https://www.linkedin.com/feed/update/urn:li:share:74")):
                 result = worker.process_one(
-                    self.connection_factory, token_encryption_key=self.key
+                    self.connection_factory, token_encryption_key=self.key, linkedin_api_version="202608"
                 )
         self.assertEqual(result["status"], "outcome_uncertain")
         finalize.assert_called_once()
