@@ -338,6 +338,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             "https://linkedin.com/feed/update/",
             "https://linkedin.com/posts/",
             "https://linkedin.com/feed/update//urn:li:share:123",
+            "https://linkedin.com/feed/update/../other",
+            "https://linkedin.com/posts/./other",
         ):
             response=self.client.post(
                 f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
