@@ -1,6 +1,6 @@
 # LinkedIn tenant OAuth and text publication worker — implementation contract
 
-Status: implementation contract / not yet executable code. This document is deliberately separate from migrations and runtime behavior. No production schema or account is changed by adding this file.
+Status: implementation contract with executable backend components under review in PRs #61 and #62; not production-enabled. This document records the design and release gates. The code and migrations are versioned separately; no production schema or account is changed by this document.
 
 ## Confirmed product acceptance
 
