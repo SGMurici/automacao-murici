@@ -140,7 +140,7 @@ def create_linkedin_publications_blueprint(
                                title, content, scheduled_for, status, attempts,
                                created_at, updated_at
                            )
-                           SELECT %s, %s, %s, %s, %s, %s, %s, 'aguardando_conexao', 0, NOW(), NOW()
+                           SELECT %s, principal.user_id, %s, %s, %s, %s, %s, %s, 'aguardando_conexao', 0, NOW(), NOW()
                              FROM principal
                            ON CONFLICT (tenant_id, client_post_id)
                              WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL
