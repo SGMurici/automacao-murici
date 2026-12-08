@@ -19,6 +19,7 @@ PUBLICATION_API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api
 DISPATCH_INTENT_MIGRATION = ROOT / "migrations" / "0053_linkedin_dispatch_intent_revocation_serialization.sql"
 RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
 LEASE_RECOVERY_MIGRATION = ROOT / "migrations" / "0055_linkedin_pre_dispatch_lease_recovery.sql"
+UNCERTAIN_INTENT_MIGRATION = ROOT / "migrations" / "0056_linkedin_uncertain_requires_dispatch_intent.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -210,6 +211,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         lease_recovery_migration = lease_recovery_migration.replace("public.", f'"{cls.schema_name}".')
         lease_recovery_migration = lease_recovery_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(lease_recovery_migration, prepare=False)
+        uncertain_intent_migration = UNCERTAIN_INTENT_MIGRATION.read_text(encoding="utf-8")
+        uncertain_intent_migration = uncertain_intent_migration.replace("public.", f'"{cls.schema_name}".')
+        uncertain_intent_migration = uncertain_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(uncertain_intent_migration, prepare=False)
         cls.conn.commit()
 
     @classmethod
@@ -783,6 +788,49 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (claimed[0],lease),
         )
         self.assertIsNone(token_after_revoke)
+
+    def test_uncertain_capability_refuses_pre_dispatch_lease_and_accepts_dispatch_intent(self):
+        s=self.schema
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,
+                 attempts,lease_token,lease_expires_at)
+            VALUES (%s,%s,'Pre-dispatch exception','Approved text content',
+                    NOW()-INTERVAL '1 minute','processando',1,%s,NOW()+INTERVAL '2 minutes')
+            RETURNING id
+        """).format(s),(self.tenant,self.user,uuid.uuid4())).fetchone()[0]
+        lease=self.conn.execute(sql.SQL(
+            "SELECT lease_token FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+
+        before_intent=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_uncertain(%s,%s,%s)").format(s),
+            (queue_id,lease,"linkedin_worker_unexpected_error"),
+        )
+        self.assertFalse(before_intent[0])
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,reconciliation_required_at,dispatch_intent_at
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state,("processando",None,None))
+
+        self.conn.execute(sql.SQL("""
+            UPDATE {}.linkedin_publish_queue
+               SET dispatch_intent_at=NOW()
+             WHERE id=%s
+        """).format(s),(queue_id,))
+        after_intent=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_uncertain(%s,%s,%s)").format(s),
+            (queue_id,lease,"linkedin_network_outcome_unknown"),
+        )
+        self.assertTrue(after_intent[0])
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,reconciliation_required_at,dispatch_intent_at
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state[0],"incerto")
+        self.assertIsNotNone(state[1])
+        self.assertIsNotNone(state[2])
 
     def test_expired_pre_dispatch_lease_is_safely_requeued_without_consuming_attempt(self):
         s=self.schema
