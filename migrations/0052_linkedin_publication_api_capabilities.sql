@@ -197,7 +197,7 @@ END;
 $$;
 
 DO $
-DECLARE is_superuser boolean; runtime_role text; table_name text; column_name text;
+DECLARE is_superuser boolean; runtime_role text; table_name text; column_name text; privilege_name text;
 BEGIN
     FOREACH runtime_role IN ARRAY ARRAY[
         'kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor'
@@ -224,24 +224,16 @@ BEGIN
                  WHERE n.nspname='public' AND c.relname=table_name
                    AND a.attnum>0 AND NOT a.attisdropped
             LOOP
-                IF pg_catalog.has_any_column_privilege(
-                    runtime_role,pg_catalog.format('public.%I',table_name),
-                    'SELECT'
-                ) AND EXISTS (
-                    SELECT 1
-                      FROM pg_catalog.pg_attribute a
-                     WHERE a.attrelid=pg_catalog.to_regclass(
-                               pg_catalog.format('public.%I',table_name)
-                           )
-                       AND a.attname=column_name
-                       AND pg_catalog.has_column_privilege(
-                           runtime_role,
-                           pg_catalog.format('public.%I',table_name),
-                           column_name,'SELECT'
-                       )
-                ) THEN
-                    RAISE EXCEPTION 'LinkedIn runtime executor has effective column SELECT privilege: %.%.%',runtime_role,table_name,column_name;
-                END IF;
+                FOREACH privilege_name IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES'] LOOP
+                    IF pg_catalog.has_column_privilege(
+                        runtime_role,
+                        pg_catalog.format('public.%I',table_name),
+                        column_name,privilege_name
+                    ) THEN
+                        RAISE EXCEPTION 'LinkedIn runtime executor has effective column privilege %: %.%.%',
+                            privilege_name,runtime_role,table_name,column_name;
+                    END IF;
+                END LOOP;
             END LOOP;
         END LOOP;
     END LOOP;
