@@ -28,11 +28,13 @@ import account_deletion_core
 import global_admin_core
 from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_triage_items
 from gmail_oauth import gmail_oauth_bp
+from linkedin_publications_api import create_linkedin_publications_blueprint
 
 
 app = Flask(__name__)
 
 app.register_blueprint(gmail_oauth_bp)
+app.register_blueprint(create_linkedin_publications_blueprint(get_db_connection, parse_scheduled_for, safe_error_response))
 
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.config.update(
@@ -332,7 +334,7 @@ def require_scheduler_schema():
                        SELECT 1 FROM pg_indexes
                        WHERE schemaname = current_schema()
                          AND tablename = 'linkedin_publish_queue'
-                         AND indexname = 'uq_linkedin_publish_queue_reserved_post_number'
+                         AND indexname = 'uq_linkedin_publish_queue_legacy_reserved_post_number'
                    )"""
             )
             if not cur.fetchone()[0]:
@@ -1072,7 +1074,8 @@ def scheduler_recover_expired_processing(lease_minutes=15):
                     END,
                     locked_at = NULL,
                     updated_at = NOW()
-                WHERE status = 'processando'
+                WHERE tenant_id IS NULL
+                  AND status = 'processando'
                   AND locked_at IS NOT NULL
                   AND locked_at <= NOW() - (%s * INTERVAL '1 minute')
                 RETURNING id;
@@ -1126,7 +1129,8 @@ def scheduler_publish_one():
                         scheduled_for,
                         attempts
                     FROM linkedin_publish_queue
-                    WHERE status = 'agendado'
+                    WHERE tenant_id IS NULL
+                      AND status = 'agendado'
                       AND scheduled_for <= NOW()
                     ORDER BY scheduled_for ASC, id ASC
                     LIMIT 1
