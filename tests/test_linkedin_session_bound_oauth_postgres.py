@@ -388,6 +388,15 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     ).fetchone()[0],
                     f"API executor unexpectedly has direct {privilege} on {table}",
                 )
+        column_grants = self.conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM information_schema.column_privileges
+                 WHERE table_schema=%s
+                   AND table_name IN ('linkedin_publish_queue','external_connections')
+                   AND grantee IN (%s,%s)
+            )
+        """,(self.schema_name,self.executor,self.worker)).fetchone()[0]
+        self.assertFalse(column_grants,"runtime executors unexpectedly have column-level table grants")
         api_functions = (
             ("kappa_create_linkedin_publication_for_session",
              "text,uuid,uuid,text,integer,text,text,timestamptz"),
