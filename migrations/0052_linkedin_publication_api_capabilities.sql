@@ -122,6 +122,7 @@ BEGIN
     SELECT true,q.client_post_id,q.id,q.status::text,q.scheduled_for,q.linkedin_post_url
       FROM public.linkedin_publish_queue AS q
      WHERE q.tenant_id=v_tenant_id
+       AND q.requested_by_user_id=v_user_id
      ORDER BY q.scheduled_for DESC,q.id DESC
      LIMIT p_limit;
 
