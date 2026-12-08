@@ -48,12 +48,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             connections.append(connection)
         cipher = MagicMock()
         cipher.encrypt.return_value = b"encrypted-token"
-        with patch.object(linkedin_oauth, "_db_connection", side_effect=connections), \\
-             patch.object(linkedin_oauth, "_post_form", return_value={"access_token": "opaque-token", "expires_in": 3600}), \\
-             patch.object(linkedin_oauth, "_introspect_and_validate", return_value=linkedin_oauth.PUBLISHING_SCOPES), \\
-             patch.object(linkedin_oauth, "_get_userinfo", return_value=("member-subject", "Test member")), \\
-             patch.object(linkedin_oauth, "_fernet", return_value=cipher), \\
-             patch.object(linkedin_oauth.secrets, "token_hex", return_value="a" * 64):
+        with patch.object(linkedin_oauth, "_db_connection", side_effect=connections), patch.object(linkedin_oauth, "_post_form", return_value={"access_token": "opaque-token", "expires_in": 3600}), patch.object(linkedin_oauth, "_introspect_and_validate", return_value=linkedin_oauth.PUBLISHING_SCOPES), patch.object(linkedin_oauth, "_get_userinfo", return_value=("member-subject", "Test member")), patch.object(linkedin_oauth, "_fernet", return_value=cipher), patch.object(linkedin_oauth.secrets, "token_hex", return_value="a" * 64):
             response = self.client.get(
                 "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&code=valid-code"
             )
