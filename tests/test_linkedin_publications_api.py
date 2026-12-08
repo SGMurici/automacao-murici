@@ -17,7 +17,7 @@ from linkedin_publications_api import create_linkedin_publications_blueprint
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
 API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
-RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql""
+RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
