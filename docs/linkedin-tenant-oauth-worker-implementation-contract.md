@@ -237,3 +237,8 @@ Migration 0038 also establishes the `kappa_oauth_capability_owner` ownership/gra
 A future decoupling is technically possible, but it is a refactor, not a safe base-branch retarget: extract the generic session resolver and its minimum grants/ownership setup into a provider-neutral migration, update 0038 and 0050 to consume that shared foundation without duplicate definitions or privilege drift, then run the complete disposable PostgreSQL 16/18.7 migration harness and all API/worker regressions on a clean branch. Do not cherry-pick or rebase the current LinkedIn PR stack until that extraction is independently validated.
 
 Decision for this delivery: retain the existing dependency chain. The expected savings from shortening the PR stack do not currently justify the migration/ACL refactor risk while the text-publishing MVP is awaiting CI and runtime homologation.
+
+
+### Calendar-aware LinkedIn API version validation — 08/12/2026
+
+The worker validates `LINKEDIN_API_VERSION` before lease recovery or queue claim. Validation now requires the exact `YYYYMM` shape **and** a calendar month from `01` through `12`; values such as `202600` and `202613` fail closed before any queue attempt is consumed. Regression coverage includes malformed strings, invalid months, and a valid month.
