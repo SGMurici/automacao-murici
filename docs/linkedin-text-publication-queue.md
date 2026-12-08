@@ -10,7 +10,7 @@ This increment implements the authenticated, tenant-scoped text queue used by th
 - Tenant selection: `X-Tenant-ID: <tenant UUID>`
 - The POST body must repeat the same `tenant_id` and include `client_post_id`, `title`, `content`, and timezone-aware `scheduled_for`. `post_number` is optional.
 
-The API validates the session, active user, and active tenant membership in the SQL statement that inserts or reads queue data. It does not trust a user ID supplied by the client.
+The API validates the session, active user, and active tenant membership in the SQL statement that inserts or reads queue data. New client rows remain in `aguardando_conexao`; they are not represented as externally scheduled or published. It does not trust a user ID supplied by the client.
 
 ## Idempotency
 The pair `tenant_id + client_post_id` is the idempotency key. A canonical SHA-256 payload hash covers post number, title, text, and normalized scheduled time. Repeating the same request returns the original queue item; reusing the key with changed content or schedule returns HTTP 409.
