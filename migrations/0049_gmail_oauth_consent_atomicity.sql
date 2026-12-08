@@ -223,3 +223,73 @@ BEGIN
     RETURN true;
 END;
 $$;
+
+-- CREATE OR REPLACE preserves ownership and ACLs, but fail the migration if
+-- either capability ever drifts away from its least-privilege contract.
+DO $kappa$
+DECLARE
+    v_function regprocedure;
+    v_function_count integer := 0;
+    v_owner text;
+    v_security_definer boolean;
+    v_config text[];
+    v_schema_oid oid;
+BEGIN
+    FOREACH v_function IN ARRAY ARRAY[
+        'public.kappa_create_google_gmail_oauth_state_for_session(text,uuid,text,bytea,integer)'::regprocedure,
+        'public.kappa_complete_google_gmail_oauth_for_state(text,text,uuid,text,text,text[],bytea,bytea,timestamptz,integer)'::regprocedure
+    ]
+    LOOP
+        SELECT pg_catalog.pg_get_userbyid(p.proowner),
+               p.prosecdef,
+               p.proconfig,
+               p.pronamespace
+          INTO v_owner,v_security_definer,v_config,v_schema_oid
+          FROM pg_catalog.pg_proc AS p
+         WHERE p.oid=v_function;
+
+        IF v_owner IS DISTINCT FROM 'kappa_oauth_capability_owner' THEN
+            RAISE EXCEPTION 'Gmail OAuth capability has unexpected owner: %',v_owner;
+        END IF;
+        IF v_security_definer IS DISTINCT FROM true THEN
+            RAISE EXCEPTION 'Gmail OAuth capability must remain SECURITY DEFINER';
+        END IF;
+        IF NOT COALESCE(v_config @> ARRAY['search_path=pg_catalog'],false) THEN
+            RAISE EXCEPTION 'Gmail OAuth capability must pin search_path to pg_catalog';
+        END IF;
+        IF NOT pg_catalog.has_function_privilege(
+            'kappa_api_oauth_executor',v_function,'EXECUTE'
+        ) THEN
+            RAISE EXCEPTION 'API OAuth executor is missing Gmail OAuth capability EXECUTE';
+        END IF;
+        IF NOT pg_catalog.has_function_privilege(
+            'kappa_oauth_capability_owner',v_function,'EXECUTE'
+        ) THEN
+            RAISE EXCEPTION 'Gmail OAuth capability owner is missing function EXECUTE';
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_proc AS p
+              CROSS JOIN LATERAL pg_catalog.aclexplode(
+                  COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+              ) AS acl
+             WHERE p.oid=v_function
+               AND acl.grantee=0
+               AND acl.privilege_type='EXECUTE'
+        ) THEN
+            RAISE EXCEPTION 'PUBLIC must not have EXECUTE on Gmail OAuth capabilities';
+        END IF;
+        IF pg_catalog.has_schema_privilege(
+            'kappa_oauth_capability_owner',v_schema_oid,'CREATE'
+        ) THEN
+            RAISE EXCEPTION 'Gmail OAuth capability owner must not retain CREATE on its schema';
+        END IF;
+
+        v_function_count := v_function_count + 1;
+    END LOOP;
+
+    IF v_function_count <> 2 THEN
+        RAISE EXCEPTION 'Expected exactly two Gmail OAuth capabilities, found %',v_function_count;
+    END IF;
+END;
+$kappa$;
