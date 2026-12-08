@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -163,6 +164,17 @@ def _provider_publish(access_token, external_account_id, content, api_version):
 
 
 def process_one(connection_factory, *, token_encryption_key, linkedin_api_version=None):
+    # Validate local credentials/configuration before claiming a queue row.
+    # A malformed key or API version must never strand a post after dispatch intent.
+    cipher = _fernet(token_encryption_key)
+    api_version = (
+        linkedin_api_version
+        if linkedin_api_version is not None
+        else os.environ.get("LINKEDIN_API_VERSION", "202608")
+    )
+    if not isinstance(api_version, str) or not re.fullmatch(r"[0-9]{6}", api_version):
+        raise ValueError("LINKEDIN_API_VERSION must use YYYYMM format")
+
     lease_token = uuid.uuid4()
     with connection_factory() as conn:
         capabilities.recover_expired_leases(conn)
@@ -206,9 +218,7 @@ def process_one(connection_factory, *, token_encryption_key, linkedin_api_versio
                 conn.commit()
             return {"status": "reauthorization_required", "queue_id": queue_id}
 
-        cipher = _fernet(token_encryption_key)
         access_token = _decrypt_access_token(token_data["access_token_ciphertext"], cipher)
-        api_version = linkedin_api_version or os.environ.get("LINKEDIN_API_VERSION", "202608")
         post_id, post_url = _provider_publish(
             access_token, token_data["external_account_id"], delivery["content"], api_version
         )
