@@ -176,11 +176,11 @@ def create_linkedin_publications_blueprint(
                     if not rows or not rows[0][0]:
                         return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
                 items = [{
-                    "client_post_id": str(row[0]),
-                    "queue_id": row[1],
-                    "queue_status": row[2],
-                    "scheduled_for": row[3].isoformat() if row[3] else None,
-                    "linkedin_post_url": row[4],
+                    "client_post_id": str(row[1]),
+                    "queue_id": row[2],
+                    "queue_status": row[3],
+                    "scheduled_for": row[4].isoformat() if row[4] else None,
+                    "linkedin_post_url": row[5],
                 } for row in rows if row[1] is not None]
             response = jsonify({"status": "ok", "itens": items, "limite": 100})
             response.headers["Cache-Control"] = "no-store"
