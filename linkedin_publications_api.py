@@ -232,7 +232,13 @@ def create_linkedin_publications_blueprint(
             if (
                 parsed_url.scheme != "https"
                 or parsed_url.hostname not in ("linkedin.com", "www.linkedin.com")
-                or not (parsed_url.path.startswith("/feed/update/") or parsed_url.path.startswith("/posts/"))
+                or not any(
+                    parsed_url.path.startswith(prefix)
+                    and parsed_url.path[len(prefix):]
+                    and not parsed_url.path[len(prefix):].startswith("/")
+                    and parsed_url.path[len(prefix):].split("/", 1)[0] not in (".", "..")
+                    for prefix in ("/feed/update/", "/posts/")
+                )
                 or parsed_url.username or parsed_url.password
                 or parsed_port not in (None, 443)
             ):
