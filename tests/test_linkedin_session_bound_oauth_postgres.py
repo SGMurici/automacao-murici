@@ -334,14 +334,12 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     ARRAY['email','openid','profile','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
-        self.conn.execute(sql.SQL("""
+        queue_id=self.conn.execute(sql.SQL("""
             INSERT INTO {}.linkedin_publish_queue
                 (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
             VALUES (%s,%s,'Test','Approved text content',NOW()-INTERVAL '1 minute',
                     'agendado',0) RETURNING id
-        """).format(s),(self.tenant,self.user))
-        queue_id=self.conn.execute("SELECT currval(pg_get_serial_sequence(%s,'id'))",
-                                   (f"{self.schema_name}.linkedin_publish_queue",)).fetchone()[0]
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
         lease=uuid.uuid4()
         claimed=self._as_worker(
             sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
