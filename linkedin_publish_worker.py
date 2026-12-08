@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import psycopg
@@ -266,6 +267,62 @@ def run_forever(connection_factory, *, token_encryption_key, linkedin_api_versio
             logger.info("LinkedIn publication worker result: status=%s queue_id=%s",
                         result["status"], result.get("queue_id"))
 
+
+
+def _verify_worker_connection(conn, expected_login):
+    """Fail closed unless this connection is the dedicated least-privilege worker."""
+    if not isinstance(expected_login, str) or not expected_login or len(expected_login) > 63:
+        raise RuntimeError("LINKEDIN_WORKER_EXPECTED_LOGIN is required and must be a valid PostgreSQL role name")
+
+    # The LOGIN must have a direct SET-capable membership in this NOLOGIN role.
+    # Switching role makes the capability grants effective without granting
+    # direct table or sequence privileges to the LOGIN.
+    conn.execute("SET ROLE kappa_linkedin_publish_worker_executor")
+    row = conn.execute(
+        """SELECT session_user::text,current_user::text,
+                  login.rolcanlogin,login.rolsuper,login.rolcreatedb,
+                  login.rolcreaterole,login.rolreplication,login.rolbypassrls,
+                  executor.rolcanlogin,executor.rolsuper,executor.rolcreatedb,
+                  executor.rolcreaterole,executor.rolreplication,executor.rolbypassrls,
+                  membership.inherit_option,membership.set_option,membership.admin_option
+             FROM pg_catalog.pg_roles AS login
+             JOIN pg_catalog.pg_roles AS executor
+               ON executor.rolname='kappa_linkedin_publish_worker_executor'
+             JOIN pg_catalog.pg_auth_members AS membership
+               ON membership.member=login.oid
+              AND membership.roleid=executor.oid
+            WHERE login.rolname=%s""",
+        (expected_login,),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("LinkedIn worker database identity or direct role membership is invalid")
+
+    (
+        session_login,current_role,login_can_login,login_super,login_createdb,
+        login_createrole,login_replication,login_bypassrls,executor_can_login,
+        executor_super,executor_createdb,executor_createrole,executor_replication,
+        executor_bypassrls,_inherit_option,set_option,admin_option,
+    ) = row
+    if (
+        session_login != expected_login
+        or current_role != "kappa_linkedin_publish_worker_executor"
+        or login_can_login is not True
+        or any((login_super,login_createdb,login_createrole,login_replication,login_bypassrls))
+        or executor_can_login is not False
+        or any((executor_super,executor_createdb,executor_createrole,executor_replication,executor_bypassrls))
+        or set_option is not True
+        or admin_option is not False
+    ):
+        raise RuntimeError("LinkedIn worker database identity violates least-privilege requirements")
+    return conn
+
+
+@contextmanager
+def _worker_connection_factory(database_url, expected_login):
+    """Open and verify every worker DB connection before using capabilities."""
+    with psycopg.connect(database_url, connect_timeout=10) as conn:
+        _verify_worker_connection(conn, expected_login)
+        yield conn
 
 def main():
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
