@@ -26,8 +26,9 @@ permissions:
 
 concurrency:
   # push and pull_request for the same source branch share one group.
+  # Keep the latest queued run; do not cancel the active run when both events fire.
   group: backend-tests-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   python-tests:
