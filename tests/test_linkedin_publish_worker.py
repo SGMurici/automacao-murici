@@ -55,6 +55,16 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
             worker._provider_publish("token", "member-123", "Approved publication text", "202608")
 
     @patch("linkedin_publish_worker.urllib.request.urlopen")
+    def test_provider_http_408_is_ambiguous_and_never_retryable(self, urlopen):
+        urlopen.side_effect = urllib.error.HTTPError(
+            "https://api.linkedin.com/rest/posts", 408, "request timeout",
+            {}, io.BytesIO(b"provider body"),
+        )
+        with self.assertRaises(worker.AmbiguousLinkedInOutcome) as raised:
+            worker._provider_publish("token", "member-123", "Approved publication text", "202608")
+        self.assertEqual(raised.exception.code, "linkedin_provider_timeout")
+
+    @patch("linkedin_publish_worker.urllib.request.urlopen")
     def test_network_timeout_is_ambiguous(self, urlopen):
         urlopen.side_effect = TimeoutError("socket timed out")
         with self.assertRaises(worker.AmbiguousLinkedInOutcome):
