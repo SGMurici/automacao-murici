@@ -33,6 +33,27 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
         self.assertEqual(request.get_header("X-restli-protocol-version"), "2.0.0")
         self.assertNotIn("opaque-access-token", request.data.decode("utf-8"))
 
+
+    @patch("linkedin_publish_worker.open_no_redirect")
+    def test_oversized_success_response_without_post_id_is_quarantined(self, urlopen):
+        response = _FakeResponse()
+        response.headers = {}
+        response.read = lambda limit: b"x" * limit
+        urlopen.return_value = response
+        with self.assertRaises(worker.AmbiguousLinkedInOutcome) as raised:
+            worker._provider_publish("token", "member-123", "Approved publication text", "202608")
+        self.assertEqual(raised.exception.code, "linkedin_provider_response_too_large")
+
+    @patch("linkedin_publish_worker.open_no_redirect")
+    def test_success_response_with_header_does_not_read_unneeded_body(self, urlopen):
+        response = _FakeResponse()
+        response.read = lambda *_args: (_ for _ in ()).throw(AssertionError("body should not be read"))
+        urlopen.return_value = response
+        post_id, _ = worker._provider_publish(
+            "token", "member-123", "Approved publication text", "202608"
+        )
+        self.assertEqual(post_id, "urn:li:share:123")
+
     @patch("linkedin_publish_worker.open_no_redirect")
     def test_rate_limit_is_retryable_with_bounded_delay(self, urlopen):
         urlopen.side_effect = urllib.error.HTTPError(
