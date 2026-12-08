@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"
 WORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
 PUBLICATION_API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
+DISPATCH_INTENT_MIGRATION = ROOT / "migrations" / "0053_linkedin_dispatch_intent_revocation_serialization.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -193,6 +194,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         api_migration = api_migration.replace("public.", f'"{cls.schema_name}".')
         api_migration = api_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(api_migration, prepare=False)
+        dispatch_intent_migration = DISPATCH_INTENT_MIGRATION.read_text(encoding="utf-8")
+        dispatch_intent_migration = dispatch_intent_migration.replace("public.", f'"{cls.schema_name}".')
+        dispatch_intent_migration = dispatch_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(dispatch_intent_migration, prepare=False)
         cls.conn.commit()
 
     @classmethod
