@@ -208,7 +208,7 @@ ALTER FUNCTION public.kappa_resolve_linkedin_publication_uncertain_for_session(
     text,uuid,bigint,text,text,text,text
 ) OWNER TO kappa_oauth_capability_owner;
 
-DO $
+DO $$
 DECLARE
     f regprocedure := 'public.kappa_resolve_linkedin_publication_uncertain_for_session(text,uuid,bigint,text,text,text,text)'::regprocedure;
     v_owner text;
