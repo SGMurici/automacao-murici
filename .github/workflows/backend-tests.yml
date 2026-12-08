@@ -25,7 +25,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: backend-tests-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  # push and pull_request for the same source branch share one group.
+  group: backend-tests-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
