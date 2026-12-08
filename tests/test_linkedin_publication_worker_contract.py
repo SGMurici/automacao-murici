@@ -79,7 +79,7 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         process = WORKER.split("def process_one(", 1)[1]
         process = process.split("def run_forever(", 1)[0]
         self.assertLess(process.index("cipher = _fernet(token_encryption_key)"), process.index("capabilities.claim_one"))
-        self.assertLess(process.index("fullmatch(r\"[0-9]{6}\""), process.index("capabilities.claim_one"))
+        self.assertLess(process.index("fullmatch(r\"[0-9]{4}(0[1-9]|1[0-2])\""), process.index("capabilities.claim_one"))
 
 
 if __name__ == "__main__":
