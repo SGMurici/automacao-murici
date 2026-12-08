@@ -23,6 +23,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         cls.owner = "kappa_oauth_capability_owner"
         cls.executor = "kappa_api_oauth_executor"
         cls.conn = psycopg.connect(DATABASE_URL)
+        # Keep the integration harness fail-fast if a DDL lock or SQL statement
+        # unexpectedly blocks in CI; this is a disposable test database only.
+        cls.conn.execute("SET statement_timeout = '20s'")
+        cls.conn.execute("SET lock_timeout = '5s'")
         cls.conn.execute(
             f"CREATE ROLE {cls.owner} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
             "NOINHERIT NOREPLICATION NOBYPASSRLS"
