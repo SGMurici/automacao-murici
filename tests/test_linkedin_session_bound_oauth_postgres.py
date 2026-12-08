@@ -1,6 +1,8 @@
 """Disposable PostgreSQL integration tests for LinkedIn session-bound OAuth SQL."""
 import hashlib
 import os
+import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -557,6 +559,106 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,),
         ).fetchone()
         self.assertEqual(status,("publicado","urn:li:share:123"))
+
+    def test_concurrent_revocation_waits_for_committed_dispatch_intent(self):
+        """A real second connection must wait on the connection-row lock held by token read."""
+        s = self.schema
+        connection_id = uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-concurrent','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s), (connection_id,self.user,self.tenant,b"ciphertext"))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Concurrent dispatch intent','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+        """).format(s), (self.tenant,self.user))
+        lease = uuid.uuid4()
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        queue_id = claimed[0]
+        # Commit fixture and lease so the independent revocation connection can see them.
+        self.conn.commit()
+
+        token = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNotNone(token)
+        self.assertEqual(token[5],b"ciphertext")
+        intent_at = self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNotNone(intent_at)
+
+        application_name = "kappa_linkedin_revoke_" + uuid.uuid4().hex[:16]
+        started = threading.Event()
+        results = []
+        errors = []
+
+        def revoke_on_second_connection():
+            try:
+                with psycopg.connect(DATABASE_URL, application_name=application_name) as revoker:
+                    revoker.execute("SET lock_timeout = '5s'")
+                    revoker.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+                    started.set()
+                    result = revoker.execute(
+                        sql.SQL("SELECT {}.kappa_revoke_linkedin_connection_for_session(%s,%s,%s)").format(s),
+                        (self.session_hash,self.tenant,connection_id),
+                    ).fetchone()
+                    revoker.commit()
+                    results.append(result)
+            except Exception as exc:  # surfaced in the main test thread
+                errors.append(exc)
+                started.set()
+
+        thread = threading.Thread(target=revoke_on_second_connection,daemon=True)
+        thread.start()
+        self.assertTrue(started.wait(timeout=5),"revocation worker did not start")
+
+        # Observe PostgreSQL itself reporting a lock wait; do not infer concurrency
+        # from thread scheduling or rely on an arbitrary sleep.
+        wait_observed = False
+        deadline = time.monotonic() + 5
+        with psycopg.connect(DATABASE_URL) as observer:
+            while time.monotonic() < deadline:
+                activity = observer.execute("""
+                    SELECT wait_event_type,state
+                      FROM pg_stat_activity
+                     WHERE application_name=%s
+                """,(application_name,)).fetchone()
+                if activity and activity[0] == "Lock" and activity[1] == "active":
+                    wait_observed = True
+                    break
+                if errors or not thread.is_alive():
+                    break
+                time.sleep(0.01)
+
+        self.assertTrue(wait_observed,"revocation did not enter a PostgreSQL lock wait")
+        # The token-read transaction owns the connection row lock until this commit.
+        self.conn.commit()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive(),"revocation remained blocked after dispatch-intent commit")
+        self.assertEqual(errors,[])
+        self.assertEqual(results,[(True,)])
+
+        state = self.conn.execute(sql.SQL("""
+            SELECT q.dispatch_intent_at,c.status,c.access_token_ciphertext
+              FROM {}.linkedin_publish_queue q
+              JOIN {}.external_connections c ON c.id=q.external_connection_id
+             WHERE q.id=%s
+        """).format(s,s),(queue_id,)).fetchone()
+        self.assertIsNotNone(state[0])
+        self.assertEqual(state[1],"revoked")
+        self.assertIsNone(state[2])
 
     def test_revocation_after_dispatch_intent_is_serialized_and_auditable(self):
         s = self.schema
