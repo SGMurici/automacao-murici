@@ -263,3 +263,6 @@ Migration `0056_linkedin_uncertain_requires_dispatch_intent.sql` tightens the wo
 Once dispatch intent is durable, ambiguous network/provider outcomes remain eligible for immediate quarantine as `incerto`, preserving the no-blind-retry rule. The capability remains SECURITY DEFINER with pinned `search_path=pg_catalog`, owned by `kappa_oauth_capability_owner`, executable only by the worker executor, and inaccessible to PUBLIC/API executor.
 
 The disposable PostgreSQL harness now applies migrations 0050–0056 and tests both sides of the boundary: pre-intent quarantine is rejected without mutating the queue; after setting dispatch intent, quarantine succeeds. A static security-contract test also asserts the SQL guard. No shared database has been migrated.
+
+
+The generic worker exception path reports `recovery_pending` when the guarded uncertainty capability declines the transition (for example, an exception before dispatch intent). It does not schedule an immediate retry; the existing lease expiry recovery makes the state transition based on the durable marker. The orchestration suite covers this pre-dispatch case.
