@@ -243,3 +243,19 @@ The PostgreSQL harness applies 0050, 0051 and 0052 and tests idempotent creation
 - The migration preserves the worker-only EXECUTE boundary and grants the capability owner only the additional queue-column SELECT/UPDATE needed for the marker.
 
 The PostgreSQL harness now applies 0053 after 0050–0052 and includes a regression case for revocation after dispatch intent, in addition to the existing case where revocation before token read blocks retrieval. CI must validate both PostgreSQL 16 and 18.7 before this change is considered proven. No shared database was modified.
+
+
+## 0054 — Manual resolution of ambiguous LinkedIn publication outcomes (Draft)
+
+`0054_linkedin_publication_uncertain_reconciliation.sql` adds a session-bound capability to resolve only queue rows in `incerto`. The caller's user and tenant are derived from the active Bearer-session hash; the queue row is locked and must belong to that same user and tenant. Concurrent or replayed resolutions cannot both succeed.
+
+The only terminal decisions are:
+
+- `confirm_published`: requires the LinkedIn post identifier, an HTTPS URL on the official `linkedin.com` host, and an evidence note; marks the queue row `publicado`.
+- `close_not_published`: requires an evidence note and closes the queue row as `falhou`; it does not requeue or retry the original POST.
+
+Both outcomes append exactly one audit record with queue, tenant, actor, decision, evidence and timestamp. The audit table rejects UPDATE, DELETE and TRUNCATE; runtime roles receive no direct table access. The API executor receives EXECUTE only on the fixed-purpose capability. The worker executor cannot resolve uncertain posts.
+
+The Flask route is `POST /api/v1/linkedin/publications/{queue_id}/reconciliation`. It validates the decision, evidence and LinkedIn URL before calling the capability. A repeated or non-uncertain resolution returns conflict. This is a manual evidence-based resolution, not automated proof from LinkedIn's API and not a retry mechanism.
+
+The migration is included in the disposable PostgreSQL 16/18.7 integration harness. Keep this slice Draft until both PostgreSQL jobs pass. No shared database, production role, LinkedIn account, worker service, or post has been changed.
