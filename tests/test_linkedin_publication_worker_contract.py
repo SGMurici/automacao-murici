@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = (ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql").read_text(encoding="utf-8")
 WORKER = (ROOT / "linkedin_publish_worker.py").read_text(encoding="utf-8")
 RECOVERY_MIGRATION = (ROOT / "migrations" / "0055_linkedin_pre_dispatch_lease_recovery.sql").read_text(encoding="utf-8")
+UNCERTAIN_INTENT_MIGRATION = (ROOT / "migrations" / "0056_linkedin_uncertain_requires_dispatch_intent.sql").read_text(encoding="utf-8")
 
 
 class LinkedInPublicationWorkerContractTests(unittest.TestCase):
@@ -50,6 +51,10 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         self.assertIn("INTERVAL '30 seconds'", RECOVERY_MIGRATION)
         self.assertIn("lease_expired_outcome_unknown", RECOVERY_MIGRATION)
         self.assertIn("test_expired_pre_dispatch_lease_is_safely_requeued_without_consuming_attempt", (ROOT / "tests" / "test_linkedin_session_bound_oauth_postgres.py").read_text(encoding="utf-8"))
+
+    def test_uncertain_quarantine_requires_durable_dispatch_intent(self):
+        self.assertIn("q.dispatch_intent_at IS NOT NULL", UNCERTAIN_INTENT_MIGRATION)
+        self.assertIn("test_uncertain_capability_refuses_pre_dispatch_lease_and_accepts_dispatch_intent", (ROOT / "tests" / "test_linkedin_session_bound_oauth_postgres.py").read_text(encoding="utf-8"))
 
     def test_worker_never_uses_legacy_global_credential_or_retries_ambiguous_post(self):
         self.assertNotIn("PUBLISH_SECRET", WORKER)
