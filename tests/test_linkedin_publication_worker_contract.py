@@ -58,6 +58,15 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         self.assertIn("linkedin_provider_5xx", WORKER)
         self.assertIn("kappa_mark_linkedin_publication_uncertain", (ROOT / "linkedin_publish_capabilities.py").read_text(encoding="utf-8"))
 
+    def test_linkedin_provider_requests_reject_redirects(self):
+        http = (ROOT / "linkedin_http.py").read_text(encoding="utf-8")
+        oauth = (ROOT / "linkedin_oauth.py").read_text(encoding="utf-8")
+        self.assertIn("class _RejectRedirects(HTTPRedirectHandler)", http)
+        self.assertIn("return None", http)
+        self.assertIn("build_opener(_RejectRedirects())", http)
+        self.assertIn("open_no_redirect(req", oauth)
+        self.assertIn("open_no_redirect(req", WORKER)
+
     def test_worker_executor_has_function_grants_but_no_direct_table_grants(self):
         self.assertIn("TO kappa_linkedin_publish_worker_executor", MIGRATION)
         self.assertIn("FROM PUBLIC,kappa_api_oauth_executor", MIGRATION)
