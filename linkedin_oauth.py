@@ -142,7 +142,7 @@ def _introspect_and_validate(access_token, client_id, client_secret):
         "client_secret": client_secret,
         "token": access_token,
     })
-    if payload.get("active") is not True or payload.get("status") != "active":
+    if payload.get("active") is not True or payload.get("status") not in (None, "active"):
         raise ValueError("LinkedIn access token is not active")
     raw_scope = payload.get("scope")
     if not isinstance(raw_scope, str):
