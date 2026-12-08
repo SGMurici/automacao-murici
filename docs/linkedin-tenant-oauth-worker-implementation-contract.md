@@ -208,3 +208,21 @@ This avoids unnecessary manual reconciliation for a worker crash before dispatch
 ### Worker configuration fail-fast before queue claim — 08/12/2026
 
 The worker now validates the Fernet encryption key and the LinkedIn API version (`YYYYMM`) before running lease recovery or claiming a publication. Invalid local configuration therefore stops the worker before it can consume an attempt or create a dispatch-intent marker. Orchestration tests prove both invalid-key and invalid-version cases do not call lease recovery or queue claim.
+
+### Render worker deployment readiness — 08/12/2026
+
+A read-only inspection of the connected Render workspace found three existing resources:
+- `automacao-murici`: public Flask web service, currently tracking `main`, start command `gunicorn app:app`.
+- `automacao-murici-scheduler`: Cron Job on `main`, every 15 minutes, invoking the legacy HTTP route `POST /scheduler/run` with `PUBLISH_SECRET`.
+- `automacao-murici-testes-controlados`: separate web service tracking `drive5-art-upload-test`, with auto-deploy disabled.
+
+There is currently **no Render Background Worker** running `python linkedin_publish_worker.py`. The existing 15-minute cron job is not a substitute: it invokes the legacy scheduler endpoint, does not establish the dedicated worker database identity, and does not claim the new tenant-scoped queue through the worker capabilities.
+
+Deployment gate before any real tenant publication:
+1. Keep the current legacy scheduler unchanged; do not repoint it to the new worker.
+2. After CI is green and homologation roles/migrations are validated, create a separate Render Background Worker for `python linkedin_publish_worker.py`, using the feature/release branch selected for homologation.
+3. Supply only dedicated worker configuration: `LINKEDIN_WORKER_DATABASE_URL`, `LINKEDIN_WORKER_EXPECTED_LOGIN`, `TOKEN_ENCRYPTION_KEY`, and `LINKEDIN_API_VERSION`. Do not reuse the web service's `DATABASE_URL`.
+4. Review the Render plan and recurring cost before creating the service. No worker service, environment variables, deployment, or billing change was made during this inspection.
+5. Keep publication dispatch disabled until the first controlled end-to-end test confirms account ownership, schedule timing, text payload, post ID persistence, and duplicate prevention.
+
+This is an operational deployment dependency, not a code defect. The worker implementation can pass code tests while automatic tenant posting remains unavailable until this dedicated service is deployed and provisioned.
