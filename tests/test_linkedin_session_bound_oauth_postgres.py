@@ -1,0 +1,276 @@
+"""Disposable PostgreSQL integration tests for LinkedIn session-bound OAuth SQL."""
+import hashlib
+import os
+import unittest
+import uuid
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+
+
+DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"
+
+
+@unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
+class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.schema_name = "linkedin_oauth_" + uuid.uuid4().hex
+        cls.schema = sql.Identifier(cls.schema_name)
+        cls.owner = "kappa_oauth_capability_owner"
+        cls.executor = "kappa_api_oauth_executor"
+        cls.conn = psycopg.connect(DATABASE_URL)
+        cls.conn.execute(
+            f"CREATE ROLE {cls.owner} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "NOINHERIT NOREPLICATION NOBYPASSRLS"
+        )
+        cls.conn.execute(
+            f"CREATE ROLE {cls.executor} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "NOINHERIT NOREPLICATION NOBYPASSRLS"
+        )
+        cls.conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
+        cls.conn.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}").format(
+                cls.schema, sql.Identifier(cls.owner), sql.Identifier(cls.executor)
+            )
+        )
+
+        s = cls.schema
+        cls.conn.execute(sql.SQL("""
+            CREATE TABLE {}.app_users (
+                id uuid PRIMARY KEY, status text NOT NULL, deleted_at timestamptz
+            );
+            CREATE TABLE {}.tenants (id uuid PRIMARY KEY);
+            CREATE TABLE {}.tenant_memberships (
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                role varchar(20) NOT NULL, status text NOT NULL,
+                PRIMARY KEY (tenant_id,user_id)
+            );
+            CREATE TABLE {}.auth_sessions (
+                token_hash char(64) PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                authenticated_at timestamptz NOT NULL,
+                expires_at timestamptz NOT NULL, revoked_at timestamptz
+            );
+            CREATE TABLE {}.client_linkedin_oauth_states (
+                state_hash char(64) PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                expires_at timestamptz NOT NULL, consumed_at timestamptz,
+                CHECK (expires_at > created_at),
+                FOREIGN KEY (tenant_id,user_id)
+                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
+            );
+            CREATE TABLE {}.external_connections (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                provider varchar(30) NOT NULL,
+                external_account_id varchar(255) NOT NULL,
+                account_label varchar(160),
+                granted_scopes text[] NOT NULL DEFAULT ARRAY[]::text[],
+                access_token_ciphertext bytea,
+                refresh_token_ciphertext bytea,
+                token_expires_at timestamptz,
+                status varchar(40) NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active','expired','revoked','reauthorization_required')),
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                updated_at timestamptz NOT NULL DEFAULT NOW(),
+                revoked_at timestamptz, connection_purpose varchar(24),
+                FOREIGN KEY (tenant_id,user_id)
+                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
+                UNIQUE (id,tenant_id,user_id,provider,connection_purpose)
+            );
+            CREATE UNIQUE INDEX linkedin_connection_identity_unique
+                ON {}.external_connections(tenant_id,provider,external_account_id)
+                WHERE provider <> 'google_gmail';
+            CREATE TABLE {}.client_linkedin_oauth_tickets (
+                ticket_hash char(64) PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                external_connection_id uuid NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                expires_at timestamptz NOT NULL, consumed_at timestamptz,
+                external_provider varchar(30) NOT NULL DEFAULT 'linkedin'
+                    CHECK (external_provider='linkedin'),
+                CHECK (expires_at > created_at),
+                FOREIGN KEY (tenant_id,user_id)
+                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
+                FOREIGN KEY (external_connection_id,tenant_id,user_id,external_provider)
+                    REFERENCES {}.external_connections(id,tenant_id,user_id,provider)
+                    ON DELETE CASCADE
+            );
+        """).format(
+            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
+        ))
+
+        cls.conn.execute(sql.SQL("""
+            CREATE FUNCTION {}.kappa_resolve_session_tenant_context(
+                p_session_token_hash text,p_tenant_id uuid,p_require_recent_auth boolean DEFAULT false
+            ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+            BEGIN
+                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+                   OR p_tenant_id IS NULL THEN RETURN; END IF;
+                RETURN QUERY
+                SELECT a.user_id,m.tenant_id,m.role
+                  FROM {}.auth_sessions a
+                  JOIN {}.app_users u ON u.id=a.user_id
+                  JOIN {}.tenant_memberships m ON m.user_id=a.user_id
+                 WHERE a.token_hash=p_session_token_hash::char(64)
+                   AND a.revoked_at IS NULL AND a.expires_at>pg_catalog.now()
+                   AND u.status='active' AND u.deleted_at IS NULL
+                   AND m.tenant_id=p_tenant_id AND m.status='active'
+                   AND (NOT p_require_recent_auth OR
+                        a.authenticated_at>=pg_catalog.now()-INTERVAL '15 minutes');
+            END;
+            $fn$;
+        """).format(s, s, s, s))
+        cls.conn.execute(sql.SQL("""
+            GRANT SELECT (token_hash,user_id,authenticated_at,expires_at,revoked_at)
+                ON {}.auth_sessions TO {};
+            GRANT SELECT (id,status,deleted_at) ON {}.app_users TO {};
+            GRANT SELECT (tenant_id,user_id,role,status) ON {}.tenant_memberships TO {};
+            ALTER FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean)
+                OWNER TO {};
+        """).format(
+            s, sql.Identifier(cls.owner), s, sql.Identifier(cls.owner),
+            s, sql.Identifier(cls.owner), s, sql.Identifier(cls.owner)
+        ))
+        migration = MIGRATION.read_text(encoding="utf-8")
+        migration = migration.replace("public.", f'"{cls.schema_name}".')
+        migration = migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(migration, prepare=False)
+        cls.conn.commit()
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(cls.schema))
+            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.executor)))
+            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.owner)))
+            cls.conn.commit()
+        finally:
+            cls.conn.close()
+
+    def setUp(self):
+        self.user = uuid.uuid4()
+        self.tenant = uuid.uuid4()
+        self.other_user = uuid.uuid4()
+        self.other_tenant = uuid.uuid4()
+        self.raw_session = "linkedin-session-" + uuid.uuid4().hex
+        self.session_hash = hashlib.sha256(self.raw_session.encode()).hexdigest()
+        self.state_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        self.ticket_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        s = self.schema
+        self.conn.execute(sql.SQL(
+            "INSERT INTO {}.app_users(id,status) VALUES (%s,'active'),(%s,'active')"
+        ).format(s), (self.user,self.other_user))
+        self.conn.execute(sql.SQL("INSERT INTO {}.tenants(id) VALUES (%s),(%s)").format(s),
+                          (self.tenant,self.other_tenant))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.tenant_memberships(tenant_id,user_id,role,status)
+            VALUES (%s,%s,'owner','active'),(%s,%s,'owner','active')
+        """).format(s), (self.tenant,self.user,self.other_tenant,self.other_user))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at)
+            VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour')
+        """).format(s), (self.session_hash,self.user))
+
+    def tearDown(self):
+        self.conn.rollback()
+
+    def _as_executor(self, query, params):
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        try:
+            return self.conn.execute(query, params).fetchone()
+        finally:
+            self.conn.execute("RESET ROLE")
+
+    def test_session_bound_start_callback_ticket_status_and_revoke(self):
+        s = self.schema
+        started = self._as_executor(
+            sql.SQL("SELECT {}.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,self.state_hash,300),
+        )
+        self.assertTrue(started[0])
+
+        completed = self._as_executor(
+            sql.SQL("SELECT {}.kappa_complete_linkedin_oauth_for_state(%s,%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+            (self.state_hash,self.ticket_hash,uuid.uuid4(),"linkedin-subject-123",
+             "LinkedIn account",["openid","profile","w_member_social"],b"encrypted-access-token",
+             None if False else __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+                 + __import__("datetime").timedelta(hours=1),600),
+        )
+        self.assertTrue(completed[0])
+
+        consumed = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,self.ticket_hash),
+        )
+        connection_id = consumed[0]
+        self.assertIsNotNone(connection_id)
+
+        status = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_connection_status_for_session(%s,%s)").format(s),
+            (self.session_hash,self.tenant),
+        )
+        self.assertEqual(status[0],connection_id)
+        self.assertEqual(status[4],"active")
+        self.assertNotIn(b"encrypted-access-token",status)
+
+        revoked = self._as_executor(
+            sql.SQL("SELECT {}.kappa_revoke_linkedin_connection_for_session(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,connection_id),
+        )
+        self.assertTrue(revoked[0])
+        row = self.conn.execute(sql.SQL(
+            "SELECT status,access_token_ciphertext FROM {}.external_connections WHERE id=%s"
+        ).format(s),(connection_id,)).fetchone()
+        self.assertEqual(row,("revoked",None))
+
+    def test_recent_authentication_is_required_to_start_oauth(self):
+        s=self.schema
+        stale_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at)
+            VALUES (%s,%s,NOW()-INTERVAL '30 minutes',NOW()+INTERVAL '1 hour')
+        """).format(s),(stale_hash,self.user))
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        try:
+            with self.assertRaises(psycopg.Error):
+                self.conn.execute(sql.SQL(
+                    "SELECT {}.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)"
+                ).format(s),(stale_hash,self.tenant,hashlib.sha256(uuid.uuid4().bytes).hexdigest(),300))
+        finally:
+            self.conn.execute("RESET ROLE")
+
+    def test_cross_tenant_session_cannot_consume_completion_ticket(self):
+        s=self.schema
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at)
+            VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour')
+        """).format(s),(hashlib.sha256(uuid.uuid4().bytes).hexdigest(),self.other_user))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.client_linkedin_oauth_tickets
+                (ticket_hash,user_id,tenant_id,external_connection_id,expires_at)
+            VALUES (%s,%s,%s,%s,NOW()+INTERVAL '5 minutes')
+        """).format(s),(self.ticket_hash,self.user,self.tenant,uuid.uuid4()))
+        # A different tenant selector cannot resolve the first user's session.
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        try:
+            with self.assertRaises(psycopg.Error):
+                self.conn.execute(sql.SQL(
+                    "SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)"
+                ).format(s),(self.session_hash,self.other_tenant,self.ticket_hash)).fetchone()
+        finally:
+            self.conn.execute("RESET ROLE")
+
+
+if __name__ == "__main__":
+    unittest.main()
