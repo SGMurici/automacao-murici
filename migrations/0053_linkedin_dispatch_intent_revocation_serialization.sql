@@ -6,9 +6,8 @@
 ALTER TABLE public.linkedin_publish_queue
     ADD COLUMN IF NOT EXISTS dispatch_intent_at timestamptz;
 
-ALTER TABLE public.linkedin_publish_queue
-    ADD COLUMN IF NOT EXISTS dispatch_intent_at timestamptz;
-
+GRANT SELECT (dispatch_intent_at)
+    ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 GRANT UPDATE (dispatch_intent_at)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 
