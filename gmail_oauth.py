@@ -262,32 +262,58 @@ def gmail_oauth_callback():
                     )
             return _json_error("Google não concedeu exatamente o escopo Gmail somente leitura ou retornou dados OAuth inválidos. A conexão não foi salva e a autorização temporária foi revogada quando havia token válido.", 400)
 
-        account_email = _gmail_profile(access_token)
-        cipher = _fernet()
-        access_ciphertext = cipher.encrypt(access_token.encode("utf-8"))
-        refresh_ciphertext = (
-            cipher.encrypt(refresh_token.encode("utf-8"))
-            if refresh_token else None
-        )
-        ticket = secrets.token_hex(32)
-        connection_id = uuid.uuid4()
+        completion_commit_attempted = False
+        completion_committed = False
+        try:
+            account_email = _gmail_profile(access_token)
+            cipher = _fernet()
+            access_ciphertext = cipher.encrypt(access_token.encode("utf-8"))
+            refresh_ciphertext = (
+                cipher.encrypt(refresh_token.encode("utf-8"))
+                if refresh_token else None
+            )
+            ticket = secrets.token_hex(32)
+            connection_id = uuid.uuid4()
 
-        with _db_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """SELECT public.kappa_complete_google_gmail_oauth_for_state(
-                        %s, %s, %s, %s, %s, %s, %s, %s,
-                        pg_catalog.now() + (%s * INTERVAL '1 second'), %s
-                    )""",
-                    (state_hash, _sha256_hex(ticket), connection_id,
-                     account_email, account_email, [GMAIL_SCOPE],
-                     access_ciphertext, refresh_ciphertext, expires_in,
-                     TICKET_TTL_SECONDS),
+            with _db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """SELECT public.kappa_complete_google_gmail_oauth_for_state(
+                            %s, %s, %s, %s, %s, %s, %s, %s,
+                            pg_catalog.now() + (%s * INTERVAL '1 second'), %s
+                        )""",
+                        (state_hash, _sha256_hex(ticket), connection_id,
+                         account_email, account_email, [GMAIL_SCOPE],
+                         access_ciphertext, refresh_ciphertext, expires_in,
+                         TICKET_TTL_SECONDS),
+                    )
+                    callback_completed = bool(cur.fetchone()[0])
+                # Commit even when false: the SQL capability has consumed the
+                # one-time state after detecting missing/revoked processing consent.
+                completion_commit_attempted = True
+                conn.commit()
+                completion_committed = True
+        except Exception:
+            if completion_commit_attempted:
+                # Commit outcome is ambiguous. Revoking here could invalidate
+                # credentials that the database actually persisted.
+                return _json_error(
+                    "Não foi possível confirmar o resultado da conclusão OAuth. Verifique o estado da conexão antes de iniciar outra autorização; não foi possível confirmar a persistência nem a revogação do grant temporário.",
+                    503,
                 )
-                callback_completed = bool(cur.fetchone()[0])
-            # Commit even when false: the SQL capability has consumed the
-            # one-time state after detecting missing/revoked processing consent.
-            conn.commit()
+            try:
+                # No database commit was attempted, so no connection/token was
+                # persisted. Clean up the grant created by Google's token exchange.
+                _revoke_google_authorization_token(refresh_token or access_token)
+            except Exception:
+                return _json_error(
+                    "A autorização Google foi obtida, mas a conclusão local falhou e a revogação do grant temporário não foi confirmada. Remova o acesso do KAPPA nas configurações de segurança da Conta Google.",
+                    502,
+                )
+            return _json_error(
+                "Não foi possível concluir a autorização Gmail. Nenhuma conexão foi salva e o grant temporário do Google foi revogado.",
+                503,
+            )
         if not callback_completed:
             # Google has issued tokens, but the SQL capability rejected persistence
             # because processing consent was revoked during the callback.
