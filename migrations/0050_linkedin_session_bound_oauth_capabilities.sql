@@ -108,7 +108,7 @@ BEGIN
        OR NOT ('w_member_social'=ANY(p_granted_scopes))
        OR NOT (p_granted_scopes <@ ARRAY['openid','profile','email','w_member_social']::text[])
        OR pg_catalog.cardinality(p_granted_scopes) <>
-          (SELECT pg_catalog.count(DISTINCT s)::integer FROM pg_catalog.unnest(p_granted_scopes) AS s)
+          (SELECT pg_catalog.count(DISTINCT s)::integer FROM pg_catalog.unnest(p_granted_scopes) AS scopes(scope))
        OR p_access_token_ciphertext IS NULL
        OR pg_catalog.octet_length(p_access_token_ciphertext)<1
        OR p_token_expires_at IS NULL OR p_token_expires_at<=pg_catalog.now()
@@ -361,7 +361,13 @@ BEGIN
            OR v_secdef IS DISTINCT FROM true
            OR NOT COALESCE(v_config @> ARRAY['search_path=pg_catalog'],false)
            OR NOT pg_catalog.has_function_privilege('kappa_api_oauth_executor',f,'EXECUTE')
-           OR pg_catalog.has_function_privilege('PUBLIC',f,'EXECUTE')
+           OR EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc AS p
+                CROSS JOIN LATERAL pg_catalog.aclexplode(
+                    COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+                ) AS acl
+                WHERE p.oid=f AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
+           )
         THEN RAISE EXCEPTION 'LinkedIn session-bound capability ACL/owner/security invariant failed: %',f; END IF;
     END LOOP;
 END;
