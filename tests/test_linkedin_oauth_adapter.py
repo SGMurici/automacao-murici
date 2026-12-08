@@ -1,0 +1,83 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from flask import Flask
+
+import linkedin_oauth
+
+
+class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        app = Flask(__name__)
+        app.register_blueprint(linkedin_oauth.linkedin_oauth_bp)
+        cls.client = app.test_client()
+
+    def test_start_requires_bearer_session_and_tenant(self):
+        response = self.client.post("/api/v1/linkedin/oauth/start")
+        self.assertEqual(response.status_code, 401)
+
+    def test_callback_rejects_invalid_state_before_provider_exchange(self):
+        with patch.object(linkedin_oauth, "_post_form") as provider:
+            response = self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code")
+        self.assertEqual(response.status_code, 400)
+        provider.assert_not_called()
+
+    def test_completion_status_and_revocation_require_bearer(self):
+        self.assertEqual(
+            self.client.post("/api/v1/linkedin/oauth/complete", json={}).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/linkedin/oauth/status").status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/linkedin/oauth/revoke", json={}).status_code,
+            401,
+        )
+
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+    }, clear=False)
+    @patch.object(linkedin_oauth, "_post_form")
+    def test_introspection_accepts_exact_scope_set_and_optional_status(self, post_form):
+        post_form.return_value = {
+            "active": True,
+            "scope": "w_member_social,email,profile,openid",
+        }
+        scopes = linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
+        self.assertEqual(scopes, linkedin_oauth.PUBLISHING_SCOPES)
+
+    @patch.object(linkedin_oauth, "_post_form")
+    def test_introspection_rejects_inactive_token_or_scope_escalation(self, post_form):
+        post_form.return_value = {
+            "active": False,
+            "status": "revoked",
+            "scope": "openid,profile,email,w_member_social",
+        }
+        with self.assertRaises(ValueError):
+            linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
+        post_form.return_value = {
+            "active": True,
+            "status": "active",
+            "scope": "openid,profile,email,w_member_social,rw_organization_admin",
+        }
+        with self.assertRaises(ValueError):
+            linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
+
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "http://insecure.example/callback",
+    }, clear=False)
+    def test_customer_redirect_uri_must_be_https(self):
+        with self.assertRaises(RuntimeError):
+            linkedin_oauth._required_config()
+
+
+if __name__ == "__main__":
+    unittest.main()
