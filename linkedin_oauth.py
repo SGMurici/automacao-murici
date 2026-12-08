@@ -141,7 +141,7 @@ def _get_userinfo(access_token):
     )
     try:
         with open_no_redirect(req, timeout=15) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            payload = _read_provider_json(response)
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"LinkedIn userinfo returned HTTP {error.code}") from None
     if not isinstance(payload, dict):
