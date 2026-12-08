@@ -278,6 +278,17 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             "SELECT status,access_token_ciphertext FROM {}.external_connections WHERE id=%s"
         ).format(s),(connection_id,)).fetchone()
         self.assertEqual(row,("revoked",None))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'After revoke','Approved text content',
+                    NOW()-INTERVAL '1 minute','aguardando_conexao',0)
+        """).format(s),(self.tenant,self.user))
+        claim_after_revoke=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(claim_after_revoke)
 
     def test_worker_claims_same_tenant_owner_and_finalizes_with_lease(self):
         s=self.schema
