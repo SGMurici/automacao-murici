@@ -108,7 +108,7 @@ BEGIN
        OR NOT ('w_member_social'=ANY(p_granted_scopes))
        OR NOT (p_granted_scopes <@ ARRAY['openid','profile','email','w_member_social']::text[])
        OR pg_catalog.cardinality(p_granted_scopes) <>
-          (SELECT pg_catalog.count(DISTINCT s)::integer FROM pg_catalog.unnest(p_granted_scopes) AS scopes(scope))
+          (SELECT pg_catalog.count(DISTINCT scope)::integer FROM pg_catalog.unnest(p_granted_scopes) AS scopes(scope))
        OR p_access_token_ciphertext IS NULL
        OR pg_catalog.octet_length(p_access_token_ciphertext)<1
        OR p_token_expires_at IS NULL OR p_token_expires_at<=pg_catalog.now()
