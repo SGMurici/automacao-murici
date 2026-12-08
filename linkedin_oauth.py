@@ -353,6 +353,8 @@ def linkedin_oauth_revoke():
                 )
                 revoked = bool(cur.fetchone()[0])
             conn.commit()
-        response = jsonify({"status": "ok", "revoked": revoked})\n        response.headers["Cache-Control"] = "no-store"\n        return response
+        response = jsonify({"status": "ok", "revoked": revoked})
+        response.headers["Cache-Control"] = "no-store"
+        return response
     except Exception:
         return _error("Não foi possível revogar a conexão LinkedIn.", 403)
