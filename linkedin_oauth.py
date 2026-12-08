@@ -42,6 +42,7 @@ STATE_TTL_SECONDS = 600
 TICKET_TTL_SECONDS = 600
 STATE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 TICKET_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+MAX_PROVIDER_JSON_BYTES = 64 * 1024
 
 
 def _error(message, status):
@@ -103,6 +104,15 @@ def _required_config():
     return client_id, client_secret, redirect_uri
 
 
+def _read_provider_json(response):
+    # OAuth token, introspection and userinfo payloads are small JSON objects.
+    # Bound reads so a malformed/upstream response cannot consume unbounded RAM.
+    raw = response.read(MAX_PROVIDER_JSON_BYTES + 1)
+    if len(raw) > MAX_PROVIDER_JSON_BYTES:
+        raise ValueError("LinkedIn OAuth provider response exceeds size limit")
+    return json.loads(raw.decode("utf-8"))
+
+
 def _post_form(url, values, timeout=15):
     body = urllib.parse.urlencode(values).encode("utf-8")
     req = urllib.request.Request(
@@ -113,7 +123,7 @@ def _post_form(url, values, timeout=15):
     )
     try:
         with open_no_redirect(req, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            payload = _read_provider_json(response)
     except urllib.error.HTTPError as error:
         # Do not read/log provider response bodies; they can contain sensitive data.
         raise RuntimeError(f"LinkedIn OAuth provider returned HTTP {error.code}") from None
