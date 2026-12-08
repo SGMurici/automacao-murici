@@ -313,7 +313,7 @@ def linkedin_oauth_status():
                     (_session_hash(raw_token), tenant_id),
                 )
                 rows = cur.fetchall()
-        return jsonify({
+        response = jsonify({
             "status": "ok",
             "connections": [{
                 "external_connection_id": str(row[0]),
@@ -326,6 +326,8 @@ def linkedin_oauth_status():
                 "updated_at": row[7].isoformat() if row[7] else None,
             } for row in rows],
         })
+        response.headers["Cache-Control"] = "no-store"
+        return response
     except Exception:
         return _error("Não foi possível consultar a conexão LinkedIn.", 403)
 
@@ -351,6 +353,6 @@ def linkedin_oauth_revoke():
                 )
                 revoked = bool(cur.fetchone()[0])
             conn.commit()
-        return jsonify({"status": "ok", "revoked": revoked})
+        response = jsonify({"status": "ok", "revoked": revoked})\n        response.headers["Cache-Control"] = "no-store"\n        return response
     except Exception:
         return _error("Não foi possível revogar a conexão LinkedIn.", 403)
