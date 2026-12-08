@@ -224,13 +224,31 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         response = self.client.post("/api/v1/linkedin/publications", json=payload, headers=headers)
         self.assertEqual(response.status_code, 401)
 
-    def test_list_returns_only_the_authenticated_tenant_queue(self):
+    def test_list_returns_only_the_authenticated_users_queue_within_tenant(self):
         created = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
         self.assertEqual(created.status_code, 201)
+        other_user = uuid.uuid4()
+        other_token = "other-list-session-" + uuid.uuid4().hex + uuid.uuid4().hex
+        other_client_post_id = uuid.uuid4()
+        self.conn.execute("INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)", (other_user,))
+        self.conn.execute(
+            "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
+            (identity_core.hash_session_token(other_token), other_user),
+        )
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (other_user, self.tenant_id),
+        )
         self.conn.execute(
             """INSERT INTO linkedin_publish_queue
                (tenant_id,requested_by_user_id,client_post_id,content_hash,content,scheduled_for,status)
-               VALUES (%s,%s,%s,%s,'Other tenant post',NOW()+INTERVAL '1 day','agendado')""",
+               VALUES (%s,%s,%s,%s,'Other member post',NOW()+INTERVAL '1 day','aguardando_conexao')""",
+            (self.tenant_id, other_user, other_client_post_id, "1" * 64),
+        )
+        self.conn.execute(
+            """INSERT INTO linkedin_publish_queue
+               (tenant_id,requested_by_user_id,client_post_id,content_hash,content,scheduled_for,status)
+               VALUES (%s,%s,%s,%s,'Other tenant post',NOW()+INTERVAL '1 day','aguardando_conexao')""",
             (self.other_tenant_id, self.user_id, uuid.uuid4(), "0" * 64),
         )
         self.conn.commit()
@@ -243,6 +261,16 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["client_post_id"], self.client_post_id)
         self.assertEqual(items[0]["queue_id"], created.get_json()["queue_id"])
+
+        other_headers = {
+            "Authorization": "Bearer " + other_token,
+            "X-Tenant-ID": str(self.tenant_id),
+        }
+        other_response = self.client.get("/api/v1/linkedin/publications", headers=other_headers)
+        self.assertEqual(other_response.status_code, 200)
+        other_items = other_response.get_json()["itens"]
+        self.assertEqual(len(other_items), 1)
+        self.assertEqual(other_items[0]["client_post_id"], str(other_client_post_id))
 
     def test_missing_bearer_is_rejected(self):
         response = self.client.get(
