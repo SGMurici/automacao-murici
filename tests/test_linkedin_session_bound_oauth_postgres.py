@@ -11,7 +11,7 @@ from psycopg import sql
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"
+MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"\nWORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
@@ -35,9 +35,14 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             f"CREATE ROLE {cls.executor} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
             "NOINHERIT NOREPLICATION NOBYPASSRLS"
         )
+        cls.worker = "kappa_linkedin_publish_worker_executor"
+        cls.conn.execute(
+            f"CREATE ROLE {cls.worker} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "NOINHERIT NOREPLICATION NOBYPASSRLS"
+        )
         cls.conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
         cls.conn.execute(
-            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}").format(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
                 cls.schema, sql.Identifier(cls.owner), sql.Identifier(cls.executor)
             )
         )
@@ -93,6 +98,24 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             CREATE UNIQUE INDEX linkedin_connection_identity_unique
                 ON {}.external_connections(tenant_id,provider,external_account_id)
                 WHERE provider <> 'google_gmail';
+            CREATE TABLE {}.linkedin_publish_queue (
+                id bigserial PRIMARY KEY,
+                tenant_id uuid,
+                external_connection_id uuid,
+                title text,
+                content text NOT NULL,
+                scheduled_for timestamptz NOT NULL,
+                status varchar(30) NOT NULL DEFAULT 'agendado',
+                attempts integer NOT NULL DEFAULT 0,
+                locked_at timestamptz,
+                reconciliation_required_at timestamptz,
+                published_at timestamptz,
+                linkedin_post_id text,
+                linkedin_post_url text,
+                error_message text,
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                updated_at timestamptz NOT NULL DEFAULT NOW()
+            );
             CREATE TABLE {}.client_linkedin_oauth_tickets (
                 ticket_hash char(64) PRIMARY KEY,
                 user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
@@ -150,12 +173,17 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         migration = migration.replace("public.", f'"{cls.schema_name}".')
         migration = migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(migration, prepare=False)
+        worker_migration = WORKER_MIGRATION.read_text(encoding="utf-8")
+        worker_migration = worker_migration.replace("public.", f'"{cls.schema_name}".')
+        worker_migration = worker_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(worker_migration, prepare=False)
         cls.conn.commit()
 
     @classmethod
     def tearDownClass(cls):
         try:
             cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(cls.schema))
+            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.worker)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.executor)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.owner)))
             cls.conn.commit()
