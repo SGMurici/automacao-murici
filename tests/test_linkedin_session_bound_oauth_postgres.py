@@ -396,7 +396,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertTrue(listed[0])
         self.assertEqual(listed[1],post_id)
         self.assertEqual(listed[2],created[0])
-        self.assertEqual(listed[3],1)
+        own_count = self._as_executor(
+            sql.SQL("SELECT count(*) FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s) WHERE client_post_id IS NOT NULL").format(s),
+            (self.session_hash,self.tenant,100),
+        )
+        self.assertEqual(own_count[0],1)
 
         other_listed = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)").format(s),
@@ -404,7 +408,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertTrue(other_listed[0])
         self.assertEqual(other_listed[1],other_post_id)
-        self.assertEqual(other_listed[3],2)
+        other_count = self._as_executor(
+            sql.SQL("SELECT count(*) FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s) WHERE client_post_id IS NOT NULL").format(s),
+            (other_session,self.tenant,100),
+        )
+        self.assertEqual(other_count[0],1)
 
         unauthorized = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)").format(s),
