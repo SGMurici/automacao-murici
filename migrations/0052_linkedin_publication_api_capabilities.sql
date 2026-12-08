@@ -196,7 +196,7 @@ BEGIN
 END;
 $$;
 
-DO $
+DO $$
 DECLARE is_superuser boolean; runtime_role text; table_name text; column_name text; privilege_name text;
 BEGIN
     FOREACH runtime_role IN ARRAY ARRAY[
