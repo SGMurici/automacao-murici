@@ -141,11 +141,12 @@ REVOKE ALL ON SEQUENCE public.linkedin_publish_queue_id_seq
 
 -- The capability owner, not the web runtime, is the only role with table access.
 GRANT SELECT (id,tenant_id,requested_by_user_id,client_post_id,content_hash,
-              status,scheduled_for,linkedin_post_url)
+              status,scheduled_for,linkedin_post_url,updated_at)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 GRANT INSERT (tenant_id,requested_by_user_id,client_post_id,content_hash,
               post_number,title,content,scheduled_for,status)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+GRANT UPDATE (updated_at) ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 GRANT USAGE,SELECT ON SEQUENCE public.linkedin_publish_queue_id_seq
     TO kappa_oauth_capability_owner;
 
