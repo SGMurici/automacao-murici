@@ -131,12 +131,14 @@ class GmailOAuthAdapterTests(unittest.TestCase):
                  "access_token": "access", "refresh_token": "refresh",
                  "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE + " https://www.googleapis.com/auth/gmail.modify",
              }), \
-             patch.object(gmail_oauth, "_gmail_profile") as profile:
+             patch.object(gmail_oauth, "_gmail_profile") as profile, \
+             patch.object(gmail_oauth, "_revoke_google_authorization_token") as revoke:
             response = self.client.get(
                 "/api/v1/gmail/oauth/callback?state=" + ("a" * 43) + "&code=authorization-code"
             )
         self.assertEqual(response.status_code, 400)
         profile.assert_not_called()
+        revoke.assert_called_once_with("refresh")
 
     def test_callback_stores_only_ciphertext_and_returns_one_time_ticket(self):
         verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
