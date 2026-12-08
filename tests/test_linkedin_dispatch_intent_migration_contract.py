@@ -11,7 +11,7 @@ class LinkedInDispatchIntentMigrationContractTests(unittest.TestCase):
         self.assertIn("ADD COLUMN IF NOT EXISTS dispatch_intent_at timestamptz", MIGRATION)
         self.assertIn("GRANT SELECT (dispatch_intent_at)", MIGRATION)
         self.assertIn("GRANT UPDATE (dispatch_intent_at)", MIGRATION)
-        self.assertIn("dispatch_intent_at=pg_catalog.now()", MIGRATION)
+        self.assertIn("dispatch_intent_at=pg_catalog.clock_timestamp()", MIGRATION)
 
     def test_token_read_serializes_against_revocation_before_returning_ciphertext(self):
         read = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1)[1]
@@ -19,7 +19,7 @@ class LinkedInDispatchIntentMigrationContractTests(unittest.TestCase):
         self.assertIn("FOR UPDATE OF c", read)
         self.assertIn("c.status='active'", read)
         self.assertIn("dispatch_intent_at IS NOT NULL", read)
-        self.assertLess(read.index("FOR UPDATE OF c"), read.index("dispatch_intent_at=pg_catalog.now()"))
+        self.assertLess(read.index("FOR UPDATE OF c"), read.index("dispatch_intent_at=pg_catalog.clock_timestamp()"))
 
     def test_retry_and_new_claim_require_a_fresh_intent_but_uncertain_outcome_keeps_evidence(self):
         claim = MIGRATION.split("CREATE OR REPLACE FUNCTION public.kappa_claim_linkedin_publication_for_worker", 1)[1]
