@@ -19,6 +19,7 @@ import psycopg
 from cryptography.fernet import Fernet, InvalidToken
 
 import linkedin_publish_capabilities as capabilities
+from linkedin_http import open_no_redirect
 
 
 logger = logging.getLogger("kappa.linkedin.publisher")
@@ -109,7 +110,7 @@ def _provider_publish(access_token, external_account_id, content, api_version):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with open_no_redirect(req, timeout=30) as response:
             status = getattr(response, "status", 200)
             response_headers = response.headers
             raw = response.read()
