@@ -819,14 +819,14 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertEqual(recovered[0],1)
         state=self.conn.execute(sql.SQL("""
             SELECT status,reconciliation_required_at,attempts,dispatch_intent_at,
-                   scheduled_for,last_error_code
+                   scheduled_for>NOW(),last_error_code
               FROM {}.linkedin_publish_queue WHERE id=%s
         """).format(s),(queue_id,)).fetchone()
         self.assertEqual(state[0],"agendado")
         self.assertIsNone(state[1])
         self.assertEqual(state[2],0)
         self.assertIsNone(state[3])
-        self.assertGreater(state[4],datetime.now(timezone.utc))
+        self.assertTrue(state[4])
         self.assertEqual(state[5],"worker_interrupted_before_dispatch")
         stale_finalize=self._as_worker(
             sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
