@@ -223,11 +223,16 @@ def create_linkedin_publications_blueprint(
                 or not isinstance(post_url, str) or len(post_url) > 2048
             ):
                 return jsonify({"status": "erro", "mensagem": "Identificador e URL da publicação são obrigatórios."}), 400
-            parsed_url = urlsplit(post_url)
+            try:
+                parsed_url = urlsplit(post_url)
+                parsed_port = parsed_url.port
+            except ValueError:
+                return jsonify({"status": "erro", "mensagem": "URL da publicação inválida."}), 400
             if (
                 parsed_url.scheme != "https"
                 or parsed_url.hostname not in ("linkedin.com", "www.linkedin.com")
                 or parsed_url.username or parsed_url.password
+                or parsed_port not in (None, 443)
             ):
                 return jsonify({"status": "erro", "mensagem": "A URL deve pertencer ao domínio oficial do LinkedIn."}), 400
         elif post_id is not None or post_url is not None:
