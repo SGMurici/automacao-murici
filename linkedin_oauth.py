@@ -127,7 +127,7 @@ def _get_userinfo(access_token):
     if not isinstance(payload, dict):
         raise ValueError("Invalid LinkedIn userinfo response")
     subject = payload.get("sub")
-    if not isinstance(subject, str) or not subject.strip() or len(subject) > 255:
+    if (not isinstance(subject, str) or not subject.strip() or len(subject) > 255\n            or any(ch.isspace() for ch in subject)):
         raise ValueError("LinkedIn userinfo subject is invalid")
     label = payload.get("name")
     if not isinstance(label, str) or not label.strip():
