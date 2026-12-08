@@ -120,7 +120,7 @@ Observed facts:
 Deployment gates:
 1. Provision the dedicated NOLOGIN worker executor and a separate LOGIN principal with membership only in that executor; no web app credential reuse.
 2. Ensure the actual web runtime LOGIN role has membership in `kappa_api_oauth_executor` (and no direct table grants), then test function EXECUTE and direct table denial.
-3. Apply 0050/0051/0052 only on an approved homologation branch after CI passes; verify role ownership, function ACLs, runtime membership, table ACLs, and resulting queue behavior before any production migration.
+3. Apply 0050/0051/0052/0053 only on an approved homologation branch after CI passes; verify role ownership, function ACLs, runtime membership, table ACLs, and resulting queue behavior before any production migration.
 4. Decide whether RLS is required as additional defense-in-depth only after policy design and a test branch exercise.
 
 No Neon writes, branch creation, role changes, migration application, or production changes were made.
@@ -132,7 +132,7 @@ A real runtime-role inspection showed that the queue API still performed direct 
 - `kappa_list_linkedin_publications_for_session` derives the same principal and limits results to the resolved tenant.
 - Both are SECURITY DEFINER, owned by `kappa_oauth_capability_owner`, pin `search_path=pg_catalog`, and grant EXECUTE only to `kappa_api_oauth_executor`. The capability owner gets only the required queue column privileges and sequence usage; API and worker executor roles have direct table/sequence privileges revoked, with migration-time assertions against table-level and column-level grants.
 - `linkedin_publications_api.py` now calls these capabilities rather than directly querying `auth_sessions`, `tenant_memberships` or `linkedin_publish_queue`.
-- The PostgreSQL harness now applies 0050, 0051 and 0052 and adds session-bound create/list, same-tenant cross-member idempotency denial, cross-tenant denial, role separation, owner/search_path and direct-table-denial assertions. The API route integration fixture uses a restricted API executor role and a schema-scoped copy of 0052.
+- The PostgreSQL harness now applies 0050, 0051, 0052 and 0053 and adds session-bound create/list, same-tenant cross-member idempotency denial, cross-tenant denial, role separation, owner/search_path and direct-table-denial assertions. The API route integration fixture uses a restricted API executor role and a schema-scoped copy of 0052.
 
 This closes the mismatch between the queue API's SQL access pattern and the intended least-privilege runtime roles. CI must still confirm the new migration and tests on PostgreSQL 16 and 18.7.
 
@@ -143,3 +143,18 @@ This closes the mismatch between the queue API's SQL access pattern and the inte
 - API queue writes now persist the creating user ID and idempotency replay is restricted to that same creator.
 - No Render environment variables, runtime DB role membership, production migration, OAuth account, real post, merge, or deployment changed.
 - Required deployment inputs to collect later: provision the NOLOGIN role `kappa_linkedin_publish_worker_executor`; grant a dedicated `LINKEDIN_WORKER_DATABASE_URL` login membership in that role only (never reuse the web app `DATABASE_URL`); set `LINKEDIN_CUSTOMER_REDIRECT_URI` to the exact HTTPS callback registered in LinkedIn Developer Portal; configure a separate background worker running `python linkedin_publish_worker.py`.
+
+
+### Dispatch intent and revocation ordering — 08/12/2026
+
+The revocation/read-token race is now addressed at the database authorization boundary by forward-only migration `0053_linkedin_dispatch_intent_revocation_serialization.sql`:
+
+- `kappa_read_linkedin_token_for_publication` locks the exact LinkedIn connection row, revalidates the active connection, tenant/member/provider/scope binding and live lease, then records `dispatch_intent_at` before returning encrypted token bytes.
+- The session-bound OAuth revocation function updates the same connection row. PostgreSQL row-lock ordering makes the result deterministic: if revocation commits first, the worker cannot obtain token material or dispatch intent; if the worker obtains and commits intent first, that already-authorized request may finish.
+- The worker commits the capability transaction before decrypting and making the HTTP request. No database lock is held across the provider call. Lease validity is checked with `clock_timestamp()` after any row-lock wait, avoiding stale transaction-time checks.
+- A new claim or a proven retryable 429 clears the old marker and requires a fresh intent. An ambiguous provider outcome preserves the marker for reconciliation.
+- The capability owner receives only SELECT/UPDATE on the new marker column. The worker remains EXECUTE-only; no direct runtime table grants are added.
+
+The documented product/security semantic is that revocation blocks new dispatch intents and future token reads; it does not guarantee cancellation of a publication whose dispatch intent was already committed or whose HTTP request is already in flight. If absolute cancellation is later required, that needs a stronger provider-side protocol and a separate product decision.
+
+A PostgreSQL regression case now covers revocation after intent acquisition; the existing case still covers revocation before token read. CI on PostgreSQL 16 and 18.7 is pending. No shared database or live LinkedIn connection was changed.
