@@ -291,6 +291,26 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 ).fetchone()[0]
                 self.assertFalse(direct_access, f"worker unexpectedly has direct {privilege} on {table}")
 
+        self.assertTrue(self.conn.execute(
+            "SELECT has_schema_privilege(%s,%s,'USAGE')",
+            (self.worker,self.schema_name),
+        ).fetchone()[0])
+        self.assertFalse(self.conn.execute(
+            "SELECT has_schema_privilege(%s,%s,'CREATE')",
+            (self.worker,self.schema_name),
+        ).fetchone()[0], "worker must not create objects in the application schema")
+        sequence_access = self.conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class sequence
+                JOIN pg_catalog.pg_namespace namespace ON namespace.oid=sequence.relnamespace
+                WHERE namespace.nspname=%s AND sequence.relkind='S'
+                  AND (has_sequence_privilege(%s,sequence.oid,'USAGE')
+                       OR has_sequence_privilege(%s,sequence.oid,'SELECT')
+                       OR has_sequence_privilege(%s,sequence.oid,'UPDATE'))
+            )
+        """,(self.schema_name,self.worker,self.worker,self.worker)).fetchone()[0]
+        self.assertFalse(sequence_access,"worker must not access sequences directly")
+
         worker_functions = (
             ("kappa_claim_linkedin_publication_for_worker", "uuid,integer"),
             ("kappa_read_linkedin_token_for_publication", "bigint,uuid"),
