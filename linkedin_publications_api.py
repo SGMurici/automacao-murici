@@ -74,9 +74,13 @@ def create_linkedin_publications_blueprint(
         if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
             return jsonify({"status": "erro", "mensagem": "O texto deve conter de 10 a 3.000 caracteres."}), 400
         if post_number is not None and (
-            isinstance(post_number, bool) or not isinstance(post_number, int) or post_number < 1
+            isinstance(post_number, bool) or not isinstance(post_number, int)
+            or not 1 <= post_number <= 2147483647
         ):
-            return jsonify({"status": "erro", "mensagem": "post_number deve ser um inteiro positivo ou nulo."}), 400
+            return jsonify({
+                "status": "erro",
+                "mensagem": "post_number deve ser um inteiro positivo dentro do limite do banco ou nulo.",
+            }), 400
 
         try:
             scheduled_datetime = parse_scheduled_for(data.get("scheduled_for"))
