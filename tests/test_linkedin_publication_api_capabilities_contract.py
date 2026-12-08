@@ -48,6 +48,8 @@ class LinkedInPublicationApiCapabilityContractTests(unittest.TestCase):
         self.assertIn("FROM PUBLIC,kappa_linkedin_publish_worker_executor", self.sql)
         self.assertEqual(self.sql.count("TO kappa_api_oauth_executor"), 2)
         self.assertNotIn("TO kappa_api_oauth_executor", self.sql.split("GRANT INSERT", 1)[1].split("REVOKE ALL", 1)[0])
+        self.assertIn("REVOKE ALL ON TABLE public.linkedin_publish_queue", self.sql)
+        self.assertIn("REVOKE ALL ON TABLE public.external_connections", self.sql)
         self.assertIn("GRANT INSERT", self.sql)
         self.assertIn("TO kappa_oauth_capability_owner", self.sql)
         self.assertIn("GRANT USAGE,SELECT ON SEQUENCE", self.sql)
