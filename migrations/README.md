@@ -171,3 +171,28 @@ The existing `ON DELETE CASCADE` from `app_users` is intentionally preserved: ac
 The migration revokes legacy LinkedIn GUC/caller-identity functions from the API executor when those functions exist. It does not implement the provider HTTP adapter, token encryption/decryption, real LinkedIn callback route, publishing worker, or remote token revocation. It does not assume a refresh-token grant.
 
 A static contract test is included at `tests/test_linkedin_session_bound_oauth_migration_contract.py`. This is not a substitute for the real-role PostgreSQL 16/18.7 integration test. The migration remains Draft and must not be applied to a shared/production database until a disposable PostgreSQL test fixture validates schema compatibility, grants, ownership, function behavior, cross-tenant denial, callback concurrency and one-time ticket semantics.
+
+
+## LinkedIn customer OAuth adapter (Draft runtime integration)
+
+`linkedin_oauth.py` exposes the customer-owned OAuth endpoints under `/api/v1/linkedin/oauth/*`, registered as a separate Flask blueprint. It is isolated from the legacy single-account `/linkedin/login` and `/linkedin/callback` flow.
+
+Required server environment:
+- `LINKEDIN_CLIENT_ID`
+- `LINKEDIN_CLIENT_SECRET`
+- `LINKEDIN_CUSTOMER_REDIRECT_URI` — exact HTTPS callback URL registered in the LinkedIn Developer Portal
+- `TOKEN_ENCRYPTION_KEY`
+- `DATABASE_URL`
+
+Routes:
+- `POST /start`: Bearer session + `X-Tenant-ID`; creates database-bound state and redirects to LinkedIn.
+- `GET /callback`: validates state before code exchange; exchanges code, introspects token and requires the exact approved scope set, verifies stable OIDC `sub`, encrypts the access token, then atomically completes state/connection/ticket.
+- `POST /complete`: consumes the short-lived one-time completion ticket with the same Bearer session and tenant.
+- `GET /status`: returns connection metadata only.
+- `POST /revoke`: revokes only the caller's LinkedIn connection and clears local access-token ciphertext.
+
+Token scopes are checked through LinkedIn's token-introspection endpoint, not inferred from the authorization URL or a client-supplied scope list. LinkedIn documents the introspection response's `active` flag and granted `scope` field. Programmatic refresh is not assumed or requested by this adapter; once the access token expires, the connection must be reauthorized unless a separately approved refresh-token capability is designed and tested.
+
+The callback completion ticket is a short-lived bearer value returned once to the app; only its SHA-256 hash is stored. The app must send it immediately to `/complete` over TLS and must not log or persist it beyond completion.
+
+The adapter has unit tests for auth guards, HTTPS callback configuration, token-introspection scope allowlisting and rejection of inactive/escalated grants. The PostgreSQL migration integration test remains a separate required gate. No Render environment variables have been changed and no live LinkedIn authorization has been initiated.
