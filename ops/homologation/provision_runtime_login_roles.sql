@@ -41,12 +41,12 @@ BEGIN
             NOREPLICATION NOBYPASSRLS;
     END IF;
 END
-$;
+$$;
 
 -- Existing roles are not silently repaired: fail closed if their effective
 -- identity differs from the declared contract. The LinkedIn worker LOGIN is
 -- NOINHERIT so it cannot inherit executor privileges before SET ROLE.
-DO $
+DO $$
 DECLARE
     expected RECORD;
     actual pg_catalog.pg_roles%ROWTYPE;
@@ -82,7 +82,7 @@ BEGIN
         END IF;
     END LOOP;
 END
-$;
+$$;
 
 COMMENT ON ROLE kappa_web_runtime_login IS
     'Homologation runtime login. No direct table privileges or capability memberships until API capability contract is frozen.';
