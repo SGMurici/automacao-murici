@@ -96,6 +96,22 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 self.assertIsNone(row[8])
                 self.assertFalse(row[9])
 
+    def test_existing_linkedin_runtime_login_with_inherit_is_rejected(self):
+        self.conn.execute("SAVEPOINT unsafe_runtime_login")
+        self.conn.execute(
+            "ALTER ROLE kappa_linkedin_publish_worker_runtime_login INHERIT"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT unsafe_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT unsafe_runtime_login")
+
     def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
         activation = (
             ROOT / "ops" / "homologation"
