@@ -72,6 +72,33 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
                 linkedin_oauth._get_userinfo("opaque-access-token")
             self.assertNotIn("secret response", str(raised.exception))
 
+    def test_status_does_not_disclose_stable_provider_member_identifier(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [(
+            "11111111-1111-4111-8111-111111111111",
+            "provider-stable-member-id",
+            "Murici",
+            ["email", "openid", "profile", "w_member_social"],
+            "active",
+            None,
+            None,
+            None,
+        )]
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_bearer_and_tenant", return_value=("valid-session-token", "22222222-2222-4222-8222-222222222222")), \
+             patch.object(linkedin_oauth, "_session_hash", return_value="a" * 64), \
+             patch.object(linkedin_oauth, "_db_connection", return_value=connection):
+            response = self.client.get("/api/v1/linkedin/oauth/status")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["connections"][0]["account_label"], "Murici")
+        self.assertNotIn("external_account_id", payload["connections"][0])
+        self.assertNotIn("provider-stable-member-id", response.get_data(as_text=True))
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+
     def test_completion_status_and_revocation_require_bearer(self):
         self.assertEqual(
             self.client.post("/api/v1/linkedin/oauth/complete", json={}).status_code,
