@@ -393,6 +393,22 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.worker_login,f"{self.schema_name}.{table}",privilege),
                 ).fetchone()[0], f"LOGIN unexpectedly has direct {privilege} on {table}")
 
+        self.assertFalse(self.conn.execute(
+            "SELECT has_schema_privilege(%s,%s,'CREATE')",
+            (self.worker_login,self.schema_name),
+        ).fetchone()[0], "LOGIN must not create objects in the application schema")
+        login_sequence_access = self.conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class sequence
+                JOIN pg_catalog.pg_namespace namespace ON namespace.oid=sequence.relnamespace
+                WHERE namespace.nspname=%s AND sequence.relkind='S'
+                  AND (has_sequence_privilege(%s,sequence.oid,'USAGE')
+                       OR has_sequence_privilege(%s,sequence.oid,'SELECT')
+                       OR has_sequence_privilege(%s,sequence.oid,'UPDATE'))
+            )
+        """,(self.schema_name,self.worker_login,self.worker_login,self.worker_login)).fetchone()[0]
+        self.assertFalse(login_sequence_access,"LOGIN must not access sequences directly")
+
         self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker_login)))
         self.assertEqual(
             self.conn.execute("SELECT current_user").fetchone()[0],
