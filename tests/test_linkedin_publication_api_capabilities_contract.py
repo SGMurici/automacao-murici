@@ -50,7 +50,7 @@ class LinkedInPublicationApiCapabilityContractTests(unittest.TestCase):
         self.assertNotIn("TO kappa_api_oauth_executor", self.sql.split("GRANT INSERT", 1)[1].split("REVOKE ALL", 1)[0])
         self.assertIn("REVOKE ALL ON TABLE public.linkedin_publish_queue", self.sql)
         self.assertIn("REVOKE ALL ON TABLE public.external_connections", self.sql)
-        self.assertEqual(self.sql.count("DO $"), 3)
+        self.assertEqual(self.sql.count("DO $$"), 3)
         self.assertIn("has_table_privilege", self.sql)
         self.assertIn("has_column_privilege", self.sql)
         self.assertIn("FOREACH privilege_name IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES']", self.sql)
