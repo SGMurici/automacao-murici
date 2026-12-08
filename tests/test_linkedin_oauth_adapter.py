@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from flask import Flask
 
@@ -31,6 +31,34 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         )
         for response in responses:
             self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+    }, clear=False)
+    def test_callback_success_response_sets_no_referrer_policy(self):
+        connections = []
+        for result in ((True,), (True,)):
+            connection = MagicMock()
+            connection.__enter__.return_value = connection
+            cursor = MagicMock()
+            cursor.fetchone.return_value = result
+            connection.cursor.return_value.__enter__.return_value = cursor
+            connections.append(connection)
+        cipher = MagicMock()
+        cipher.encrypt.return_value = b"encrypted-token"
+        with patch.object(linkedin_oauth, "_db_connection", side_effect=connections), \\
+             patch.object(linkedin_oauth, "_post_form", return_value={"access_token": "opaque-token", "expires_in": 3600}), \\
+             patch.object(linkedin_oauth, "_introspect_and_validate", return_value=linkedin_oauth.PUBLISHING_SCOPES), \\
+             patch.object(linkedin_oauth, "_get_userinfo", return_value=("member-subject", "Test member")), \\
+             patch.object(linkedin_oauth, "_fernet", return_value=cipher), \\
+             patch.object(linkedin_oauth.secrets, "token_hex", return_value="a" * 64):
+            response = self.client.get(
+                "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&code=valid-code"
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
 
     def test_oauth_provider_redirects_fail_closed_without_exposing_response_body(self):
         import io
