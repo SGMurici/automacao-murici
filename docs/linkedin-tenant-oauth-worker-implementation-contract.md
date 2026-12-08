@@ -249,3 +249,8 @@ The worker validates `LINKEDIN_API_VERSION` before lease recovery or queue claim
 The worker no longer silently falls back to a hard-coded `202608` API version when `LINKEDIN_API_VERSION` is missing. Startup now requires the environment variable and validates the exact `YYYYMM` shape with month 01–12 before entering the polling loop. Direct `process_one` calls also fail before lease recovery or queue claim when neither an explicit argument nor the environment variable is supplied.
 
 This prevents a deployment with incomplete configuration from appearing healthy while using an implicit API version. Orchestration, startup identity, and static contract tests cover missing values, malformed values, invalid calendar months, and a valid explicit version.
+
+
+### CI trigger deduplication — 08/12/2026
+
+The backend regression workflow now uses pull-request updates as the single authoritative trigger for proposed feature branches. The redundant `push` trigger was removed from this workflow because every push to a branch with an open PR already generates a pull-request synchronization event; running both events duplicated the PostgreSQL 16/18.7 matrix and the shared concurrency group could cancel runs before jobs started. The PR-scoped concurrency group now cancels obsolete runs for the same source branch, retaining validation for the latest PR HEAD. A static regression test enforces the PR-only trigger and concurrency contract.
