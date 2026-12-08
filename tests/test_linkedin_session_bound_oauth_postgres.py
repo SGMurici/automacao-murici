@@ -11,7 +11,8 @@ from psycopg import sql
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"\nWORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
+MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"
+WORKER_MIGRATION = ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
@@ -43,7 +44,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         cls.conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
         cls.conn.execute(
             sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
-                cls.schema, sql.Identifier(cls.owner), sql.Identifier(cls.executor)
+                cls.schema, sql.Identifier(cls.owner), sql.Identifier(cls.executor), sql.Identifier(cls.worker)
             )
         )
 
@@ -133,7 +134,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     ON DELETE CASCADE
             );
         """).format(
-            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
+            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
         ))
 
         cls.conn.execute(sql.SQL("""
