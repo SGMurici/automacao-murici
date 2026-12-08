@@ -17,10 +17,10 @@ class LinkedInSessionBoundOAuthMigrationContractTests(unittest.TestCase):
         cls.sql = MIGRATION.read_text(encoding="utf-8")
 
     def test_all_runtime_capabilities_are_security_definer_with_pinned_search_path(self):
-        self.assertEqual(self.sql.count("LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog"), 5)
+        self.assertEqual(self.sql.count("LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog"), 6)
 
     def test_principal_is_derived_from_live_session_not_caller_gucs(self):
-        self.assertIn("kappa_resolve_session_tenant_context", self.sql)
+        self.assertIn("kappa_resolve_session_tenant_context", self.sql)\n        self.assertIn("kappa_linkedin_oauth_state_valid_for_callback", self.sql)
         self.assertIn("p_session_token_hash", self.sql)
         self.assertNotIn("current_setting('app.user_id'", self.sql)
         self.assertNotIn("current_setting('app.tenant_id'", self.sql)
