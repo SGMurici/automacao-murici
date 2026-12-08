@@ -127,6 +127,17 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         recover.assert_not_called()
         claim.assert_not_called()
 
+    def test_missing_api_version_fails_before_claiming_a_publication(self):
+        with patch.dict("os.environ", {}, clear=True), \
+             patch.object(worker.capabilities, "recover_expired_leases") as recover, \
+             patch.object(worker.capabilities, "claim_one") as claim:
+            with self.assertRaisesRegex(ValueError, "LINKEDIN_API_VERSION is required"):
+                worker.process_one(
+                    self.connection_factory, token_encryption_key=self.key
+                )
+        recover.assert_not_called()
+        claim.assert_not_called()
+
     def test_invalid_api_version_fails_before_claiming_a_publication(self):
         with patch.object(worker.capabilities, "recover_expired_leases") as recover, \
              patch.object(worker.capabilities, "claim_one") as claim:
