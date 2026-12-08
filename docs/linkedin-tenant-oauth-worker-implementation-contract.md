@@ -205,3 +205,6 @@ Migration `0055_linkedin_pre_dispatch_lease_recovery.sql` corrects the expired-l
 - The PostgreSQL harness now tests both sides of the boundary with separate expired leases. Static contract tests verify the recovery policy and grants.
 
 This avoids unnecessary manual reconciliation for a worker crash before dispatch while preserving the no-duplicate guarantee after dispatch intent. It does not claim that every intent-marked task reached LinkedIn; those still require reconciliation.
+### Worker configuration fail-fast before queue claim — 08/12/2026
+
+The worker now validates the Fernet encryption key and the LinkedIn API version (`YYYYMM`) before running lease recovery or claiming a publication. Invalid local configuration therefore stops the worker before it can consume an attempt or create a dispatch-intent marker. Orchestration tests prove both invalid-key and invalid-version cases do not call lease recovery or queue claim.
