@@ -138,6 +138,30 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         recover.assert_not_called()
         claim.assert_not_called()
 
+    def test_api_version_with_invalid_calendar_month_fails_before_claiming(self):
+        for invalid_version in ("202600", "202613", "20A608", "2026"):
+            with self.subTest(version=invalid_version):
+                with patch.object(worker.capabilities, "recover_expired_leases") as recover, \
+                     patch.object(worker.capabilities, "claim_one") as claim:
+                    with self.assertRaisesRegex(ValueError, "YYYYMM"):
+                        worker.process_one(
+                            self.connection_factory, token_encryption_key=self.key,
+                            linkedin_api_version=invalid_version,
+                        )
+                recover.assert_not_called()
+                claim.assert_not_called()
+
+    def test_valid_api_version_with_calendar_month_is_accepted_before_claim(self):
+        with patch.object(worker.capabilities, "recover_expired_leases") as recover, \
+             patch.object(worker.capabilities, "claim_one", return_value=None) as claim:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "idle")
+        recover.assert_called_once()
+        claim.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
