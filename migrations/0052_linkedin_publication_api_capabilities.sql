@@ -43,7 +43,7 @@ BEGIN
     END IF;
 
     BEGIN
-        INSERT INTO public.linkedin_publish_queue (
+        INSERT INTO public.linkedin_publish_queue AS q (
             tenant_id,requested_by_user_id,client_post_id,content_hash,
             post_number,title,content,scheduled_for,status
         ) VALUES (
@@ -53,9 +53,9 @@ BEGIN
         )
         ON CONFLICT (tenant_id,client_post_id)
             WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL
-        DO UPDATE SET updated_at=public.linkedin_publish_queue.updated_at
-            WHERE public.linkedin_publish_queue.content_hash=EXCLUDED.content_hash
-              AND public.linkedin_publish_queue.requested_by_user_id=EXCLUDED.requested_by_user_id
+        DO UPDATE SET updated_at=q.updated_at
+            WHERE q.content_hash=EXCLUDED.content_hash
+              AND q.requested_by_user_id=EXCLUDED.requested_by_user_id
         RETURNING id,status,(xmax=0)
              INTO v_queue_id,v_queue_status,v_created;
     EXCEPTION WHEN unique_violation THEN
