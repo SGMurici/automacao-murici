@@ -111,7 +111,7 @@ BEGIN
                  WHERE cp.grantee = expected.role_name
            )
         THEN
-            RAISE EXCEPTION 'runtime login role % violates the no-secret/no-membership contract', expected.role_name;
+            RAISE EXCEPTION 'runtime login role % violates the no-secret/no-membership/no-direct-grant contract', expected.role_name;
         END IF;
     END LOOP;
 END
