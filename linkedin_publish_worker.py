@@ -268,8 +268,10 @@ def main():
     token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
     if not token_key:
         raise RuntimeError("TOKEN_ENCRYPTION_KEY is required")
+    if not os.environ.get("LINKEDIN_WORKER_DATABASE_URL"):
+        raise RuntimeError("LINKEDIN_WORKER_DATABASE_URL is required")
     run_forever(
-        lambda: psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=10),
+        lambda: psycopg.connect(os.environ["LINKEDIN_WORKER_DATABASE_URL"], connect_timeout=10),
         token_encryption_key=token_key,
     )
 
