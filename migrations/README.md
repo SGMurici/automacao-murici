@@ -196,3 +196,23 @@ Token scopes are checked through LinkedIn's token-introspection endpoint, not in
 The callback completion ticket is a short-lived bearer value returned once to the app; only its SHA-256 hash is stored. The app must send it immediately to `/complete` over TLS and must not log or persist it beyond completion.
 
 The adapter has unit tests for auth guards, HTTPS callback configuration, token-introspection scope allowlisting and rejection of inactive/escalated grants. The PostgreSQL migration integration test remains a separate required gate. No Render environment variables have been changed and no live LinkedIn authorization has been initiated.
+
+
+## 0051 — Tenant-scoped LinkedIn publication worker (Draft)
+
+`0051_linkedin_tenant_publication_worker.sql` adds:
+- `requested_by_user_id` to tenant queue rows so each scheduled post is bound to the member who created it;
+- queue lease token/expiry and bounded attempt/error metadata;
+- claim capability using `FOR UPDATE SKIP LOCKED`, restricted to due tenant rows and the exact creator's active LinkedIn connection;
+- token-read capability requiring the current queue lease and matching tenant, creator, provider, connection and exact publishing scopes;
+- lease-bound success, definite-failure, bounded-retry, reauthorization and ambiguous-outcome finalizers;
+- expired processing leases transition to `incerto`, never back to an automatic retry;
+- a dedicated NOLOGIN role `kappa_linkedin_publish_worker_executor` with function EXECUTE grants only and no direct table grants.
+
+When a queue row has no selected connection, claim succeeds only if exactly one active LinkedIn connection exists for that creator/tenant. After the first claim, the row remains bound to that connection ID; reconnecting the same LinkedIn member restores it. Multiple active accounts fail closed instead of choosing one arbitrarily.
+
+`linkedin_publish_capabilities.py` is the narrow SQL adapter. `linkedin_publish_worker.py` performs text-only Posts API dispatch. Run command for a separately provisioned background worker: `python linkedin_publish_worker.py`. The runtime database login must be explicitly granted membership in `kappa_linkedin_publish_worker_executor`; do not grant it direct queue or token table access.
+
+The worker retries only explicit HTTP 429 responses with bounded backoff. Network timeouts, provider 5xx, missing post IDs, and unexpected post-call failures are marked `incerto`; no blind duplicate post is attempted. HTTP 401/403 or expired/mismatched grants require reauthorization. This worker does not support media.
+
+**Deployment gates:** provision the NOLOGIN worker executor role with the approved migration principal; configure its runtime membership; set `LINKEDIN_CUSTOMER_REDIRECT_URI` to the exact HTTPS callback registered in the LinkedIn Developer Portal; run disposable PostgreSQL 16/18.7 integration tests and worker provider tests. No Render environment, DB role membership, migration, or worker service has been changed.
