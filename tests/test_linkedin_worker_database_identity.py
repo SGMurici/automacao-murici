@@ -59,7 +59,7 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
 
     def test_rejects_membership_that_inherits_or_lacks_set_or_has_admin(self):
         row = list(self._valid_row())
-        row[14] = True  # LOGIN must not inherit executor privileges before SET ROLE.
+        row[15] = True  # Membership must not inherit executor privileges before SET ROLE.
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
