@@ -315,6 +315,109 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (self.executor,self.owner),
         ).fetchone()[0], "API executor must not inherit or assume capability-owner role")
 
+    def test_publication_api_capabilities_are_session_bound_and_idempotent(self):
+        s = self.schema
+        post_id = uuid.uuid4()
+        content_hash = hashlib.sha256(b"approved publication payload").hexdigest()
+        scheduled = __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=1)
+        query = sql.SQL(
+            "SELECT * FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+        ).format(s)
+        params = (
+            self.session_hash,self.tenant,post_id,content_hash,None,
+            "Capability test","Approved publication content",scheduled,
+        )
+        created = self._as_executor(query,params)
+        self.assertIsNotNone(created)
+        self.assertIsNotNone(created[0])
+        self.assertEqual(created[1],"aguardando_conexao")
+        self.assertTrue(created[2])
+        self.assertFalse(created[3])
+
+        replay = self._as_executor(query,params)
+        self.assertEqual(replay[0],created[0])
+        self.assertFalse(replay[2])
+        self.assertFalse(replay[3])
+
+        changed = list(params)
+        changed[3] = hashlib.sha256(b"changed publication payload").hexdigest()
+        conflict = self._as_executor(query,tuple(changed))
+        self.assertIsNone(conflict[0])
+        self.assertTrue(conflict[3])
+
+        other_user = uuid.uuid4()
+        other_session = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        self.conn.execute(sql.SQL("INSERT INTO {}.app_users(id,status) VALUES (%s,'active')").format(s),(other_user,))
+        self.conn.execute(sql.SQL(
+            "INSERT INTO {}.tenant_memberships(tenant_id,user_id,role,status) VALUES (%s,%s,'member','active')"
+        ).format(s),(self.tenant,other_user))
+        self.conn.execute(sql.SQL(
+            "INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at) VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour')"
+        ).format(s),(other_session,other_user))
+        cross_member = self._as_executor(
+            query,
+            (other_session,self.tenant,post_id,content_hash,None,"Capability test",
+             "Approved publication content",scheduled),
+        )
+        self.assertIsNone(cross_member[0])
+        self.assertTrue(cross_member[3])
+
+        listed = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,100),
+        )
+        self.assertTrue(listed[0])
+        self.assertEqual(listed[1],post_id)
+        self.assertEqual(listed[2],created[0])
+
+        unauthorized = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)").format(s),
+            (self.session_hash,self.other_tenant,100),
+        )
+        self.assertFalse(unauthorized[0])
+        self.assertIsNone(unauthorized[1])
+
+    def test_api_executor_has_capability_execution_without_direct_queue_access(self):
+        s = self.schema
+        for table in ("linkedin_publish_queue","external_connections"):
+            for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
+                self.assertFalse(
+                    self.conn.execute(
+                        "SELECT has_table_privilege(%s,%s,%s)",
+                        (self.executor,f"{self.schema_name}.{table}",privilege),
+                    ).fetchone()[0],
+                    f"API executor unexpectedly has direct {privilege} on {table}",
+                )
+        api_functions = (
+            ("kappa_create_linkedin_publication_for_session",
+             "text,uuid,uuid,text,integer,text,text,timestamp with time zone"),
+            ("kappa_list_linkedin_publications_for_session","text,uuid,integer"),
+        )
+        for name,signature in api_functions:
+            function_name=f"{self.schema_name}.{name}({signature})"
+            self.assertTrue(self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (self.executor,function_name),
+            ).fetchone()[0])
+            self.assertFalse(self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (self.worker,function_name),
+            ).fetchone()[0])
+            self.assertFalse(self.conn.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_proc p
+                    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl
+                    WHERE p.oid=%s::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
+                )
+            """,(function_name,)).fetchone()[0])
+            security=self.conn.execute(
+                "SELECT pg_get_userbyid(proowner),prosecdef,proconfig FROM pg_proc WHERE oid=%s::regprocedure",
+                (function_name,),
+            ).fetchone()
+            self.assertEqual(security[0],self.owner)
+            self.assertTrue(security[1])
+            self.assertIn("search_path=pg_catalog",security[2])
+
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
         s = self.schema
         started = self._as_executor(
