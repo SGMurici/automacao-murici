@@ -55,6 +55,20 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
 
+
+    def test_oauth_provider_json_responses_are_size_bounded(self):
+        import io
+
+        oversized = io.BytesIO(b"x" * (linkedin_oauth.MAX_PROVIDER_JSON_BYTES + 1))
+        with patch.object(linkedin_oauth, "open_no_redirect", return_value=oversized):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                linkedin_oauth._post_form(linkedin_oauth.TOKEN_URL, {"grant_type": "authorization_code"})
+
+        oversized_userinfo = io.BytesIO(b"x" * (linkedin_oauth.MAX_PROVIDER_JSON_BYTES + 1))
+        with patch.object(linkedin_oauth, "open_no_redirect", return_value=oversized_userinfo):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                linkedin_oauth._get_userinfo("opaque-access-token")
+
     def test_oauth_provider_redirects_fail_closed_without_exposing_response_body(self):
         import io
         import urllib.error
