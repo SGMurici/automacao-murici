@@ -226,3 +226,14 @@ Deployment gate before any real tenant publication:
 5. Keep publication dispatch disabled until the first controlled end-to-end test confirms account ownership, schedule timing, text payload, post ID persistence, and duplicate prevention.
 
 This is an operational deployment dependency, not a code defect. The worker implementation can pass code tests while automatic tenant posting remains unavailable until this dedicated service is deployed and provisioned.
+
+
+### Shared session resolver prerequisite — 08/12/2026
+
+Migration `0050_linkedin_session_bound_oauth_capabilities.sql` declares migration 0038 as a prerequisite. The relevant dependency is not the Gmail-specific OAuth state table or the Gmail state-creation wrapper: migration 0038 also introduces `kappa_resolve_session_tenant_context(text, uuid, boolean)`, a SECURITY DEFINER helper that derives the active user, selected tenant, membership role, session validity, and optional recent-auth requirement from the Bearer-session digest and database records. The LinkedIn capabilities in 0050 reuse this exact resolver.
+
+Migration 0038 also establishes the `kappa_oauth_capability_owner` ownership/grant pattern and column-level access to the session, user, and membership tables. Therefore, simply omitting PR #41 / migration 0038 from the current stack would leave 0050 without its declared helper and privilege foundation. The LinkedIn feature has a real dependency on a component introduced inside a Gmail-scoped migration, even though it does not need the Gmail-specific state table or wrapper.
+
+A future decoupling is technically possible, but it is a refactor, not a safe base-branch retarget: extract the generic session resolver and its minimum grants/ownership setup into a provider-neutral migration, update 0038 and 0050 to consume that shared foundation without duplicate definitions or privilege drift, then run the complete disposable PostgreSQL 16/18.7 migration harness and all API/worker regressions on a clean branch. Do not cherry-pick or rebase the current LinkedIn PR stack until that extraction is independently validated.
+
+Decision for this delivery: retain the existing dependency chain. The expected savings from shortening the PR stack do not currently justify the migration/ACL refactor risk while the text-publishing MVP is awaiting CI and runtime homologation.
