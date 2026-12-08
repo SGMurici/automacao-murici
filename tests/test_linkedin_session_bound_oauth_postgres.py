@@ -124,6 +124,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             CREATE UNIQUE INDEX linkedin_queue_client_post_unique
                 ON {}.linkedin_publish_queue(tenant_id,client_post_id)
                 WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL;
+            CREATE UNIQUE INDEX linkedin_queue_tenant_post_number_unique
+                ON {}.linkedin_publish_queue(tenant_id,post_number)
+                WHERE tenant_id IS NOT NULL AND post_number IS NOT NULL
+                  AND status IN ('aguardando_conexao','agendado','processando','publicado','incerto');
             CREATE TABLE {}.client_linkedin_oauth_tickets (
                 ticket_hash char(64) PRIMARY KEY,
                 user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
@@ -141,7 +145,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     ON DELETE CASCADE
             );
         """).format(
-            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
+            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
         ))
 
         cls.conn.execute(sql.SQL("""
@@ -376,6 +380,26 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertFalse(unauthorized[0])
         self.assertIsNone(unauthorized[1])
+
+    def test_reserved_post_number_collision_returns_conflict(self):
+        s = self.schema
+        scheduled = __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=1)
+        query = sql.SQL(
+            "SELECT * FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+        ).format(s)
+        first = self._as_executor(
+            query,
+            (self.session_hash,self.tenant,uuid.uuid4(),hashlib.sha256(b"first").hexdigest(),
+             42,"First","Approved first publication",scheduled),
+        )
+        self.assertTrue(first[2])
+        second = self._as_executor(
+            query,
+            (self.session_hash,self.tenant,uuid.uuid4(),hashlib.sha256(b"second").hexdigest(),
+             42,"Second","Approved second publication",scheduled),
+        )
+        self.assertIsNone(second[0])
+        self.assertTrue(second[3])
 
     def test_api_executor_has_capability_execution_without_direct_queue_access(self):
         s = self.schema
