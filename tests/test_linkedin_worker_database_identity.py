@@ -80,6 +80,20 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "LINKEDIN_WORKER_EXPECTED_LOGIN"):
                 worker.main()
 
+    def test_main_requires_explicit_valid_api_version(self):
+        for invalid_version in (None, "202600", "202613", "latest"):
+            with self.subTest(version=invalid_version):
+                env = {
+                    "TOKEN_ENCRYPTION_KEY": "test-key",
+                    "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+                    "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+                }
+                if invalid_version is not None:
+                    env["LINKEDIN_API_VERSION"] = invalid_version
+                with patch.dict(os.environ, env, clear=True):
+                    with self.assertRaisesRegex(RuntimeError, "LINKEDIN_API_VERSION"):
+                        worker.main()
+
     def test_main_routes_connections_through_identity_verifier(self):
         captured = {}
         sentinel = object()
@@ -87,6 +101,7 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
             "TOKEN_ENCRYPTION_KEY": "test-key",
             "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
             "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+            "LINKEDIN_API_VERSION": "202612",
         }, clear=True), patch.object(worker, "run_forever",
             side_effect=lambda factory, **kwargs: captured.update(factory=factory, **kwargs)
         ), patch.object(worker, "_worker_connection_factory", return_value=sentinel) as verified:
