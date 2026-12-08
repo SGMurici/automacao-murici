@@ -84,7 +84,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 revoked_at timestamptz, connection_purpose varchar(24),
                 FOREIGN KEY (tenant_id,user_id)
                     REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
-                UNIQUE (id,tenant_id,user_id,provider,connection_purpose)
+                UNIQUE (id,tenant_id,user_id,provider)
             );
             CREATE UNIQUE INDEX linkedin_connection_identity_unique
                 ON {}.external_connections(tenant_id,provider,external_account_id)
