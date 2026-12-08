@@ -18,7 +18,7 @@ $kappa$;
 
 CREATE TABLE public.linkedin_publication_reconciliation_audit (
     id bigserial PRIMARY KEY,
-    queue_id bigint NOT NULL,
+    queue_id bigint NOT NULL UNIQUE,
     tenant_id uuid NOT NULL,
     actor_user_id uuid NOT NULL,
     decision varchar(40) NOT NULL
@@ -87,6 +87,7 @@ DECLARE
 BEGIN
     IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
        OR p_tenant_id IS NULL OR p_queue_id IS NULL OR p_queue_id<1
+       OR p_decision IS NULL
        OR p_decision NOT IN ('confirm_published','close_not_published')
        OR p_evidence_note IS NULL
        OR pg_catalog.length(pg_catalog.btrim(p_evidence_note)) NOT BETWEEN 10 AND 1000
