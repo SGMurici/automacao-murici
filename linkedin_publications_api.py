@@ -200,7 +200,7 @@ def create_linkedin_publications_blueprint(
             return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
         if not tenant_id:
             return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
-        if queue_id < 1:
+        if queue_id < 1 or queue_id > 9223372036854775807:
             return jsonify({"status": "erro", "mensagem": "Identificador da publicação inválido."}), 400
         if not request.is_json:
             return jsonify({"status": "erro", "mensagem": "A requisição deve utilizar JSON."}), 400
@@ -221,6 +221,7 @@ def create_linkedin_publications_blueprint(
                 not isinstance(post_id, str) or not 1 <= len(post_id) <= 512
                 or any(ch.isspace() for ch in post_id)
                 or not isinstance(post_url, str) or len(post_url) > 2048
+                or any(ch.isspace() for ch in post_url)
             ):
                 return jsonify({"status": "erro", "mensagem": "Identificador e URL da publicação são obrigatórios."}), 400
             try:
@@ -231,6 +232,7 @@ def create_linkedin_publications_blueprint(
             if (
                 parsed_url.scheme != "https"
                 or parsed_url.hostname not in ("linkedin.com", "www.linkedin.com")
+                or not (parsed_url.path.startswith("/feed/update/") or parsed_url.path.startswith("/posts/"))
                 or parsed_url.username or parsed_url.password
                 or parsed_port not in (None, 443)
             ):
