@@ -211,7 +211,7 @@ The adapter has unit tests for auth guards, HTTPS callback configuration, token-
 
 When a queue row has no selected connection, claim succeeds only if exactly one active LinkedIn connection exists for that creator/tenant. After the first claim, the row remains bound to that connection ID; reconnecting the same LinkedIn member restores it. Multiple active accounts fail closed instead of choosing one arbitrarily.
 
-`linkedin_publish_capabilities.py` is the narrow SQL adapter. `linkedin_publish_worker.py` performs text-only Posts API dispatch. Run command for a separately provisioned background worker: `python linkedin_publish_worker.py`. The runtime database login must be explicitly granted membership in `kappa_linkedin_publish_worker_executor`; do not grant it direct queue or token table access.
+`linkedin_publish_capabilities.py` is the narrow SQL adapter. `linkedin_publish_worker.py` performs text-only Posts API dispatch. Run command for a separately provisioned background worker: `python linkedin_publish_worker.py`. The worker must use a dedicated `LINKEDIN_WORKER_DATABASE_URL` login explicitly granted membership in `kappa_linkedin_publish_worker_executor`; do not reuse the web app's `DATABASE_URL` and do not grant the worker login direct queue or token table access.
 
 The worker retries only explicit HTTP 429 responses with bounded backoff. Network timeouts, provider 5xx, missing post IDs, and unexpected post-call failures are marked `incerto`; no blind duplicate post is attempted. HTTP 401/403 or expired/mismatched grants require reauthorization. This worker does not support media.
 
