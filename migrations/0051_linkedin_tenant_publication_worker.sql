@@ -317,11 +317,33 @@ GRANT SELECT (id,tenant_id,requested_by_user_id,external_connection_id,title,con
               lease_token,lease_expires_at,scheduled_for,last_error_code)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 
-GRANT SELECT (id,user_id,tenant_id,provider,external_account_id,granted_scopes,
+GRANT USAGE ON SCHEMA public TO kappa_linkedin_publish_worker_executor;\n\nGRANT SELECT (id,user_id,tenant_id,provider,external_account_id,granted_scopes,
               access_token_ciphertext,token_expires_at,status,connection_purpose,updated_at)
     ON public.external_connections TO kappa_oauth_capability_owner;
 
-DO $$
+-- Transfer ownership before asserting the final ACL/owner invariant.
+DO $
+BEGIN
+    ALTER FUNCTION public.kappa_claim_linkedin_publication_for_worker(uuid,integer)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_read_linkedin_token_for_publication(bigint,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_finalize_linkedin_publication_success(bigint,uuid,text,text)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_mark_linkedin_publication_uncertain(bigint,uuid,text)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_retry_linkedin_publication(bigint,uuid,text,integer)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_fail_linkedin_publication(bigint,uuid,text)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_mark_linkedin_reauthorization_required_for_publication(bigint,uuid)
+        OWNER TO kappa_oauth_capability_owner;
+    ALTER FUNCTION public.kappa_recover_expired_linkedin_publication_leases()
+        OWNER TO kappa_oauth_capability_owner;
+END;
+$;
+
+DO $
 DECLARE f regprocedure; v_owner text; v_config text[]; v_secdef boolean;
 BEGIN
     FOREACH f IN ARRAY ARRAY[
