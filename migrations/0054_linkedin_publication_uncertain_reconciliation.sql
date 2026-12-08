@@ -68,6 +68,18 @@ GRANT INSERT ON TABLE public.linkedin_publication_reconciliation_audit
 GRANT USAGE,SELECT ON SEQUENCE public.linkedin_publication_reconciliation_audit_id_seq
     TO kappa_oauth_capability_owner;
 
+-- The capability owner receives only the queue columns required to resolve
+-- the terminal state. 0051 already grants these in the full worker migration;
+-- repeat the narrow grants so this migration remains independently testable.
+GRANT SELECT (id,tenant_id,requested_by_user_id,status,reconciliation_required_at)
+    ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+GRANT UPDATE (status,published_at,linkedin_post_id,linkedin_post_url,
+              reconciliation_required_at,last_error_code,error_message,updated_at)
+    ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+
+REVOKE ALL ON FUNCTION public.kappa_reconciliation_audit_immutable()
+    FROM PUBLIC,kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
+
 CREATE OR REPLACE FUNCTION public.kappa_resolve_linkedin_publication_uncertain_for_session(
     p_session_token_hash text,
     p_tenant_id uuid,
