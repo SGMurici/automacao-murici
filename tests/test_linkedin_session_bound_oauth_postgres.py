@@ -48,6 +48,16 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             f"CREATE ROLE {cls.worker} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
             "NOINHERIT NOREPLICATION NOBYPASSRLS"
         )
+        cls.worker_login = "kappa_linkedin_publish_worker_runtime_login"
+        cls.conn.execute(
+            f"CREATE ROLE {cls.worker_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "NOREPLICATION NOBYPASSRLS"
+        )
+        cls.conn.execute(
+            sql.SQL("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE").format(
+                sql.Identifier(cls.worker), sql.Identifier(cls.worker_login)
+            )
+        )
         cls.conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
         cls.conn.execute(
             sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
@@ -221,6 +231,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
     def tearDownClass(cls):
         try:
             cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(cls.schema))
+            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.worker_login)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.worker)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.executor)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.owner)))
@@ -340,6 +351,39 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             "SELECT pg_has_role(%s,%s,'MEMBER')",
             (self.executor,self.owner),
         ).fetchone()[0], "API executor must not inherit or assume capability-owner role")
+
+    def test_runtime_login_membership_is_set_only_and_has_no_direct_capabilities(self):
+        membership = self.conn.execute("""
+            SELECT m.inherit_option,m.set_option,m.admin_option
+              FROM pg_catalog.pg_auth_members m
+              JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+              JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+             WHERE member_role.rolname=%s AND granted_role.rolname=%s
+        """,(self.worker_login,self.worker)).fetchone()
+        self.assertEqual(membership,(False,True,False))
+
+        self.assertFalse(self.conn.execute(
+            "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+            (self.worker_login,f"{self.schema_name}.kappa_claim_linkedin_publication_for_worker(uuid,integer)"),
+        ).fetchone()[0], "LOGIN must not inherit executor function privileges")
+        for table in ("linkedin_publish_queue","external_connections"):
+            for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
+                self.assertFalse(self.conn.execute(
+                    "SELECT has_table_privilege(%s,%s,%s)",
+                    (self.worker_login,f"{self.schema_name}.{table}",privilege),
+                ).fetchone()[0], f"LOGIN unexpectedly has direct {privilege} on {table}")
+
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker_login)))
+        self.assertEqual(
+            self.conn.execute("SELECT current_user").fetchone()[0],
+            self.worker_login,
+        )
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
+        self.assertEqual(
+            self.conn.execute("SELECT current_user").fetchone()[0],
+            self.worker,
+        )
+        self.conn.execute("RESET ROLE")
 
     def test_publication_api_capabilities_are_session_bound_and_idempotent(self):
         s = self.schema
