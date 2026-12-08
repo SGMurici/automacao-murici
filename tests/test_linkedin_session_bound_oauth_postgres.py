@@ -378,6 +378,17 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNone(cross_member[0])
         self.assertTrue(cross_member[3])
 
+        other_post_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,client_post_id,content_hash,
+                 post_number,title,content,scheduled_for,status)
+            VALUES (%s,%s,%s,%s,2,'Other member post','Other member approved content',%s,'aguardando_conexao')
+        """).format(s),(
+            self.tenant,other_user,other_post_id,
+            hashlib.sha256(b"other member content").hexdigest(),scheduled,
+        ))
+
         listed = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)").format(s),
             (self.session_hash,self.tenant,100),
@@ -385,6 +396,15 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertTrue(listed[0])
         self.assertEqual(listed[1],post_id)
         self.assertEqual(listed[2],created[0])
+        self.assertEqual(listed[3],1)
+
+        other_listed = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)").format(s),
+            (other_session,self.tenant,100),
+        )
+        self.assertTrue(other_listed[0])
+        self.assertEqual(other_listed[1],other_post_id)
+        self.assertEqual(other_listed[3],2)
 
         unauthorized = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)").format(s),
