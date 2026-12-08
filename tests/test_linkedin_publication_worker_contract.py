@@ -50,7 +50,9 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         self.assertNotIn("status='agendado'", recover)
 
     def test_worker_never_uses_legacy_global_credential_or_retries_ambiguous_post(self):
-        self.assertNotIn("PUBLISH_SECRET", WORKER)\n        self.assertIn("LINKEDIN_WORKER_DATABASE_URL", WORKER)\n        self.assertNotIn("os.environ[\"DATABASE_URL\"]", WORKER)
+        self.assertNotIn("PUBLISH_SECRET", WORKER)
+        self.assertIn("LINKEDIN_WORKER_DATABASE_URL", WORKER)
+        self.assertNotIn("os.environ[\"DATABASE_URL\"]", WORKER)
         self.assertIn("AmbiguousLinkedInOutcome", WORKER)
         self.assertIn("linkedin_network_outcome_unknown", WORKER)
         self.assertIn("linkedin_provider_5xx", WORKER)
