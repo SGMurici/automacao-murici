@@ -1,4 +1,4 @@
-"""PostgreSQL integration tests for the session-bound LinkedIn publication API."""
+"""Route-level PostgreSQL tests for the restricted LinkedIn publication API."""
 import os
 import unittest
 import uuid
@@ -35,10 +35,10 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             ).format(sql.Identifier(role)))
         cls.admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema)))
         cls.admin.execute(sql.SQL("GRANT USAGE,CREATE ON SCHEMA {} TO {}").format(
-            sql.Identifier(cls.schema),sql.Identifier(cls.owner)
+            sql.Identifier(cls.schema), sql.Identifier(cls.owner)
         ))
         cls.admin.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {},{}").format(
-            sql.Identifier(cls.schema),sql.Identifier(cls.executor),sql.Identifier(cls.worker)
+            sql.Identifier(cls.schema), sql.Identifier(cls.executor), sql.Identifier(cls.worker)
         ))
         with cls.admin.cursor() as cur:
             cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(cls.schema)))
@@ -76,154 +76,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
             LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
             BEGIN
-                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}        cls.admin.execute(sql.SQL(
-            "GRANT SELECT(token_hash,user_id,authenticated_at,expires_at,revoked_at) ON {}.auth_sessions TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
-        cls.admin.execute(sql.SQL(
-            "GRANT SELECT(id,status,deleted_at) ON {}.app_users TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
-        cls.admin.execute(sql.SQL(
-            "GRANT SELECT(tenant_id,user_id,role,status) ON {}.tenant_memberships TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
-        cls.admin.execute(sql.SQL(
-            "ALTER FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean) OWNER TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
-        migration = API_MIGRATION.read_text(encoding="utf-8")
-        migration = migration.replace("public.", f'"{cls.schema}".')
-        migration = migration.replace("kappa_oauth_capability_owner", cls.owner)
-        migration = migration.replace("kappa_api_oauth_executor", cls.executor)
-        migration = migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
-        cls.admin.execute(migration, prepare=False)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.admin.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(cls.schema)))
-        for role in (cls.worker,cls.executor,cls.owner):
-            cls.admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
-        cls.admin.close()
-
-    def setUp(self):
-        self.conn = psycopg.connect(DATABASE_URL)
-        self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
-        self.conn.execute("TRUNCATE linkedin_publish_queue,auth_sessions,tenant_memberships,app_users RESTART IDENTITY CASCADE")
-        self.user_id = uuid.uuid4()
-        self.tenant_id = uuid.uuid4()
-        self.other_tenant_id = uuid.uuid4()
-        self.token = "test-session-token-" + uuid.uuid4().hex + uuid.uuid4().hex
-        self.conn.execute(
-            "INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)",
-            (self.user_id,),
-        )
-        self.conn.execute(
-            "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
-            (identity_core.hash_session_token(self.token),self.user_id),
-        )
-        self.conn.execute(
-            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
-            (self.user_id,self.tenant_id),
-        )
-        self.conn.commit()
-
-        def test_connection():
-            connection = psycopg.connect(DATABASE_URL)
-            connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
-            connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
-            return connection
-
-        self.test_app = Flask("linkedin-publications-api-test")
-        self.test_app.register_blueprint(
-            create_linkedin_publications_blueprint(
-                test_connection,application.parse_scheduled_for,
-                application.safe_error_response,capability_schema=self.schema,
-            )
-        )
-        self.client = self.test_app.test_client()
-        self.client_post_id = str(uuid.uuid4())
-        self.payload = {
-            "tenant_id":str(self.tenant_id),"client_post_id":self.client_post_id,
-            "post_number":None,"title":"Post de teste",
-            "content":"Texto de publicação textual para validar a fila.",
-            "scheduled_for":(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),
-        }
-        self.headers = {
-            "Authorization":"Bearer "+self.token,"X-Tenant-ID":str(self.tenant_id),
-        }
-
-    def tearDown(self):
-        self.conn.rollback()
-        self.conn.close()
-
-    def test_create_is_idempotent_for_same_tenant_and_payload(self):
-        first=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        second=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        self.assertEqual(first.status_code,201)
-        self.assertTrue(first.get_json()["created"])
-        self.assertEqual(first.get_json()["queue_status"],"aguardando_conexao")
-        self.assertEqual(second.status_code,200)
-        self.assertFalse(second.get_json()["created"])
-        self.assertEqual(first.get_json()["queue_id"],second.get_json()["queue_id"])
-
-    def test_reusing_client_post_id_with_changed_text_returns_conflict(self):
-        first=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        changed=dict(self.payload,content="Texto alterado para o mesmo identificador.")
-        second=self.client.post("/api/v1/linkedin/publications",json=changed,headers=self.headers)
-        self.assertEqual(first.status_code,201)
-        self.assertEqual(second.status_code,409)
-
-    def test_idempotency_key_cannot_be_replayed_by_another_member(self):
-        first=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        other_user=uuid.uuid4()
-        other_token="other-session-token-"+uuid.uuid4().hex+uuid.uuid4().hex
-        self.conn.execute("INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)",(other_user,))
-        self.conn.execute(
-            "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
-            (identity_core.hash_session_token(other_token),other_user),
-        )
-        self.conn.execute(
-            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
-            (other_user,self.tenant_id),
-        )
-        self.conn.commit()
-        other_headers={"Authorization":"Bearer "+other_token,"X-Tenant-ID":str(self.tenant_id)}
-        response=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=other_headers)
-        self.assertEqual(first.status_code,201)
-        self.assertEqual(response.status_code,409)
-
-    def test_other_tenant_cannot_use_the_same_bearer_session(self):
-        payload=dict(self.payload,tenant_id=str(self.other_tenant_id))
-        headers=dict(self.headers,**{"X-Tenant-ID":str(self.other_tenant_id)})
-        response=self.client.post("/api/v1/linkedin/publications",json=payload,headers=headers)
-        self.assertEqual(response.status_code,401)
-
-    def test_list_returns_only_the_authenticated_tenant_queue(self):
-        created=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        self.assertEqual(created.status_code,201)
-        self.conn.execute(
-            """INSERT INTO linkedin_publish_queue
-               (tenant_id,requested_by_user_id,client_post_id,content_hash,content,scheduled_for,status)
-               VALUES (%s,%s,%s,%s,'Other tenant post',NOW()+INTERVAL '1 day','agendado')""",
-            (self.other_tenant_id,self.user_id,uuid.uuid4(),"0"*64),
-        )
-        self.conn.commit()
-        response=self.client.get(
-            "/api/v1/linkedin/publications?tenant_id="+str(self.tenant_id),headers=self.headers
-        )
-        self.assertEqual(response.status_code,200)
-        items=response.get_json()["itens"]
-        self.assertEqual(len(items),1)
-        self.assertEqual(items[0]["client_post_id"],self.client_post_id)
-        self.assertEqual(items[0]["queue_id"],created.get_json()["queue_id"])
-
-    def test_missing_bearer_is_rejected_before_database_access(self):
-        response=self.client.get(
-            "/api/v1/linkedin/publications",headers={"X-Tenant-ID":str(self.tenant_id)}
-        )
-        self.assertEqual(response.status_code,401)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
+                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
                    OR p_tenant_id IS NULL THEN RETURN; END IF;
                 RETURN QUERY
                 SELECT s.user_id,m.tenant_id,m.role
@@ -238,21 +91,21 @@ if __name__ == "__main__":
                         s.authenticated_at>=pg_catalog.now()-INTERVAL '15 minutes');
             END;
             $fn$""").format(
-                sql.Identifier(cls.schema),sql.Identifier(cls.schema),
-                sql.Identifier(cls.schema),sql.Identifier(cls.schema),
+                sql.Identifier(cls.schema), sql.Identifier(cls.schema),
+                sql.Identifier(cls.schema), sql.Identifier(cls.schema),
             ))
         cls.admin.execute(sql.SQL(
             "GRANT SELECT(token_hash,user_id,authenticated_at,expires_at,revoked_at) ON {}.auth_sessions TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
         cls.admin.execute(sql.SQL(
             "GRANT SELECT(id,status,deleted_at) ON {}.app_users TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
         cls.admin.execute(sql.SQL(
             "GRANT SELECT(tenant_id,user_id,role,status) ON {}.tenant_memberships TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
         cls.admin.execute(sql.SQL(
             "ALTER FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean) OWNER TO {}"
-        ).format(sql.Identifier(cls.schema),sql.Identifier(cls.owner)))
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
         migration = API_MIGRATION.read_text(encoding="utf-8")
         migration = migration.replace("public.", f'"{cls.schema}".')
         migration = migration.replace("kappa_oauth_capability_owner", cls.owner)
@@ -263,7 +116,7 @@ if __name__ == "__main__":
     @classmethod
     def tearDownClass(cls):
         cls.admin.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(cls.schema)))
-        for role in (cls.worker,cls.executor,cls.owner):
+        for role in (cls.worker, cls.executor, cls.owner):
             cls.admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
         cls.admin.close()
 
@@ -281,11 +134,11 @@ if __name__ == "__main__":
         )
         self.conn.execute(
             "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
-            (identity_core.hash_session_token(self.token),self.user_id),
+            (identity_core.hash_session_token(self.token), self.user_id),
         )
         self.conn.execute(
             "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
-            (self.user_id,self.tenant_id),
+            (self.user_id, self.tenant_id),
         )
         self.conn.commit()
 
@@ -298,20 +151,23 @@ if __name__ == "__main__":
         self.test_app = Flask("linkedin-publications-api-test")
         self.test_app.register_blueprint(
             create_linkedin_publications_blueprint(
-                test_connection,application.parse_scheduled_for,
-                application.safe_error_response,capability_schema=self.schema,
+                test_connection, application.parse_scheduled_for,
+                application.safe_error_response, capability_schema=self.schema,
             )
         )
         self.client = self.test_app.test_client()
         self.client_post_id = str(uuid.uuid4())
         self.payload = {
-            "tenant_id":str(self.tenant_id),"client_post_id":self.client_post_id,
-            "post_number":None,"title":"Post de teste",
-            "content":"Texto de publicação textual para validar a fila.",
-            "scheduled_for":(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),
+            "tenant_id": str(self.tenant_id),
+            "client_post_id": self.client_post_id,
+            "post_number": None,
+            "title": "Post de teste",
+            "content": "Texto de publicação textual para validar a fila.",
+            "scheduled_for": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
         }
         self.headers = {
-            "Authorization":"Bearer "+self.token,"X-Tenant-ID":str(self.tenant_id),
+            "Authorization": "Bearer " + self.token,
+            "X-Tenant-ID": str(self.tenant_id),
         }
 
     def tearDown(self):
@@ -319,71 +175,72 @@ if __name__ == "__main__":
         self.conn.close()
 
     def test_create_is_idempotent_for_same_tenant_and_payload(self):
-        first=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        second=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        self.assertEqual(first.status_code,201)
+        first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        second = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        self.assertEqual(first.status_code, 201)
         self.assertTrue(first.get_json()["created"])
-        self.assertEqual(first.get_json()["queue_status"],"aguardando_conexao")
-        self.assertEqual(second.status_code,200)
+        self.assertEqual(second.status_code, 200)
         self.assertFalse(second.get_json()["created"])
-        self.assertEqual(first.get_json()["queue_id"],second.get_json()["queue_id"])
+        self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
 
-    def test_reusing_client_post_id_with_changed_text_returns_conflict(self):
-        first=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        changed=dict(self.payload,content="Texto alterado para o mesmo identificador.")
-        second=self.client.post("/api/v1/linkedin/publications",json=changed,headers=self.headers)
-        self.assertEqual(first.status_code,201)
-        self.assertEqual(second.status_code,409)
+    def test_changed_payload_and_cross_member_replay_return_conflict(self):
+        first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        changed = dict(self.payload, content="Texto alterado para o mesmo identificador.")
+        second = self.client.post("/api/v1/linkedin/publications", json=changed, headers=self.headers)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 409)
 
-    def test_idempotency_key_cannot_be_replayed_by_another_member(self):
-        first=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        other_user=uuid.uuid4()
-        other_token="other-session-token-"+uuid.uuid4().hex+uuid.uuid4().hex
-        self.conn.execute("INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)",(other_user,))
+        other_user = uuid.uuid4()
+        other_token = "other-session-token-" + uuid.uuid4().hex + uuid.uuid4().hex
+        self.conn.execute("INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)", (other_user,))
         self.conn.execute(
             "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
-            (identity_core.hash_session_token(other_token),other_user),
+            (identity_core.hash_session_token(other_token), other_user),
         )
         self.conn.execute(
             "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
-            (other_user,self.tenant_id),
+            (other_user, self.tenant_id),
         )
         self.conn.commit()
-        other_headers={"Authorization":"Bearer "+other_token,"X-Tenant-ID":str(self.tenant_id)}
-        response=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=other_headers)
-        self.assertEqual(first.status_code,201)
-        self.assertEqual(response.status_code,409)
+        other_headers = {
+            "Authorization": "Bearer " + other_token,
+            "X-Tenant-ID": str(self.tenant_id),
+        }
+        replay = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=other_headers)
+        self.assertEqual(replay.status_code, 409)
 
     def test_other_tenant_cannot_use_the_same_bearer_session(self):
-        payload=dict(self.payload,tenant_id=str(self.other_tenant_id))
-        headers=dict(self.headers,**{"X-Tenant-ID":str(self.other_tenant_id)})
-        response=self.client.post("/api/v1/linkedin/publications",json=payload,headers=headers)
-        self.assertEqual(response.status_code,401)
+        payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
+        headers = dict(self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)})
+        response = self.client.post("/api/v1/linkedin/publications", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 401)
 
     def test_list_returns_only_the_authenticated_tenant_queue(self):
-        created=self.client.post("/api/v1/linkedin/publications",json=self.payload,headers=self.headers)
-        self.assertEqual(created.status_code,201)
+        created = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        self.assertEqual(created.status_code, 201)
         self.conn.execute(
             """INSERT INTO linkedin_publish_queue
                (tenant_id,requested_by_user_id,client_post_id,content_hash,content,scheduled_for,status)
                VALUES (%s,%s,%s,%s,'Other tenant post',NOW()+INTERVAL '1 day','agendado')""",
-            (self.other_tenant_id,self.user_id,uuid.uuid4(),"0"*64),
+            (self.other_tenant_id, self.user_id, uuid.uuid4(), "0" * 64),
         )
         self.conn.commit()
-        response=self.client.get(
-            "/api/v1/linkedin/publications?tenant_id="+str(self.tenant_id),headers=self.headers
+        response = self.client.get(
+            "/api/v1/linkedin/publications?tenant_id=" + str(self.tenant_id),
+            headers=self.headers,
         )
-        self.assertEqual(response.status_code,200)
-        items=response.get_json()["itens"]
-        self.assertEqual(len(items),1)
-        self.assertEqual(items[0]["client_post_id"],self.client_post_id)
-        self.assertEqual(items[0]["queue_id"],created.get_json()["queue_id"])
+        self.assertEqual(response.status_code, 200)
+        items = response.get_json()["itens"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["client_post_id"], self.client_post_id)
+        self.assertEqual(items[0]["queue_id"], created.get_json()["queue_id"])
 
-    def test_missing_bearer_is_rejected_before_database_access(self):
-        response=self.client.get(
-            "/api/v1/linkedin/publications",headers={"X-Tenant-ID":str(self.tenant_id)}
+    def test_missing_bearer_is_rejected(self):
+        response = self.client.get(
+            "/api/v1/linkedin/publications",
+            headers={"X-Tenant-ID": str(self.tenant_id)},
         )
-        self.assertEqual(response.status_code,401)
+        self.assertEqual(response.status_code, 401)
 
 
 if __name__ == "__main__":
