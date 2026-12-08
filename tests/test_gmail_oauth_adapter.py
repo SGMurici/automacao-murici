@@ -140,6 +140,27 @@ class GmailOAuthAdapterTests(unittest.TestCase):
         profile.assert_not_called()
         revoke.assert_called_once_with("refresh")
 
+    def test_callback_reports_manual_cleanup_when_out_of_scope_grant_cannot_be_revoked(self):
+        verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
+        read_conn = FakeConnection(FakeCursor(fetchone_values=[(verifier_cipher,)]))
+        with patch.object(gmail_oauth, "_db_connection", return_value=read_conn), \
+             patch.object(gmail_oauth, "_google_post_form", return_value={
+                 "access_token": "ephemeral-access", "refresh_token": "ephemeral-refresh",
+                 "expires_in": 3600, "scope": gmail_oauth.GMAIL_SCOPE + " https://www.googleapis.com/auth/gmail.modify",
+             }), \
+             patch.object(gmail_oauth, "_gmail_profile") as profile, \
+             patch.object(
+                 gmail_oauth, "_revoke_google_authorization_token",
+                 side_effect=RuntimeError("synthetic provider failure"),
+             ) as revoke:
+            response = self.client.get(
+                "/api/v1/gmail/oauth/callback?state=" + ("g" * 43) + "&code=authorization-code"
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("revogação do token temporário não foi confirmada", response.get_json()["mensagem"])
+        profile.assert_not_called()
+        revoke.assert_called_once_with("ephemeral-refresh")
+
     def test_callback_stores_only_ciphertext_and_returns_one_time_ticket(self):
         verifier_cipher = Fernet(self.key.encode()).encrypt(b"pkce-verifier")
         read_cursor = FakeCursor(fetchone_values=[(verifier_cipher,)])
