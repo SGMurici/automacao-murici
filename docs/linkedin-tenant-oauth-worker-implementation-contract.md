@@ -266,3 +266,8 @@ The disposable PostgreSQL harness now applies migrations 0050–0056 and tests b
 
 
 The generic worker exception path reports `recovery_pending` when the guarded uncertainty capability declines the transition (for example, an exception before dispatch intent). It does not schedule an immediate retry; the existing lease expiry recovery makes the state transition based on the durable marker. The orchestration suite covers this pre-dispatch case.
+
+
+### Queue API integer-bound validation — 08/12/2026
+
+The publication creation route now bounds optional `post_number` to PostgreSQL's signed 32-bit integer range (1–2,147,483,647), while continuing to reject booleans, strings, zero and negative values. This converts oversized client input into a deterministic HTTP 400 instead of allowing a database integer-overflow exception to surface as a generic server error. Route integration coverage checks invalid values and the maximum accepted boundary.
