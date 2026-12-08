@@ -1061,5 +1061,40 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             self.conn.rollback()
 
 
+    def test_reconciliation_audit_rejects_update_delete_and_truncate_even_for_owner(self):
+        s=self.schema
+        queue_id=self._create_uncertain_queue_row()
+        result=self._as_executor(
+            sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                %s,%s,%s,'close_not_published',NULL,NULL,%s)""").format(s),
+            (self.session_hash,self.tenant,queue_id,
+             "Confirmed absence of post in the member profile"),
+        )
+        self.assertEqual(result,(True,True,"falhou"))
+        self.conn.commit()
+
+        audit_table=sql.SQL("{}.linkedin_publication_reconciliation_audit").format(s)
+        mutation_statements=(
+            sql.SQL("UPDATE {} SET evidence_note='tampered evidence' WHERE queue_id=%s").format(audit_table),
+            sql.SQL("DELETE FROM {} WHERE queue_id=%s").format(audit_table),
+            sql.SQL("TRUNCATE TABLE {}").format(audit_table),
+        )
+        for statement in mutation_statements:
+            self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.owner)))
+            try:
+                with self.assertRaises(psycopg.Error):
+                    if "%s" in statement.as_string(self.conn):
+                        self.conn.execute(statement,(queue_id,))
+                    else:
+                        self.conn.execute(statement)
+            finally:
+                self.conn.rollback()
+
+        remaining=self.conn.execute(sql.SQL(
+            "SELECT count(*) FROM {} WHERE queue_id=%s"
+        ).format(audit_table),(queue_id,)).fetchone()[0]
+        self.assertEqual(remaining,1)
+
+
 if __name__ == "__main__":
     unittest.main()
