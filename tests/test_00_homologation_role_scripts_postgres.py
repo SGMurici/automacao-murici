@@ -92,7 +92,11 @@ class HomologationRoleScriptTests(unittest.TestCase):
         self.assertEqual(len(rows), len(RUNTIME_ROLE_NAMES))
         for row in rows:
             with self.subTest(role=row[0]):
-                self.assertEqual(row[1:8], (True, True, False, False, False, False, False))
+                expected_inherit = row[0] != "kappa_linkedin_publish_worker_runtime_login"
+                self.assertEqual(
+                    row[1:8],
+                    (True, expected_inherit, False, False, False, False, False),
+                )
                 self.assertIsNone(row[8])
                 self.assertFalse(row[9])
 
@@ -102,7 +106,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "ALTER ROLE kappa_linkedin_publish_worker_runtime_login INHERIT"
         )
         with self.assertRaisesRegex(
-            psycopg.Error, "violates the no-secret/no-membership contract"
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
         ):
             self.conn.execute(
                 (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
@@ -122,7 +126,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "TO kappa_linkedin_publish_worker_runtime_login"
         )
         with self.assertRaisesRegex(
-            psycopg.Error, "violates the no-secret/no-membership contract"
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
         ):
             self.conn.execute(
                 (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
