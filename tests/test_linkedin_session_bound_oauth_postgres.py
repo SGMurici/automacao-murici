@@ -199,6 +199,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (self.session_hash,self.tenant,self.state_hash,300),
         )
         self.assertTrue(started[0])
+        state_valid = self._as_executor(
+            sql.SQL("SELECT {}.kappa_linkedin_oauth_state_valid_for_callback(%s)").format(s),
+            (self.state_hash,),
+        )
+        self.assertTrue(state_valid[0])
 
         completed = self._as_executor(
             sql.SQL("SELECT {}.kappa_complete_linkedin_oauth_for_state(%s,%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
