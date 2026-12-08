@@ -1,0 +1,81 @@
+# LinkedIn tenant OAuth and text publication worker — implementation contract
+
+Status: implementation contract / not yet executable code. This document is deliberately separate from migrations and runtime behavior. No production schema or account is changed by adding this file.
+
+## Confirmed product acceptance
+
+- Text-only publication has already passed the user's end-to-end test. Do not repeat it as an unvalidated acceptance item.
+- The only failed media test used an image in Google Drive rather than device-internal storage. Image handling is out of the critical path.
+- This work is limited to customer-owned LinkedIn OAuth and automatic dispatch of already-approved text posts.
+- Never connect a real account, publish a real post, apply migrations, merge, deploy, or incur paid usage without explicit authorization.
+
+## Existing backend assets inspected
+
+- `migrations/0022_linkedin_tenant_queue.sql`: tenant-scoped queue and tenant-local idempotency.
+- `migrations/0023_client_linkedin_oauth.sql`: per-user/tenant state and one-time ticket tables.
+- `migrations/0028_oauth_ticket_tenant_provider_fks.sql`: ticket-to-connection ownership/provider FK.
+- `migrations/0030_oauth_one_time_capabilities.sql`: legacy LinkedIn state/ticket consumption functions trust caller-supplied identity for ticket consumption and are not acceptable as authorization boundaries.
+- `migrations/0034_oauth_state_creation_capabilities.sql` and `0035_external_connection_capabilities.sql`: LinkedIn connection functions use caller-controlled GUC context. They must not be wired directly to authenticated routes.
+- `migrations/0038_google_gmail_session_bound_oauth_capability.sql` and `0039_google_gmail_session_bound_ticket_consumption.sql`: established pattern for deriving principal from a hashed Bearer session and tenant selector inside a restricted SQL capability.
+- `linkedin_publications_api.py`: authenticated tenant-scoped text queue API. New rows remain `aguardando_conexao`; the legacy scheduler intentionally does not dispatch them.
+
+## Required implementation sequence
+
+### 1. Session-bound LinkedIn OAuth capabilities
+
+Create new forward-only SQL migration(s); do not rewrite historical migrations.
+
+- Start capability accepts only SHA-256 Bearer-session digest, tenant selector, state hash and bounded TTL. It derives user and tenant through the same database-side session resolver used by migrations 0038/0039; require recent authentication for connection initiation.
+- State is random, high entropy, stored only as a hash, expires quickly, and is single-use.
+- Callback consumes state and creates/replaces the LinkedIn connection plus a short-lived one-time completion ticket atomically. The state row is locked during completion. User and tenant come only from the stored state; callback parameters cannot select identity or tenant.
+- Validate the exact approved publishing scope set. Require `w_member_social`; reject unexpected scopes. Obtain stable member identity from LinkedIn userinfo and bind connection to that identity.
+- Encrypt access token before persistence. Never return tokens to Android, logs, errors, or queue responses.
+- Completion ticket is bound to user, tenant, provider, and exact connection. Ticket consumption must derive the caller from a live Bearer session, not caller-supplied user/tenant IDs.
+- Disable runtime execution of legacy GUC-based LinkedIn state creation, connection upsert, and caller-identity ticket consumption. Retain them only if a documented non-runtime migration/compatibility use requires it.
+- LinkedIn access-token refresh must not be assumed. If the granted product does not provide a usable refresh token, model expiry as `reauthorization_required` and stop dispatch until reconnect.
+
+### 2. Connection status and revocation
+
+- Status endpoint returns only connection metadata: provider, account label, granted scopes, status and expiry. No credential material.
+- Revocation is authenticated and scoped to the same user/tenant. Mark connection non-active before any remote revocation attempt; clear local token ciphertext only according to a safe, auditable revocation flow.
+- Worker must re-check connection status and token expiry immediately before every provider request. A revoked or reauthorization-required connection is never dispatched.
+
+### 3. Tenant-aware text worker
+
+- Separate worker from the legacy scheduler. It may claim only tenant-scoped queue rows in the approved dispatchable state whose `scheduled_for <= now()`, with an active LinkedIn connection belonging to the same tenant and authorized owner/membership.
+- Claim uses row locking with `FOR UPDATE SKIP LOCKED`, a random lease token, bounded lease expiry, attempt counter, and a finite retry policy. A stale worker cannot finalize after its lease is lost.
+- Worker loads encrypted token only through a narrow DB capability requiring the delivery ID, lease token, connection ID, active status, matching tenant/provider, and current lease.
+- Text payload sent to LinkedIn is exactly the approved version. If future media is attached to an approved version, do not silently omit it; require explicit media removal and re-approval.
+- Store LinkedIn response identifier and canonical post URL where returned. A successful provider response is finalized idempotently under the lease token.
+
+### 4. Ambiguous outcomes and duplicate prevention
+
+- Distinguish definite pre-request failures, definite provider rejection, confirmed success, and ambiguous network timeout/connection loss after request transmission.
+- Ambiguous outcomes move the row to `incerto`; do not automatically retry.
+- Reconciliation must query/verify the remote result when supported, or require an explicit safe resolution path. Never blindly repost an ambiguous publication.
+- Retry only failures proven to have occurred before provider acceptance or provider responses documented as retry-safe. Backoff and maximum attempts are bounded.
+
+## Required automated tests
+
+1. Session missing, expired, revoked, inactive user and inactive membership are rejected.
+2. Cross-tenant session cannot create state, complete callback, consume ticket, read token or revoke connection.
+3. State expires, is consumed once, and concurrent callback attempts yield at most one connection/ticket.
+4. Callback cannot choose a different user/tenant; scope escalation and malformed userinfo are rejected.
+5. Connection upsert cannot overwrite another user's connection for the same tenant/provider/member.
+6. Ticket is single-use and bound to the exact active LinkedIn connection.
+7. Token ciphertext is never present in API response, logs, queue rows or Android payload.
+8. Worker claims only due tenant rows and cannot claim legacy/null-tenant rows.
+9. Concurrent workers cannot claim the same queue row; expired lease cannot be finalized by stale worker.
+10. Revocation between claim and provider call prevents dispatch.
+11. Cross-tenant connection mismatch prevents token read and dispatch.
+12. Confirmed provider success is persisted once; retry/finalization is idempotent.
+13. Definite rejection follows bounded retry policy; ambiguous timeout becomes `incerto` and is not blindly resent.
+14. Expired token transitions to reauthorization-required; no assumed refresh path.
+
+## Release gates
+
+- Run migrations against disposable PostgreSQL 16 and 18.7 databases with the actual capability roles and least-privilege grants.
+- Run full backend suite plus new integration/concurrency tests.
+- Review SQL function ownership, EXECUTE grants, RLS interaction, and absence of public/runtime access to legacy GUC capabilities.
+- Keep PR draft until tests and security review pass.
+- No production migration, real OAuth authorization, publication, merge, or deploy without separate explicit approval.
