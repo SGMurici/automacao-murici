@@ -28,6 +28,7 @@ PUBLISH_URL = "https://api.linkedin.com/rest/posts"
 APPROVED_SCOPES = frozenset({"email", "openid", "profile", "w_member_social"})
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 5
+MAX_PROVIDER_RESPONSE_BYTES = 64 * 1024
 
 
 class RetryableLinkedInError(RuntimeError):
@@ -144,6 +145,12 @@ def _provider_publish(access_token, external_account_id, content, api_version):
 
     post_id = response_headers.get("x-restli-id")
     if not post_id:
+        # A successful POST may already have been accepted. Bound response
+        # parsing to avoid unbounded memory use, but quarantine oversized
+        # responses rather than retrying a publication with unknown outcome.
+        raw = response.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_PROVIDER_RESPONSE_BYTES:
+            raise AmbiguousLinkedInOutcome("linkedin_provider_response_too_large")
         try:
             response_payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeDecodeError, json.JSONDecodeError):
