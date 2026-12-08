@@ -24,6 +24,14 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         provider.assert_not_called()
 
+    def test_callback_error_responses_set_no_referrer_policy(self):
+        responses = (
+            self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code"),
+            self.client.get("/api/v1/linkedin/oauth/callback?state=valid_state_123456789012345678901234567890123456&error=access_denied"),
+        )
+        for response in responses:
+            self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+
     def test_oauth_provider_redirects_fail_closed_without_exposing_response_body(self):
         import io
         import urllib.error
