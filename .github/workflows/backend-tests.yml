@@ -24,6 +24,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: backend-tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python-tests:
     name: Backend regression tests (PostgreSQL ${{ matrix.postgres_version }})
