@@ -77,6 +77,39 @@ BEGIN
                 SELECT 1 FROM pg_catalog.pg_auth_members m
                  WHERE m.member = actual.oid OR m.roleid = actual.oid
            )
+           OR EXISTS (
+                SELECT 1
+                  FROM pg_catalog.pg_class c
+                  CROSS JOIN LATERAL pg_catalog.aclexplode(
+                      COALESCE(c.relacl, pg_catalog.acldefault(
+                          CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END,
+                          c.relowner
+                      ))
+                  ) acl
+                 WHERE c.relkind IN ('r','p','v','m','f','S')
+                   AND (c.relowner = actual.oid OR acl.grantee = actual.oid)
+           )
+           OR EXISTS (
+                SELECT 1
+                  FROM pg_catalog.pg_namespace n
+                  CROSS JOIN LATERAL pg_catalog.aclexplode(
+                      COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
+                  ) acl
+                 WHERE n.nspowner = actual.oid OR acl.grantee = actual.oid
+           )
+           OR EXISTS (
+                SELECT 1
+                  FROM pg_catalog.pg_proc p
+                  CROSS JOIN LATERAL pg_catalog.aclexplode(
+                      COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))
+                  ) acl
+                 WHERE p.proowner = actual.oid
+                    OR (acl.grantee = actual.oid AND acl.privilege_type = 'EXECUTE')
+           )
+           OR EXISTS (
+                SELECT 1 FROM information_schema.column_privileges cp
+                 WHERE cp.grantee = expected.role_name
+           )
         THEN
             RAISE EXCEPTION 'runtime login role % violates the no-secret/no-membership contract', expected.role_name;
         END IF;
