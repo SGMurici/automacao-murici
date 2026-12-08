@@ -24,6 +24,14 @@ from linkedin_http import open_no_redirect
 
 linkedin_oauth_bp = Blueprint("linkedin_oauth", __name__)
 
+
+@linkedin_oauth_bp.after_request
+def _set_oauth_response_security_headers(response):
+    # OAuth callback query parameters contain short-lived authorization data.
+    # Prevent browsers from forwarding the callback URL as a Referer.
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
 AUTH_URL = "https://www.linkedin.com/oauth/v2/authorization"
 TOKEN_URL = "https://www.linkedin.com/oauth/v2/accessToken"
 INTROSPECT_URL = "https://www.linkedin.com/oauth/v2/introspectToken"
