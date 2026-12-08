@@ -117,6 +117,27 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         mark_uncertain.assert_not_called()
         retry.assert_not_called()
 
+    def test_invalid_encryption_key_fails_before_claiming_a_publication(self):
+        with patch.object(worker.capabilities, "recover_expired_leases") as recover, \
+             patch.object(worker.capabilities, "claim_one") as claim:
+            with self.assertRaisesRegex(ValueError, "TOKEN_ENCRYPTION_KEY"):
+                worker.process_one(
+                    self.connection_factory, token_encryption_key="not-a-fernet-key"
+                )
+        recover.assert_not_called()
+        claim.assert_not_called()
+
+    def test_invalid_api_version_fails_before_claiming_a_publication(self):
+        with patch.object(worker.capabilities, "recover_expired_leases") as recover, \
+             patch.object(worker.capabilities, "claim_one") as claim:
+            with self.assertRaisesRegex(ValueError, "YYYYMM"):
+                worker.process_one(
+                    self.connection_factory, token_encryption_key=self.key,
+                    linkedin_api_version="latest",
+                )
+        recover.assert_not_called()
+        claim.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
