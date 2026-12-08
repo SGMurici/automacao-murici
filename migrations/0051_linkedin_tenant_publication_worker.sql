@@ -325,7 +325,7 @@ GRANT SELECT (id,user_id,tenant_id,provider,external_account_id,granted_scopes,
 GRANT UPDATE (status,updated_at) ON public.external_connections TO kappa_oauth_capability_owner;
 
 -- Transfer ownership before asserting the final ACL/owner invariant.
-DO $
+DO $$
 BEGIN
     ALTER FUNCTION public.kappa_claim_linkedin_publication_for_worker(uuid,integer)
         OWNER TO kappa_oauth_capability_owner;
@@ -344,9 +344,9 @@ BEGIN
     ALTER FUNCTION public.kappa_recover_expired_linkedin_publication_leases()
         OWNER TO kappa_oauth_capability_owner;
 END;
-$;
+$$;
 
-DO $
+DO $$
 DECLARE f regprocedure; v_owner text; v_config text[]; v_secdef boolean;
 BEGIN
     FOREACH f IN ARRAY ARRAY[
