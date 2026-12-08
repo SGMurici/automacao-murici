@@ -72,6 +72,22 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         retry.assert_not_called()
         finalize.assert_not_called()
 
+    def test_unexpected_pre_dispatch_error_is_left_for_lease_recovery(self):
+        patches = self._base_patches()
+        with patches[0], patches[1], patch.object(
+            worker.capabilities, "read_token", side_effect=RuntimeError("temporary DB read failure")
+        ), patch.object(worker.capabilities, "mark_uncertain", return_value=False) as mark_uncertain, \
+             patches[4] as retry:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202608",
+            )
+        self.assertEqual(result["status"], "recovery_pending")
+        mark_uncertain.assert_called_once_with(
+            unittest.mock.ANY, self.queue_id, self.lease, "linkedin_worker_unexpected_error"
+        )
+        retry.assert_not_called()
+
     def test_rate_limit_uses_only_bounded_retry_path(self):
         patches = self._base_patches()
         with patches[0], patches[1], patches[2], patches[3] as mark_uncertain, patches[4] as retry, patches[5] as finalize:
