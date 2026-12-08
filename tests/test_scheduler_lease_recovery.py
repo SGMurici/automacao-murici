@@ -32,6 +32,7 @@ class SchedulerLeaseRecoveryIntegrationTests(unittest.TestCase):
         cls.conn.execute(
             """CREATE TABLE linkedin_publish_queue (
                 id BIGSERIAL PRIMARY KEY,
+                tenant_id UUID,
                 status VARCHAR(30) NOT NULL,
                 post_number INTEGER,
                 title TEXT,
@@ -93,6 +94,11 @@ class SchedulerLeaseRecoveryIntegrationTests(unittest.TestCase):
         scheduled_id = self.conn.execute(
             "INSERT INTO linkedin_publish_queue (status) VALUES ('agendado') RETURNING id"
         ).fetchone()[0]
+        tenant_processing_id = self.conn.execute(
+            """INSERT INTO linkedin_publish_queue (tenant_id, status, locked_at)
+               VALUES (%s, 'processando', NOW() - INTERVAL '30 minutes') RETURNING id""",
+            (uuid.uuid4(),),
+        ).fetchone()[0]
         self.conn.commit()
 
         with patch.object(
@@ -125,6 +131,7 @@ class SchedulerLeaseRecoveryIntegrationTests(unittest.TestCase):
                 fresh_id: "processando",
                 unlocked_id: "processando",
                 scheduled_id: "agendado",
+                tenant_processing_id: "processando",
             },
         )
 
