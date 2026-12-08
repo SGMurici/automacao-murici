@@ -145,7 +145,8 @@ def create_linkedin_publications_blueprint(
                            ON CONFLICT (tenant_id, client_post_id)
                              WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL
                            DO UPDATE SET updated_at = linkedin_publish_queue.updated_at
-                             WHERE linkedin_publish_queue.content_hash = EXCLUDED.content_hash\n                               AND linkedin_publish_queue.requested_by_user_id = EXCLUDED.requested_by_user_id
+                             WHERE linkedin_publish_queue.content_hash = EXCLUDED.content_hash
+                               AND linkedin_publish_queue.requested_by_user_id = EXCLUDED.requested_by_user_id
                            RETURNING id, status, (xmax = 0) AS created""",
                         (
                             token_hash, tenant_id, tenant_id, client_post_id,
