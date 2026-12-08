@@ -3,6 +3,21 @@
 -- row lock serializes this point against the session-bound revocation UPDATE.
 -- The lock is released when the capability transaction commits, before HTTP.
 
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        EXECUTE pg_catalog.format(
+            'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+            CURRENT_USER
+        );
+        EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+    END IF;
+END;
+$kappa$;
+
 ALTER TABLE public.linkedin_publish_queue
     ADD COLUMN IF NOT EXISTS dispatch_intent_at timestamptz;
 
@@ -220,5 +235,19 @@ BEGIN
            )
         THEN RAISE EXCEPTION 'LinkedIn dispatch-intent capability invariant failed: %',f; END IF;
     END LOOP;
+END;
+$$;
+
+DO $$
+DECLARE is_superuser boolean;
+BEGIN
+    SELECT rolsuper INTO is_superuser
+      FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+    IF NOT is_superuser THEN
+        REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
+        EXECUTE pg_catalog.format(
+            'REVOKE kappa_oauth_capability_owner FROM %I',CURRENT_USER
+        );
+    END IF;
 END;
 $$;
