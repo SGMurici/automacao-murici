@@ -115,7 +115,6 @@ def _provider_publish(access_token, external_account_id, content, api_version):
         with open_no_redirect(req, timeout=30) as response:
             status = getattr(response, "status", 200)
             response_headers = response.headers
-            raw = response.read()
     except urllib.error.HTTPError as error:
         status = error.code
         retry_after = error.headers.get("Retry-After") if error.headers else None
