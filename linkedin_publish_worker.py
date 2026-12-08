@@ -264,7 +264,7 @@ def process_one(connection_factory, *, token_encryption_key, linkedin_api_versio
                 conn, queue_id, lease, "linkedin_worker_unexpected_error"
             )
             conn.commit()
-        return {"status": "incerto" if marked else "lease_lost", "queue_id": queue_id}
+        return {"status": "incerto" if marked else "recovery_pending", "queue_id": queue_id}
 
 
 def run_forever(connection_factory, *, token_encryption_key, linkedin_api_version=None,
