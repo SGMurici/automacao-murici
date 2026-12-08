@@ -244,7 +244,23 @@ def gmail_oauth_callback():
             or not isinstance(returned_scope, str)
             or set(returned_scope.split()) != {GMAIL_SCOPE}
         ):
-            return _json_error("Google não concedeu exatamente o escopo Gmail somente leitura ou não retornou refresh token. A conexão não foi salva.", 400)
+            # A successful token exchange can still return a grant that violates
+            # our exact least-privilege scope contract. Do not leave that grant
+            # active when refusing to persist the connection.
+            if isinstance(access_token, str) and access_token:
+                try:
+                    revoke_token = (
+                        refresh_token
+                        if isinstance(refresh_token, str) and refresh_token
+                        else access_token
+                    )
+                    _revoke_google_authorization_token(revoke_token)
+                except Exception:
+                    return _json_error(
+                        "Google retornou uma autorização fora do escopo permitido. A conexão não foi salva, mas a revogação do token temporário não foi confirmada. Remova o acesso do KAPPA nas configurações de segurança da Conta Google.",
+                        502,
+                    )
+            return _json_error("Google não concedeu exatamente o escopo Gmail somente leitura ou retornou dados OAuth inválidos. A conexão não foi salva e a autorização temporária foi revogada quando havia token válido.", 400)
 
         account_email = _gmail_profile(access_token)
         cipher = _fernet()
