@@ -176,3 +176,21 @@ Any missing membership, role mismatch, or unsafe role attribute fails closed bef
 Added tests/test_linkedin_worker_database_identity.py for valid identity, wrong LOGIN, privileged LOGIN, unsafe executor, missing SET option, ADMIN membership, and missing expected LOGIN.
 
 Runtime provisioning remains a separate release gate: the actual LOGIN name must be supplied by the operator and granted direct membership in the NOLOGIN executor. No credentials, role membership, environment variables, Render service, or live database were changed. CI must validate this implementation on PostgreSQL 16 and 18.7 before the Draft PR can advance.
+
+
+## 0054 — Reconciliação manual e auditável de publicação incerta (Draft)
+
+A migration `0054_linkedin_publication_uncertain_reconciliation.sql` e o endpoint `POST /api/v1/linkedin/publications/{queue_id}/reconciliation` implementam a resolução manual sem retry automático.
+
+- A capability recebe apenas o hash da sessão Bearer, tenant selecionado, ID da fila, decisão e evidência. Usuário e tenant são derivados pelo resolver de sessão; a linha deve pertencer ao mesmo usuário/tenant e estar em `incerto`.
+- A linha da fila é bloqueada com `FOR UPDATE`. Resoluções concorrentes são serializadas; apenas a primeira transição pode vencer.
+- `confirm_published` exige post ID e URL HTTPS em `linkedin.com`, além de nota de evidência; a fila passa a `publicado`.
+- `close_not_published` exige nota de evidência e passa a `falhou`. A publicação ambígua não é reaberta nem reenviada.
+- Uma tabela de auditoria registra queue, tenant, ator, decisão, dados do post quando confirmado, evidência e timestamp. A tabela bloqueia UPDATE, DELETE e TRUNCATE; os executores de API e worker não recebem acesso direto.
+- O adapter Flask valida formato da evidência e domínio da URL, usa a capability SQL e retorna conflito para linha já resolvida ou não incerta.
+
+Limites e gates:
+- A confirmação depende de evidência fornecida pelo usuário/operador; não é uma consulta automática ou garantia independente da API LinkedIn.
+- O encerramento sem publicação não dispara nova tentativa. Um novo post exige nova criação e aprovação explícita.
+- Definir política de retenção/eliminação de dados de auditoria antes de release, considerando LGPD e necessidade de trilha probatória.
+- CI PostgreSQL 16/18.7 do HEAD `477f0c17f89c6f8ed0d8d17d5f07e3aced159429` ainda está pendente. Manter Draft até aprovação.
