@@ -38,6 +38,9 @@ class LinkedInPublicationReconciliationContractTests(unittest.TestCase):
         self.assertIn("kappa_linkedin_publish_worker_executor", self.sql)
         self.assertIn("search_path = pg_catalog", self.sql)
 
+    def test_sql_capability_requires_nonempty_post_path_identifier(self):
+        self.assertIn(r"(feed/update/|posts/)[^/[:space:]?#]", self.sql)
+
     def test_http_adapter_validates_evidence_and_official_linkedin_host(self):
         self.assertIn("/reconciliation", self.api)
         self.assertIn("evidence_note", self.api)
