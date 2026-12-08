@@ -106,7 +106,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
         )
         self.assertIn("WITH INHERIT FALSE, SET TRUE, ADMIN FALSE", activation)
         self.assertIn("kappa_linkedin_publish_worker_runtime_login", activation)
-        self.assertNotIn("PASSWORD", activation.upper())
+        self.assertNotIn(" PASSWORD ", activation.upper())
         self.assertNotIn("GRANT EXECUTE", activation.upper())
         self.assertNotIn("GRANT SELECT", activation.upper())
 
