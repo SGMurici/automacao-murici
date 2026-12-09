@@ -133,6 +133,74 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         mark_uncertain.assert_not_called()
         retry.assert_not_called()
 
+    def test_tenant_user_or_connection_mismatch_fails_without_provider_call(self):
+        for field in ("tenant_id", "requested_by_user_id", "external_connection_id"):
+            with self.subTest(field=field):
+                original = self.token_data[field]
+                self.token_data[field] = uuid4()
+                patches = self._base_patches()
+                with patches[0], patches[1], patches[2], \
+                     patch.object(worker.capabilities, "fail", return_value=True) as fail, \
+                     patch.object(worker, "_provider_publish") as publish:
+                    result = worker.process_one(
+                        self.connection_factory, token_encryption_key=self.key,
+                        linkedin_api_version="202612",
+                    )
+                self.token_data[field] = original
+                self.assertEqual(result["status"], "failed")
+                fail.assert_called_once_with(
+                    unittest.mock.ANY, self.queue_id, self.lease,
+                    "linkedin_connection_scope_mismatch",
+                )
+                publish.assert_not_called()
+
+    def test_unapproved_scopes_require_reauthorization_without_provider_call(self):
+        self.token_data["granted_scopes"] = ["openid", "profile", "w_member_social"]
+        patches = self._base_patches()
+        with patches[0], patches[1], patches[2], \
+             patch.object(worker.capabilities, "mark_reauthorization_required", return_value=True) as reauthorize, \
+             patch.object(worker, "_provider_publish") as publish:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "reauthorization_required")
+        reauthorize.assert_called_once_with(unittest.mock.ANY, self.queue_id, self.lease)
+        publish.assert_not_called()
+
+    def test_expired_token_requires_reauthorization_without_provider_call(self):
+        self.token_data["token_expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+        patches = self._base_patches()
+        with patches[0], patches[1], patches[2], \
+             patch.object(worker.capabilities, "mark_reauthorization_required", return_value=True) as reauthorize, \
+             patch.object(worker, "_provider_publish") as publish:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "reauthorization_required")
+        reauthorize.assert_called_once_with(unittest.mock.ANY, self.queue_id, self.lease)
+        publish.assert_not_called()
+
+    def test_missing_token_data_requires_reauthorization_or_terminal_failure(self):
+        patches = self._base_patches()
+        patches[2] = patch.object(worker.capabilities, "read_token", return_value=None)
+        with patches[0], patches[1], patches[2], \
+             patch.object(worker.capabilities, "mark_reauthorization_required", return_value=False) as reauthorize, \
+             patch.object(worker.capabilities, "fail", return_value=True) as fail, \
+             patch.object(worker, "_provider_publish") as publish:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "reauthorization_required")
+        reauthorize.assert_called_once_with(unittest.mock.ANY, self.queue_id, self.lease)
+        fail.assert_called_once_with(
+            unittest.mock.ANY, self.queue_id, self.lease,
+            "linkedin_connection_unavailable",
+        )
+        publish.assert_not_called()
+
     def test_invalid_encryption_key_fails_before_claiming_a_publication(self):
         with patch.object(worker.capabilities, "recover_expired_leases") as recover, \
              patch.object(worker.capabilities, "claim_one") as claim:
