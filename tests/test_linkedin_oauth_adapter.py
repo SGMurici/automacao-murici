@@ -88,7 +88,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
     @patch.dict(os.environ, {
         "LINKEDIN_CLIENT_ID": "client-id",
         "LINKEDIN_CLIENT_SECRET": "client-secret",
-        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback",
     }, clear=False)
     def test_callback_success_response_sets_no_referrer_policy(self):
         connections = []
@@ -225,7 +225,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
     @patch.dict(os.environ, {
         "LINKEDIN_CLIENT_ID": "client-id",
         "LINKEDIN_CLIENT_SECRET": "client-secret",
-        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback",
     }, clear=False)
     @patch.object(linkedin_oauth, "_post_form")
     def test_introspection_accepts_exact_scope_set_and_optional_status(self, post_form):
@@ -258,6 +258,15 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         "LINKEDIN_CLIENT_SECRET": "client-secret",
         "LINKEDIN_CUSTOMER_REDIRECT_URI": "http://insecure.example/callback",
     }, clear=False)
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://attacker.example/api/v1/linkedin/oauth/callback",
+    }, clear=False)
+    def test_customer_redirect_uri_must_match_canonical_host_and_path(self):
+        with self.assertRaisesRegex(RuntimeError, "canonical HTTPS callback"):
+            linkedin_oauth._required_config()
+
     def test_customer_redirect_uri_must_be_https(self):
         with self.assertRaises(RuntimeError):
             linkedin_oauth._required_config()
