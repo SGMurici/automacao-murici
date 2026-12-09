@@ -101,6 +101,14 @@ BEGIN
         RAISE EXCEPTION 'Web runtime or OAuth executor has an unexpected role membership';
     END IF;
 
+    IF NOT pg_catalog.has_schema_privilege(
+           'kappa_web_runtime_login','public','USAGE')
+       OR pg_catalog.has_schema_privilege(
+           'kappa_web_runtime_login','public','CREATE')
+    THEN
+        RAISE EXCEPTION 'Web runtime public schema privileges violate the usage-only contract';
+    END IF;
+
     -- Confirm that INHERIT TRUE makes every OAuth and publication capability
     -- executable by the web login, without direct grants to that login.
     FOREACH v_function IN ARRAY v_linkedin_api_functions LOOP
