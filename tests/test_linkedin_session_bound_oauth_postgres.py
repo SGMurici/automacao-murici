@@ -1116,6 +1116,25 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
               FROM {}.linkedin_publish_queue WHERE id=%s
         """).format(s),(queue_id,)).fetchone()
         self.assertEqual(state,("falhou",5,"linkedin_rate_limited",None,None))
+        stale_retry=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"late_retry_after_terminal",30),
+        )
+        self.assertFalse(stale_retry[0])
+        stale_fail=self._as_worker(
+            sql.SQL("SELECT {}.kappa_fail_linkedin_publication(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_failure_after_terminal"),
+        )
+        self.assertFalse(stale_fail[0])
+        stale_finalize=self._as_worker(
+            sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"urn:li:share:late-terminal","https://www.linkedin.com/feed/update/urn:li:share:late-terminal"),
+        )
+        self.assertFalse(stale_finalize[0])
+        terminal_state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,last_error_code FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(terminal_state,("falhou",5,"linkedin_rate_limited"))
         no_claim=self._as_worker(
             sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
             (uuid.uuid4(),120),
