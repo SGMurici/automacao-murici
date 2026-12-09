@@ -1,5 +1,6 @@
 import os
 import unittest
+import urllib.parse
 from unittest.mock import MagicMock, patch
 
 from flask import Flask
@@ -17,6 +18,39 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
     def test_start_requires_bearer_session_and_tenant(self):
         response = self.client.post("/api/v1/linkedin/oauth/start")
         self.assertEqual(response.status_code, 401)
+
+    def test_start_returns_authorization_url_for_android_custom_tabs(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (True,)
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_bearer_and_tenant",
+                          return_value=("valid-session-token", "22222222-2222-4222-8222-222222222222")), \
+             patch.object(linkedin_oauth, "_required_config",
+                          return_value=("client-id", "client-secret",
+                                        "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback")), \
+             patch.object(linkedin_oauth, "_db_connection", return_value=connection), \
+             patch.object(linkedin_oauth.secrets, "token_urlsafe", return_value="S" * 48):
+            response = self.client.post("/api/v1/linkedin/oauth/start")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "authorization_required")
+        self.assertEqual(payload["purpose"], "linkedin_publish")
+        self.assertEqual(
+            set(payload["scopes"]),
+            {"openid", "profile", "email", "w_member_social"},
+        )
+        parsed = urllib.parse.urlsplit(payload["authorization_url"])
+        self.assertEqual(parsed.scheme, "https")
+        self.assertEqual(parsed.netloc, "www.linkedin.com")
+        params = urllib.parse.parse_qs(parsed.query, strict_parsing=True)
+        self.assertEqual(
+            params["redirect_uri"],
+            ["https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback"],
+        )
+        self.assertEqual(params["state"], ["S" * 48])
+        self.assertNotIn("client-secret", response.get_data(as_text=True))
 
     def test_callback_rejects_invalid_state_before_provider_exchange(self):
         with patch.object(linkedin_oauth, "_post_form") as provider:
