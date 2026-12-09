@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 from cryptography.fernet import Fernet
-from flask import Blueprint, jsonify, redirect, request
+from flask import Blueprint, Response, jsonify, redirect, request
 
 from linkedin_http import open_no_redirect
 
@@ -36,6 +36,56 @@ def _set_oauth_response_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     return response
+
+APP_LINK_HOST = "automacao-murici.onrender.com"
+APP_LINK_RETURN_URI = "https://automacao-murici.onrender.com/kappa/linkedin/oauth/return"
+ANDROID_APPLICATION_ID = "com.murici.careerintelligence"
+
+
+@linkedin_oauth_bp.get("/.well-known/assetlinks.json")
+def android_asset_links():
+    raw_fingerprints = os.environ.get("ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS", "")
+    fingerprints = []
+    for raw in re.split(r"[,;\\s]+", raw_fingerprints.strip()):
+        if not raw:
+            continue
+        normalized = raw.upper().replace(":", "")
+        if not re.fullmatch(r"[0-9A-F]{64}", normalized):
+            return Response("Invalid App Link certificate configuration.", status=503,
+                            content_type="text/plain; charset=utf-8")
+        fingerprint = ":".join(normalized[index:index + 2] for index in range(0, 64, 2))
+        if fingerprint not in fingerprints:
+            fingerprints.append(fingerprint)
+    if not fingerprints:
+        return Response("App Link verification is not configured.", status=503,
+                        content_type="text/plain; charset=utf-8")
+    response = jsonify([{
+        "relation": ["delegate_permission/common.handle_all_urls"],
+        "target": {
+            "namespace": "android_app",
+            "package_name": ANDROID_APPLICATION_ID,
+            "sha256_cert_fingerprints": fingerprints,
+        },
+    }])
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return response
+
+
+@linkedin_oauth_bp.get("/kappa/linkedin/oauth/return")
+def linkedin_app_link_browser_fallback():
+    html = (
+        "<!doctype html><html lang='pt-BR'><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>Retorno ao KAPPA</title><body>"
+        "<main><h1>Retorno ao KAPPA</h1>"
+        "<p>Se o aplicativo não abriu, retorne ao KAPPA e reinicie a conexão LinkedIn.</p>"
+        "<p>Nenhuma credencial deve ser copiada ou compartilhada nesta página.</p>"
+        "</main></body></html>"
+    )
+    response = Response(html, content_type="text/html; charset=utf-8")
+    response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
 
 AUTH_URL = "https://www.linkedin.com/oauth/v2/authorization"
 TOKEN_URL = "https://www.linkedin.com/oauth/v2/accessToken"
@@ -278,14 +328,15 @@ def linkedin_oauth_callback():
         if not completed:
             return _error("Não foi possível concluir a conexão LinkedIn.", 409)
 
-        response = jsonify({
-            "status": "conectado",
-            "provedor": "linkedin",
-            "completion_ticket": ticket,
-            "expires_at": expires_at.isoformat(),
+        # The ticket is carried only in the URL fragment. Fragments are not
+        # sent in HTTP requests or Referer headers, keeping the capability out
+        # of server access logs and intermediary request telemetry.
+        fragment = urllib.parse.urlencode({
+            "provider": "linkedin",
+            "result": "connected",
+            "ticket": ticket,
         })
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        return redirect(APP_LINK_RETURN_URI + "#" + fragment, code=302)
     except Exception:
         return _error("Não foi possível validar e concluir a autorização LinkedIn. Nenhum token foi retornado ao aplicativo.", 502)
 
