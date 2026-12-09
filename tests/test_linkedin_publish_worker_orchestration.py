@@ -182,6 +182,23 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         reauthorize.assert_called_once_with(unittest.mock.ANY, self.queue_id, self.lease)
         publish.assert_not_called()
 
+    def test_undecryptable_token_fails_without_provider_call(self):
+        self.token_data["access_token_ciphertext"] = b"not-a-fernet-token"
+        patches = self._base_patches()
+        with patches[0], patches[1], patches[2], \
+             patch.object(worker.capabilities, "fail", return_value=True) as fail, \
+             patch.object(worker, "_provider_publish") as publish:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "failed")
+        fail.assert_called_once_with(
+            unittest.mock.ANY, self.queue_id, self.lease,
+            "access_token_decryption_failed",
+        )
+        publish.assert_not_called()
+
     def test_missing_token_data_requires_reauthorization_or_terminal_failure(self):
         patches = self._base_patches()
         patches[2] = patch.object(worker.capabilities, "read_token", return_value=None)
