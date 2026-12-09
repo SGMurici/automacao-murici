@@ -22,6 +22,20 @@ API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilitie
 RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
 
 
+class LinkedInScheduleTimestampUnitTests(unittest.TestCase):
+    def test_parser_requires_explicit_timezone(self):
+        with self.assertRaises(ValueError):
+            application.parse_scheduled_for("2026-12-10T14:30:00")
+
+    def test_parser_normalizes_non_utc_offset_to_utc(self):
+        parsed = application.parse_scheduled_for("2026-12-10T14:30:00-03:00")
+        self.assertEqual(parsed.isoformat(), "2026-12-10T17:30:00+00:00")
+
+    def test_parser_accepts_utc_z_suffix(self):
+        parsed = application.parse_scheduled_for("2026-12-10T17:30:00Z")
+        self.assertEqual(parsed.isoformat(), "2026-12-10T17:30:00+00:00")
+
+
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
 class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
     @classmethod
@@ -432,6 +446,27 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 self.assertEqual(response.headers.get("Cache-Control"), "no-store")
                 self.assertEqual(response.headers.get("Pragma"), "no-cache")
                 self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+
+    def test_create_rejects_scheduled_for_without_explicit_timezone(self):
+        payload = dict(
+            self.payload,
+            scheduled_for=(datetime.now(timezone.utc) + timedelta(days=1))
+                .replace(tzinfo=None).isoformat(),
+        )
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_create_rejects_scheduled_for_in_the_past(self):
+        payload = dict(
+            self.payload,
+            scheduled_for=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+        )
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_missing_bearer_is_rejected(self):
         response = self.client.get(

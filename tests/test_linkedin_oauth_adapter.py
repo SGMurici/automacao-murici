@@ -118,6 +118,12 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(values["provider"], ["linkedin"])
         self.assertEqual(values["result"], ["connected"])
         self.assertEqual(values["ticket"], ["a" * 64])
+        completion_cursor = connections[1].cursor.return_value.__enter__.return_value
+        completion_cursor.execute.assert_called_once()
+        sql_statement, sql_parameters = completion_cursor.execute.call_args.args
+        self.assertIn("kappa_complete_linkedin_oauth_for_state", sql_statement)
+        self.assertEqual(sql_parameters[-1], linkedin_oauth.TICKET_TTL_SECONDS)
+        self.assertEqual(linkedin_oauth.TICKET_TTL_SECONDS, 180)
         self.assertNotIn("access_token", response.get_data(as_text=True))
 
 
