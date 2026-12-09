@@ -246,6 +246,24 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         replay = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=other_headers)
         self.assertEqual(replay.status_code, 409)
 
+    def test_create_rejects_body_tenant_different_from_authenticated_header(self):
+        payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 403)
+        count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publish_queue"
+        ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_list_rejects_query_tenant_different_from_authenticated_header(self):
+        response = self.client.get(
+            "/api/v1/linkedin/publications?tenant_id=" + str(self.other_tenant_id),
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 403)
+
     def test_other_tenant_cannot_use_the_same_bearer_session(self):
         payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
         headers = dict(self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)})
