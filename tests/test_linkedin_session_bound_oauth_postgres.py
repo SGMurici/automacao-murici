@@ -927,6 +927,19 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNotNone(state[0])
         self.assertEqual(state[1],"revoked")
         self.assertIsNone(state[2])
+        # Revocation after the durable dispatch boundary must not permit a
+        # second token read; the worker may only finish the already-authorized
+        # in-flight attempt and reconcile/finalize its outcome.
+        token_after_revoke=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (claimed[0],lease),
+        )
+        self.assertIsNone(token_after_revoke)
+        late_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(late_claim)
 
     def test_revocation_after_claim_blocks_worker_token_read(self):
         s = self.schema
