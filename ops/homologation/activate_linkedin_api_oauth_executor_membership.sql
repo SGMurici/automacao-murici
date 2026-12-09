@@ -79,24 +79,31 @@ BEGIN
 
     -- The runtime must receive capabilities only through SECURITY DEFINER
     -- functions, never direct access to customer queue or OAuth token tables.
-    IF pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.linkedin_publish_queue','SELECT')
-       OR pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.linkedin_publish_queue','INSERT')
-       OR pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.linkedin_publish_queue','UPDATE')
-       OR pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.linkedin_publish_queue','DELETE')
-       OR pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.external_connections','SELECT')
-       OR pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.external_connections','INSERT')
-       OR pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.external_connections','UPDATE')
-       OR pg_catalog.has_table_privilege(
-           'kappa_web_runtime_login','public.external_connections','DELETE')
-    THEN
-        RAISE EXCEPTION 'Web runtime has direct LinkedIn queue or token-table privileges';
+    IF pg_catalog.to_regclass('public.linkedin_publish_queue') IS NOT NULL THEN
+        IF pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publish_queue','SELECT')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publish_queue','INSERT')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publish_queue','UPDATE')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publish_queue','DELETE')
+        THEN
+            RAISE EXCEPTION 'Web runtime has direct LinkedIn queue privileges';
+        END IF;
+    END IF;
+    IF pg_catalog.to_regclass('public.external_connections') IS NOT NULL THEN
+        IF pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.external_connections','SELECT')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.external_connections','INSERT')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.external_connections','UPDATE')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.external_connections','DELETE')
+        THEN
+            RAISE EXCEPTION 'Web runtime has direct LinkedIn token-table privileges';
+        END IF;
     END IF;
 END;
 $kappa$;
