@@ -358,6 +358,31 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             first.get_json()["queue_id"], other_tenant.get_json()["queue_id"]
         )
 
+    def test_concurrent_duplicate_post_number_has_one_winner_per_tenant(self):
+        barrier = Barrier(2)
+
+        def submit(client_post_id):
+            payload = dict(self.payload, client_post_id=client_post_id, post_number=91)
+            with self.test_app.test_client() as client:
+                barrier.wait(timeout=5)
+                return client.post(
+                    "/api/v1/linkedin/publications",
+                    json=payload,
+                    headers=self.headers,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(submit, str(uuid.uuid4()))
+            second_future = pool.submit(submit, str(uuid.uuid4()))
+            responses = [first_future.result(timeout=15), second_future.result(timeout=15)]
+
+        self.assertEqual(sorted(response.status_code for response in responses), [201, 409])
+        count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publish_queue WHERE tenant_id=%s AND post_number=91",
+            (self.tenant_id,),
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+
     def test_same_client_post_id_is_independent_across_tenants(self):
         first = self.client.post(
             "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
