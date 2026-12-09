@@ -136,6 +136,36 @@ class HomologationRoleScriptTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT direct_privilege_runtime_login")
         self.conn.execute("RELEASE SAVEPOINT direct_privilege_runtime_login")
 
+    def test_linkedin_api_oauth_membership_activation_is_explicit_and_least_privilege(self):
+        activation_path = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        )
+        activation = activation_path.read_text(encoding="utf-8")
+        self.assertIn("GRANT kappa_api_oauth_executor TO kappa_web_runtime_login", activation)
+        self.assertIn("WITH INHERIT TRUE, SET TRUE, ADMIN FALSE", activation)
+        self.assertNotIn("PASSWORD =", activation.upper())
+        self.assertNotIn("GRANT EXECUTE", activation.upper())
+        self.assertNotIn("GRANT SELECT", activation.upper())
+
+        self.conn.execute("SAVEPOINT linkedin_api_executor_activation")
+        try:
+            self.conn.execute(activation, prepare=False)
+            membership = self.conn.execute(
+                """
+                SELECT m.inherit_option,m.set_option,m.admin_option
+                  FROM pg_catalog.pg_auth_members m
+                  JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+                  JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+                 WHERE member_role.rolname='kappa_web_runtime_login'
+                   AND granted_role.rolname='kappa_api_oauth_executor'
+                """
+            ).fetchone()
+            self.assertEqual(membership, (True, True, False))
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_activation")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_activation")
+
     def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
         activation = (
             ROOT / "ops" / "homologation"
