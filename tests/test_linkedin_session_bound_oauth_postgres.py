@@ -999,6 +999,31 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,lease,"urn:li:share:late","https://www.linkedin.com/feed/update/urn:li:share:late"),
         )
         self.assertFalse(stale_finalize[0])
+        stale_token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNone(stale_token)
+        stale_retry=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"late_retry",30),
+        )
+        self.assertFalse(stale_retry[0])
+        stale_fail=self._as_worker(
+            sql.SQL("SELECT {}.kappa_fail_linkedin_publication(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_failure"),
+        )
+        self.assertFalse(stale_fail[0])
+        stale_uncertain=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_uncertain(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_uncertain"),
+        )
+        self.assertFalse(stale_uncertain[0])
+        final_state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,last_error_code
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(final_state,("agendado",0,"worker_interrupted_before_dispatch"))
 
     def test_expired_post_dispatch_lease_becomes_uncertain_not_retryable(self):
         s=self.schema
