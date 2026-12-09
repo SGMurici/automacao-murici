@@ -1,6 +1,8 @@
 """Route-level PostgreSQL tests for the restricted LinkedIn publication API."""
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -191,6 +193,32 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(second.status_code, 200)
         self.assertFalse(second.get_json()["created"])
         self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
+
+    def test_concurrent_duplicate_requests_create_exactly_one_queue_row(self):
+        barrier = Barrier(2)
+
+        def submit():
+            with self.test_app.test_client() as client:
+                barrier.wait(timeout=5)
+                return client.post(
+                    "/api/v1/linkedin/publications",
+                    json=self.payload,
+                    headers=self.headers,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(submit)
+            second_future = pool.submit(submit)
+            responses = [first_future.result(timeout=15), second_future.result(timeout=15)]
+
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 201])
+        queue_ids = {response.get_json()["queue_id"] for response in responses}
+        self.assertEqual(len(queue_ids), 1)
+        row_count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publish_queue WHERE tenant_id=%s AND client_post_id=%s",
+            (self.tenant_id, self.client_post_id),
+        ).fetchone()[0]
+        self.assertEqual(row_count, 1)
 
     def test_changed_payload_and_cross_member_replay_return_conflict(self):
         first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
