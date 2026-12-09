@@ -1081,6 +1081,18 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
               FROM {}.linkedin_publish_queue WHERE id=%s
         """).format(s),(queue_id,)).fetchone()
         self.assertEqual(final_state,("agendado",0,"worker_interrupted_before_dispatch"))
+        # Simulate a later worker process after the recovery delay: the safe
+        # pre-dispatch item is claimable again and the refunded attempt is reused.
+        self.conn.execute(sql.SQL("""
+            UPDATE {}.linkedin_publish_queue SET scheduled_for=NOW()-INTERVAL '1 second'
+             WHERE id=%s
+        """).format(s),(queue_id,))
+        restarted_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertEqual(restarted_claim[0],queue_id)
+        self.assertEqual(restarted_claim[6],1)
 
     def test_fifth_retryable_attempt_transitions_to_terminal_failure(self):
         s=self.schema
@@ -1218,6 +1230,13 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
               FROM {}.linkedin_publish_queue WHERE id=%s
         """).format(s),(queue_id,)).fetchone()
         self.assertEqual(final_state,("incerto",1,True))
+        # A restarted worker must never reclaim a post whose dispatch outcome
+        # is ambiguous; only the reconciliation workflow may resolve it.
+        restarted_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(restarted_claim)
 
     def test_recent_authentication_is_required_to_start_oauth(self):
         s=self.schema
