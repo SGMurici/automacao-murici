@@ -1,5 +1,6 @@
 import os
 import unittest
+import urllib.parse
 from unittest.mock import MagicMock, patch
 
 from flask import Flask
@@ -31,6 +32,15 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         )
         for response in responses:
             self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+        denied = self.client.get(
+            "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&error=access_denied"
+        )
+        self.assertEqual(denied.status_code, 302)
+        self.assertEqual(denied.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(
+            urllib.parse.parse_qs(denied.headers["Location"].split("#", 1)[1]),
+            {"provider": ["linkedin"], "purpose": ["linkedin_publish"], "result": ["denied"]},
+        )
 
     @patch.dict(os.environ, {
         "LINKEDIN_CLIENT_ID": "client-id",
@@ -52,8 +62,17 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             response = self.client.get(
                 "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&code=valid-code"
             )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        location = response.headers["Location"]
+        self.assertEqual(location.split("#", 1)[0], linkedin_oauth.APP_LINK_RETURN_URL)
+        self.assertNotIn("?", location)
+        fragment = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
+        self.assertEqual(fragment["provider"], ["linkedin"])
+        self.assertEqual(fragment["purpose"], ["linkedin_publish"])
+        self.assertEqual(fragment["result"], ["connected"])
+        self.assertEqual(fragment["ticket"], ["a" * 64])
 
 
     def test_oauth_provider_json_responses_are_size_bounded(self):
