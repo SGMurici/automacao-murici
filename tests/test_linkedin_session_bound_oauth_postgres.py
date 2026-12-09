@@ -1405,6 +1405,33 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
 
+    def test_uncertain_reconciliation_rejects_untrusted_post_url_authorities_and_suffixes(self):
+        s=self.schema
+        invalid_urls=(
+            "https://linkedin.com.evil.example/feed/update/urn:li:share:x",
+            "https://www.linkedin.com.evil.example/feed/update/urn:li:share:x",
+            "https://www.linkedin.com:8443/feed/update/urn:li:share:x",
+            "https://user@www.linkedin.com/feed/update/urn:li:share:x",
+            "https://www.linkedin.com/feed/update/urn:li:share:x?redirect=https://evil.example",
+            "https://www.linkedin.com/feed/update/urn:li:share:x#fragment",
+            "https://www.linkedin.com/feed/update/urn:li:share:x trailing",
+        )
+        for invalid_url in invalid_urls:
+            queue_id=self._create_uncertain_queue_row()
+            with self.assertRaises(psycopg.Error):
+                self._as_executor(
+                    sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                        %s,%s,%s,'confirm_published',%s,%s,%s)""").format(s),
+                    (self.session_hash,self.tenant,queue_id,"urn:li:share:untrusted-url",
+                     invalid_url,"URL authority and path must be canonical LinkedIn post URL"),
+                )
+            self.conn.rollback()
+            state=self.conn.execute(sql.SQL(
+                "SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s"
+            ).format(s),(queue_id,)).fetchone()
+            self.assertEqual(state[0],"incerto")
+            self.assertIsNotNone(state[1])
+
     def test_uncertain_reconciliation_close_never_requeues(self):
         s=self.schema
         queue_id=self._create_uncertain_queue_row()
