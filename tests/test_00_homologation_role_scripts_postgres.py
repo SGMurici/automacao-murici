@@ -63,6 +63,10 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 prepare=False,
             )
             self.conn.execute(
+                f"REVOKE ALL ON FUNCTION public.{signature} FROM PUBLIC",
+                prepare=False,
+            )
+            self.conn.execute(
                 f"GRANT EXECUTE ON FUNCTION public.{signature} "
                 "TO kappa_api_oauth_executor",
                 prepare=False,
