@@ -46,7 +46,7 @@ ANDROID_APPLICATION_ID = "com.murici.careerintelligence"
 def android_asset_links():
     raw_fingerprints = os.environ.get("ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS", "")
     fingerprints = []
-    for raw in re.split(r"[,;\\s]+", raw_fingerprints.strip()):
+    for raw in re.split(r"[,;\s]+", raw_fingerprints.strip()):
         if not raw:
             continue
         normalized = raw.upper().replace(":", "")
