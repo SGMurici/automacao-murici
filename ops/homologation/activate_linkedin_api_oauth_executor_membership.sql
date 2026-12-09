@@ -73,8 +73,8 @@ BEGIN
             RAISE EXCEPTION 'Existing web runtime membership has unsafe options; reconcile manually';
         END IF;
     ELSE
-        GRANT kappa_api_oauth_executor TO kappa_web_runtime_login
-            WITH INHERIT TRUE, SET TRUE, ADMIN FALSE;
+        EXECUTE 'GRANT kappa_api_oauth_executor TO kappa_web_runtime_login '
+             || 'WITH INHERIT TRUE, SET TRUE, ADMIN FALSE';
     END IF;
 
     -- The runtime must receive capabilities only through SECURITY DEFINER
