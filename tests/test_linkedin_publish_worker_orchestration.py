@@ -119,6 +119,28 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         mark_uncertain.assert_not_called()
         retry.assert_not_called()
 
+    def test_provider_success_with_database_finalization_exception_is_quarantined_not_retried(self):
+        patches = self._base_patches()
+        patches[5] = patch.object(
+            worker.capabilities, "finalize_success",
+            side_effect=RuntimeError("database commit outcome unknown"),
+        )
+        with patches[0], patches[1], patches[2], \
+             patches[3] as mark_uncertain, patches[4] as retry, patches[5] as finalize, \
+             patch.object(worker, "_provider_publish",
+                          return_value=("urn:li:share:75", "https://www.linkedin.com/feed/update/urn:li:share:75")):
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "incerto")
+        finalize.assert_called_once()
+        mark_uncertain.assert_called_once_with(
+            unittest.mock.ANY, self.queue_id, self.lease,
+            "linkedin_worker_unexpected_error",
+        )
+        retry.assert_not_called()
+
     def test_success_with_lost_lease_is_reported_uncertain_not_retried(self):
         patches = self._base_patches()
         patches[5] = patch.object(worker.capabilities, "finalize_success", return_value=False)
