@@ -150,12 +150,20 @@ def _required_config():
     redirect_uri = os.environ.get("LINKEDIN_CUSTOMER_REDIRECT_URI")
     if not client_id or not client_secret or not redirect_uri:
         raise RuntimeError("Customer LinkedIn OAuth configuration unavailable")
-    parsed = urllib.parse.urlsplit(redirect_uri)
+    try:
+        parsed = urllib.parse.urlsplit(redirect_uri)
+        parsed_port = parsed.port
+    except ValueError:
+        raise RuntimeError("Customer LinkedIn redirect URI is invalid") from None
     if (
-        parsed.scheme != "https" or not parsed.netloc
-        or parsed.username or parsed.password or parsed.fragment
+        redirect_uri != "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback"
+        or parsed.scheme != "https"
+        or parsed.hostname != APP_LINK_HOST
+        or parsed.path != "/api/v1/linkedin/oauth/callback"
+        or parsed_port not in (None, 443)
+        or parsed.username or parsed.password or parsed.query or parsed.fragment
     ):
-        raise RuntimeError("Customer LinkedIn redirect URI must be HTTPS")
+        raise RuntimeError("Customer LinkedIn redirect URI must match the canonical HTTPS callback")
     return client_id, client_secret, redirect_uri
 
 
