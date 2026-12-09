@@ -71,16 +71,51 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             response = self.client.get(
                 "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&code=valid-code"
             )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
         self.assertEqual(response.headers.get("Cache-Control"), "no-store")
-        callback_payload = response.get_json()
-        self.assertEqual(callback_payload["status"], "conectado")
-        self.assertNotIn("access_token", callback_payload)
-        self.assertNotIn("opaque-token", response.get_data(as_text=True))
-        self.assertNotIn("valid-code", response.get_data(as_text=True))
-        self.assertIn("completion_ticket", callback_payload)
+        location = response.headers["Location"]
+        self.assertTrue(location.startswith(linkedin_oauth.APP_LINK_RETURN_URI + "#"))
+        self.assertNotIn("?", location)
+        self.assertNotIn("valid-code", location)
+        self.assertNotIn("opaque-token", location)
+        fragment = location.split("#", 1)[1]
+        values = urllib.parse.parse_qs(fragment, strict_parsing=True)
+        self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["result"], ["connected"])
+        self.assertEqual(values["ticket"], ["a" * 64])
+        self.assertNotIn("access_token", response.get_data(as_text=True))
 
+
+    def test_asset_links_requires_valid_public_certificate_fingerprints(self):
+        with patch.dict(os.environ, {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": ""}, clear=False):
+            response = self.client.get("/.well-known/assetlinks.json")
+            self.assertEqual(response.status_code, 503)
+        fingerprint = "e0843e83efca2b32af4a7a13b39a04d9d69357b62b09a421cac1901df5fb1929"
+        with patch.dict(os.environ, {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": fingerprint}, clear=False):
+            response = self.client.get("/.well-known/assetlinks.json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("Content-Type"), "application/json")
+        payload = response.get_json()
+        self.assertEqual(payload[0]["target"]["package_name"], "com.murici.careerintelligence")
+        self.assertEqual(
+            payload[0]["target"]["sha256_cert_fingerprints"],
+            [":".join(fingerprint[i:i + 2].upper() for i in range(0, 64, 2))],
+        )
+
+    def test_asset_links_rejects_malformed_fingerprint(self):
+        with patch.dict(os.environ, {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": "not-a-fingerprint"}, clear=False):
+            response = self.client.get("/.well-known/assetlinks.json")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("not-a-fingerprint", response.get_data(as_text=True))
+
+    def test_app_link_fallback_does_not_render_or_reflect_ticket(self):
+        response = self.client.get("/kappa/linkedin/oauth/return#ticket=private-ticket")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("Content-Security-Policy"),
+                         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        self.assertNotIn("private-ticket", response.get_data(as_text=True))
+        self.assertNotIn("script", response.get_data(as_text=True).lower())
 
     def test_oauth_provider_json_responses_are_size_bounded(self):
         import io
