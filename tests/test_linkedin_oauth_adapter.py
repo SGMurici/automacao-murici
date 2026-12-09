@@ -73,6 +73,13 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        callback_payload = response.get_json()
+        self.assertEqual(callback_payload["status"], "conectado")
+        self.assertNotIn("access_token", callback_payload)
+        self.assertNotIn("opaque-token", response.get_data(as_text=True))
+        self.assertNotIn("valid-code", response.get_data(as_text=True))
+        self.assertIn("completion_ticket", callback_payload)
 
 
     def test_oauth_provider_json_responses_are_size_bounded(self):
