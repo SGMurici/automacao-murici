@@ -1082,6 +1082,46 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         """).format(s),(queue_id,)).fetchone()
         self.assertEqual(final_state,("agendado",0,"worker_interrupted_before_dispatch"))
 
+    def test_fifth_retryable_attempt_transitions_to_terminal_failure(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-attempt-cap','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Attempt cap','Approved text content',NOW()-INTERVAL '1 minute',
+                    'agendado',4) RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertEqual(claimed[0],queue_id)
+        self.assertEqual(claimed[6],5)
+        retried=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"linkedin_rate_limited",30),
+        )
+        self.assertTrue(retried[0])
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,last_error_code,lease_token,lease_expires_at
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state,("falhou",5,"linkedin_rate_limited",None,None))
+        no_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(no_claim)
+
     def test_expired_post_dispatch_lease_becomes_uncertain_not_retryable(self):
         s=self.schema
         connection_id=uuid.uuid4()
