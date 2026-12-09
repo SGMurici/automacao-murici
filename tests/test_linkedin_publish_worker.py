@@ -21,6 +21,13 @@ class _FakeResponse:
 
 
 class LinkedInPublishWorkerProviderTests(unittest.TestCase):
+    def test_retryable_delay_is_clamped_to_database_retry_bounds(self):
+        self.assertEqual(worker.RetryableLinkedInError("rate_limited", -900).delay_seconds, 15)
+        self.assertEqual(worker.RetryableLinkedInError("rate_limited", 0).delay_seconds, 15)
+        self.assertEqual(worker.RetryableLinkedInError("rate_limited", 45).delay_seconds, 45)
+        self.assertEqual(worker.RetryableLinkedInError("rate_limited", 3600).delay_seconds, 3600)
+        self.assertEqual(worker.RetryableLinkedInError("rate_limited", 999999).delay_seconds, 3600)
+
     @patch("linkedin_publish_worker.open_no_redirect", return_value=_FakeResponse())
     def test_publishes_approved_text_and_returns_post_identifier(self, urlopen):
         post_id, post_url = worker._provider_publish(
