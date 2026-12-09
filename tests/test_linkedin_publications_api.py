@@ -538,6 +538,28 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code,400,url)
 
+    def test_reconciliation_endpoint_rejects_insecure_or_credentialed_linkedin_urls(self):
+        queue_id = self._insert_uncertain_publication()
+        self.conn.commit()
+        for url in (
+            "http://linkedin.com/feed/update/urn:li:share:123",
+            "https://user@linkedin.com/feed/update/urn:li:share:123",
+            "https://user:password@linkedin.com/feed/update/urn:li:share:123",
+            "https://linkedin.com:444/feed/update/urn:li:share:123",
+        ):
+            with self.subTest(url=url):
+                response = self.client.post(
+                    f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+                    json={
+                        "decision": "confirm_published",
+                        "linkedin_post_id": "urn:li:share:123",
+                        "linkedin_post_url": url,
+                        "evidence_note": "URL deve usar origem segura e oficial",
+                    },
+                    headers=self.headers,
+                )
+                self.assertEqual(response.status_code, 400)
+
     def test_reconciliation_endpoint_rejects_non_linkedin_url(self):
         queue_id=self._insert_uncertain_publication()
         self.conn.commit()
