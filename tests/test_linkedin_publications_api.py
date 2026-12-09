@@ -272,6 +272,70 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(len(other_items), 1)
         self.assertEqual(other_items[0]["client_post_id"], str(other_client_post_id))
 
+    def test_post_number_uniqueness_is_tenant_scoped(self):
+        first_payload = dict(self.payload, post_number=73)
+        first = self.client.post(
+            "/api/v1/linkedin/publications", json=first_payload, headers=self.headers
+        )
+        self.assertEqual(first.status_code, 201)
+
+        same_tenant_different_post = dict(
+            first_payload, client_post_id=str(uuid.uuid4())
+        )
+        conflict = self.client.post(
+            "/api/v1/linkedin/publications",
+            json=same_tenant_different_post,
+            headers=self.headers,
+        )
+        self.assertEqual(conflict.status_code, 409)
+
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (self.user_id, self.other_tenant_id),
+        )
+        self.conn.commit()
+        other_tenant_payload = dict(
+            first_payload,
+            tenant_id=str(self.other_tenant_id),
+            client_post_id=str(uuid.uuid4()),
+        )
+        other_tenant_headers = dict(
+            self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)}
+        )
+        other_tenant = self.client.post(
+            "/api/v1/linkedin/publications",
+            json=other_tenant_payload,
+            headers=other_tenant_headers,
+        )
+        self.assertEqual(other_tenant.status_code, 201)
+        self.assertNotEqual(
+            first.get_json()["queue_id"], other_tenant.get_json()["queue_id"]
+        )
+
+    def test_same_client_post_id_is_independent_across_tenants(self):
+        first = self.client.post(
+            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
+        )
+        self.assertEqual(first.status_code, 201)
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (self.user_id, self.other_tenant_id),
+        )
+        self.conn.commit()
+        second_payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
+        second_headers = dict(
+            self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)}
+        )
+        second = self.client.post(
+            "/api/v1/linkedin/publications",
+            json=second_payload,
+            headers=second_headers,
+        )
+        self.assertEqual(second.status_code, 201)
+        self.assertNotEqual(
+            first.get_json()["queue_id"], second.get_json()["queue_id"]
+        )
+
     def test_create_rejects_post_number_outside_postgresql_integer_range(self):
         for invalid_number in (0, -1, 2147483648, True, "7"):
             with self.subTest(post_number=invalid_number):
