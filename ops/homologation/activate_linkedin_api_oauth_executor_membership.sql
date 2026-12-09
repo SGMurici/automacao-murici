@@ -159,6 +159,30 @@ BEGIN
             RAISE EXCEPTION 'Web runtime has direct LinkedIn token-table privileges';
         END IF;
     END IF;
+
+    -- Column-level ACLs do not necessarily appear as table-level privileges.
+    -- Reject them explicitly for every column in both protected tables.
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_attribute AS a
+          JOIN pg_catalog.pg_class AS c ON c.oid=a.attrelid
+          JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
+         WHERE n.nspname='public'
+           AND c.relname IN ('linkedin_publish_queue','external_connections')
+           AND a.attnum>0 AND NOT a.attisdropped
+           AND (
+               pg_catalog.has_column_privilege(
+                   'kappa_web_runtime_login',c.oid,a.attnum,'SELECT')
+               OR pg_catalog.has_column_privilege(
+                   'kappa_web_runtime_login',c.oid,a.attnum,'INSERT')
+               OR pg_catalog.has_column_privilege(
+                   'kappa_web_runtime_login',c.oid,a.attnum,'UPDATE')
+               OR pg_catalog.has_column_privilege(
+                   'kappa_web_runtime_login',c.oid,a.attnum,'REFERENCES')
+           )
+    ) THEN
+        RAISE EXCEPTION 'Web runtime has direct LinkedIn queue or token column privileges';
+    END IF;
     IF pg_catalog.to_regclass('public.linkedin_publish_queue_id_seq') IS NOT NULL
        AND (
            pg_catalog.has_sequence_privilege(
