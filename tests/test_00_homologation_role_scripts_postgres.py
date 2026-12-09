@@ -236,6 +236,49 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_unsafe_membership")
             self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_unsafe_membership")
 
+    def test_linkedin_api_oauth_activation_rejects_unexpected_runtime_membership(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_extra_membership")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT kappa_event_worker_executor TO kappa_web_runtime_login "
+                "WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "unexpected role membership"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_extra_membership")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_extra_membership")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_queue_table_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_direct_table_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.linkedin_publish_queue(id bigint)"
+            )
+            self.conn.execute(
+                "GRANT SELECT ON public.linkedin_publish_queue "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_direct_table_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_direct_table_grant")
+
     def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
         activation = (
             ROOT / "ops" / "homologation"
