@@ -166,6 +166,49 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_activation")
             self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_activation")
 
+    def test_linkedin_api_oauth_membership_activation_is_idempotent(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_idempotency")
+        try:
+            self.conn.execute(activation, prepare=False)
+            self.conn.execute(activation, prepare=False)
+            membership = self.conn.execute(
+                """
+                SELECT m.inherit_option,m.set_option,m.admin_option
+                  FROM pg_catalog.pg_auth_members m
+                  JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+                  JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+                 WHERE member_role.rolname='kappa_web_runtime_login'
+                   AND granted_role.rolname='kappa_api_oauth_executor'
+                """
+            ).fetchone()
+            self.assertEqual(membership, (True, True, False))
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_idempotency")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_idempotency")
+
+    def test_linkedin_api_oauth_activation_rejects_preexisting_unsafe_membership(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_unsafe_membership")
+        try:
+            self.conn.execute(
+                "GRANT kappa_api_oauth_executor TO kappa_web_runtime_login "
+                "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "Existing web runtime membership has unsafe options"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_unsafe_membership")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_unsafe_membership")
+
     def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
         activation = (
             ROOT / "ops" / "homologation"
