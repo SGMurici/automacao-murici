@@ -28,8 +28,13 @@ linkedin_oauth_bp = Blueprint("linkedin_oauth", __name__)
 @linkedin_oauth_bp.after_request
 def _set_oauth_response_security_headers(response):
     # OAuth callback query parameters contain short-lived authorization data.
-    # Prevent browsers from forwarding the callback URL as a Referer.
+    # Keep every OAuth response private to the current navigation and prevent
+    # browser referrer leakage, MIME sniffing, framing and external resource loads.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     return response
 
 AUTH_URL = "https://www.linkedin.com/oauth/v2/authorization"
