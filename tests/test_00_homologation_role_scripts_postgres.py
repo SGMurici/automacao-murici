@@ -52,7 +52,6 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "kappa_list_linkedin_publications_for_session(text,uuid,integer)",
         )
         for signature in signatures:
-            function_name, arguments = signature.split("(", 1)
             self.conn.execute(
                 f"CREATE FUNCTION public.{signature} RETURNS boolean "
                 "LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog "
