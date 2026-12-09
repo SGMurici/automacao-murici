@@ -721,6 +721,63 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(status,("publicado","urn:li:share:123"))
 
+    def test_concurrent_workers_claim_distinct_rows_with_skip_locked(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-skip-locked','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_ids=[]
+        for title in ("Concurrent worker A","Concurrent worker B"):
+            queue_id=self.conn.execute(sql.SQL("""
+                INSERT INTO {}.linkedin_publish_queue
+                    (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+                VALUES (%s,%s,%s,'Approved text content',NOW()-INTERVAL '1 minute',
+                        'agendado',0) RETURNING id
+            """).format(s),(self.tenant,self.user,title)).fetchone()[0]
+            queue_ids.append(queue_id)
+        self.conn.commit()
+
+        barrier=threading.Barrier(2)
+        claimed_ids=[]
+        failures=[]
+
+        def claim_one():
+            try:
+                with psycopg.connect(DATABASE_URL) as worker_conn:
+                    worker_conn.execute("SET statement_timeout='20s'")
+                    worker_conn.execute("SET ROLE " + self.worker)
+                    barrier.wait(timeout=10)
+                    row=worker_conn.execute(
+                        sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+                        (uuid.uuid4(),120),
+                    ).fetchone()
+                    worker_conn.commit()
+                    claimed_ids.append(row[0] if row else None)
+            except Exception as exc:
+                failures.append(repr(exc))
+
+        workers=[threading.Thread(target=claim_one) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=25)
+
+        self.assertFalse(any(worker.is_alive() for worker in workers), "worker claim thread timed out")
+        self.assertEqual(failures, [])
+        self.assertEqual(len(claimed_ids),2)
+        self.assertEqual(set(claimed_ids),set(queue_ids))
+        states=self.conn.execute(sql.SQL("""
+            SELECT id,status FROM {}.linkedin_publish_queue
+             WHERE id=ANY(%s) ORDER BY id
+        """).format(s),(queue_ids,)).fetchall()
+        self.assertEqual(states,[(queue_ids[0],"processando"),(queue_ids[1],"processando")])
+
     def test_concurrent_revocation_waits_for_committed_dispatch_intent(self):
         """A real second connection must wait on the connection-row lock held by token read."""
         s = self.schema
