@@ -421,6 +421,18 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
 
+    def test_queue_and_reconciliation_responses_are_never_cacheable(self):
+        responses = (
+            self.client.post("/api/v1/linkedin/publications", json={}),
+            self.client.get("/api/v1/linkedin/publications"),
+            self.client.post("/api/v1/linkedin/publications/1/reconciliation", json={}),
+        )
+        for response in responses:
+            with self.subTest(path=response.request.path):
+                self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(response.headers.get("Pragma"), "no-cache")
+                self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+
     def test_missing_bearer_is_rejected(self):
         response = self.client.get(
             "/api/v1/linkedin/publications",
