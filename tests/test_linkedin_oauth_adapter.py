@@ -24,6 +24,25 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         provider.assert_not_called()
 
+    def test_all_oauth_responses_have_private_browser_security_headers(self):
+        responses = (
+            self.client.post("/api/v1/linkedin/oauth/start"),
+            self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code"),
+            self.client.post("/api/v1/linkedin/oauth/complete", json={}),
+            self.client.get("/api/v1/linkedin/oauth/status"),
+            self.client.post("/api/v1/linkedin/oauth/revoke", json={}),
+        )
+        for response in responses:
+            with self.subTest(path=response.request.path):
+                self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(response.headers.get("Pragma"), "no-cache")
+                self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+                self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(
+                    response.headers.get("Content-Security-Policy"),
+                    "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                )
+
     def test_callback_error_responses_set_no_referrer_policy(self):
         responses = (
             self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code"),
