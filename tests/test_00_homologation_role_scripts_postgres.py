@@ -40,6 +40,31 @@ ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
 class HomologationRoleScriptTests(unittest.TestCase):
+    def _create_linkedin_api_capability_stubs(self):
+        signatures = (
+            "kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer)",
+            "kappa_linkedin_oauth_state_valid_for_callback(text)",
+            "kappa_complete_linkedin_oauth_for_state(text,text,uuid,text,text,text[],bytea,timestamptz,integer)",
+            "kappa_consume_linkedin_oauth_ticket_for_session(text,uuid,text)",
+            "kappa_read_linkedin_connection_status_for_session(text,uuid)",
+            "kappa_revoke_linkedin_connection_for_session(text,uuid,uuid)",
+            "kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz)",
+            "kappa_list_linkedin_publications_for_session(text,uuid,integer)",
+        )
+        for signature in signatures:
+            function_name, arguments = signature.split("(", 1)
+            self.conn.execute(
+                f"CREATE FUNCTION public.{signature} RETURNS boolean "
+                "LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog "
+                "AS 'SELECT true'",
+                prepare=False,
+            )
+            self.conn.execute(
+                f"GRANT EXECUTE ON FUNCTION public.{signature} "
+                "TO kappa_api_oauth_executor",
+                prepare=False,
+            )
+
     @classmethod
     def setUpClass(cls):
         cls.conn = psycopg.connect(DATABASE_URL)
@@ -150,6 +175,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
 
         self.conn.execute("SAVEPOINT linkedin_api_executor_activation")
         try:
+            self._create_linkedin_api_capability_stubs()
             self.conn.execute(activation, prepare=False)
             membership = self.conn.execute(
                 """
@@ -173,6 +199,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.conn.execute("SAVEPOINT linkedin_api_executor_idempotency")
         try:
+            self._create_linkedin_api_capability_stubs()
             self.conn.execute(activation, prepare=False)
             self.conn.execute(activation, prepare=False)
             membership = self.conn.execute(
@@ -197,6 +224,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.conn.execute("SAVEPOINT linkedin_api_executor_unsafe_membership")
         try:
+            self._create_linkedin_api_capability_stubs()
             self.conn.execute(
                 "GRANT kappa_api_oauth_executor TO kappa_web_runtime_login "
                 "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"
