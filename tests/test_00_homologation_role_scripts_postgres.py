@@ -41,6 +41,10 @@ ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
 class HomologationRoleScriptTests(unittest.TestCase):
     def _create_linkedin_api_capability_stubs(self):
+        # Mirrors migration 0050's schema-level prerequisite for the API executor.
+        self.conn.execute(
+            "GRANT USAGE ON SCHEMA public TO kappa_api_oauth_executor"
+        )
         signatures = (
             "kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer)",
             "kappa_linkedin_oauth_state_valid_for_callback(text)",
