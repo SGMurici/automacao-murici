@@ -143,6 +143,25 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("not-a-fingerprint", response.get_data(as_text=True))
 
+    def test_asset_links_splits_multiple_fingerprints_on_whitespace(self):
+        first = "a" * 64
+        second = "b" * 64
+        with patch.dict(
+            os.environ,
+            {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": f"{first}  {second}"},
+            clear=False,
+        ):
+            response = self.client.get("/.well-known/assetlinks.json")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(
+            payload[0]["target"]["sha256_cert_fingerprints"],
+            [
+                ":".join(first[i:i + 2].upper() for i in range(0, 64, 2)),
+                ":".join(second[i:i + 2].upper() for i in range(0, 64, 2)),
+            ],
+        )
+
     def test_app_link_fallback_does_not_render_or_reflect_ticket(self):
         response = self.client.get("/kappa/linkedin/oauth/return#ticket=private-ticket")
         self.assertEqual(response.status_code, 200)
