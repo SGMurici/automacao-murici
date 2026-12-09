@@ -123,10 +123,11 @@ BEGIN
               CROSS JOIN LATERAL pg_catalog.aclexplode(
                   COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
               ) AS acl
-             WHERE p.oid=v_function AND acl.grantee=v_login_oid
+             WHERE p.oid=v_function
                AND acl.privilege_type='EXECUTE'
+               AND acl.grantee IN (0,v_login_oid)
         ) THEN
-            RAISE EXCEPTION 'Web runtime has a direct EXECUTE grant instead of inherited capability: %',v_function;
+            RAISE EXCEPTION 'Web runtime has a PUBLIC or direct EXECUTE grant instead of inherited capability: %',v_function;
         END IF;
     END LOOP;
 
