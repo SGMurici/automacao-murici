@@ -255,7 +255,12 @@ def linkedin_oauth_start():
             "state": state,
             "scope": " ".join(sorted(PUBLISHING_SCOPES)),
         }
-        response = redirect(AUTH_URL + "?" + urllib.parse.urlencode(params), code=302)
+        response = jsonify({
+            "status": "authorization_required",
+            "purpose": "linkedin_publish",
+            "authorization_url": AUTH_URL + "?" + urllib.parse.urlencode(params),
+            "scopes": sorted(PUBLISHING_SCOPES),
+        })
         response.headers["Cache-Control"] = "no-store"
         return response
     except Exception:
