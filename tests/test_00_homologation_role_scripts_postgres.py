@@ -301,12 +301,33 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct EXECUTE grant instead of inherited capability"
+                psycopg.Error, "PUBLIC or direct EXECUTE grant instead of inherited capability"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
             self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_direct_function_grant")
             self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_direct_function_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_public_execute_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_public_function_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT EXECUTE ON FUNCTION "
+                "public.kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer) "
+                "TO PUBLIC"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "PUBLIC or direct EXECUTE grant"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_public_function_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_public_function_grant")
 
     def test_linkedin_api_oauth_activation_rejects_public_schema_create(self):
         activation = (
