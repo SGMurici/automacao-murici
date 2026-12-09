@@ -371,6 +371,29 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_token_table_grant")
             self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_token_table_grant")
 
+    def test_linkedin_api_oauth_activation_rejects_direct_token_column_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_token_column_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.external_connections(id bigint, access_token_ciphertext bytea)"
+            )
+            self.conn.execute(
+                "GRANT SELECT (access_token_ciphertext) "
+                "ON public.external_connections TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue or token column privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_token_column_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_token_column_grant")
+
     def test_linkedin_api_oauth_activation_rejects_direct_queue_sequence_grant(self):
         activation = (
             ROOT / "ops" / "homologation"
