@@ -1077,6 +1077,31 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,lease,"urn:li:share:late","https://www.linkedin.com/feed/update/urn:li:share:late"),
         )
         self.assertFalse(stale_finalize[0])
+        stale_token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNone(stale_token)
+        stale_retry=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"late_retry_after_dispatch",30),
+        )
+        self.assertFalse(stale_retry[0])
+        stale_fail=self._as_worker(
+            sql.SQL("SELECT {}.kappa_fail_linkedin_publication(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_failure_after_dispatch"),
+        )
+        self.assertFalse(stale_fail[0])
+        stale_uncertain=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_uncertain(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_uncertain_after_dispatch"),
+        )
+        self.assertFalse(stale_uncertain[0])
+        final_state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,reconciliation_required_at IS NOT NULL
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(final_state,("incerto",1,True))
 
     def test_recent_authentication_is_required_to_start_oauth(self):
         s=self.schema
