@@ -461,6 +461,43 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(replay.status_code,409)
 
+    def test_concurrent_reconciliation_resolves_once_and_writes_one_audit_row(self):
+        queue_id = self._insert_uncertain_publication()
+        self.conn.commit()
+        barrier = Barrier(2)
+        payload = {
+            "decision": "confirm_published",
+            "linkedin_post_id": "urn:li:share:concurrent-reconciliation",
+            "linkedin_post_url": "https://www.linkedin.com/feed/update/urn:li:share:concurrent-reconciliation",
+            "evidence_note": "Publicação confirmada em verificação concorrente",
+        }
+
+        def resolve():
+            with self.test_app.test_client() as client:
+                barrier.wait(timeout=5)
+                return client.post(
+                    f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+                    json=payload,
+                    headers=self.headers,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(resolve)
+            second_future = pool.submit(resolve)
+            responses = [first_future.result(timeout=15), second_future.result(timeout=15)]
+
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 409])
+        audit_count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publication_reconciliation_audit WHERE queue_id=%s",
+            (queue_id,),
+        ).fetchone()[0]
+        self.assertEqual(audit_count, 1)
+        status = self.conn.execute(
+            "SELECT status FROM linkedin_publish_queue WHERE id=%s",
+            (queue_id,),
+        ).fetchone()[0]
+        self.assertEqual(status, "publicado")
+
     def test_reconciliation_endpoint_closes_without_requeue(self):
         queue_id=self._insert_uncertain_publication()
         self.conn.commit()
