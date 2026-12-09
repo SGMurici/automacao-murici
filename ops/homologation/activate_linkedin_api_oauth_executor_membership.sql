@@ -25,6 +25,17 @@ DECLARE
     v_executor_replication boolean;
     v_executor_bypassrls boolean;
     v_membership record;
+    v_function regprocedure;
+    v_linkedin_api_functions regprocedure[] := ARRAY[
+        'public.kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer)'::regprocedure,
+        'public.kappa_linkedin_oauth_state_valid_for_callback(text)'::regprocedure,
+        'public.kappa_complete_linkedin_oauth_for_state(text,text,uuid,text,text,text[],bytea,timestamptz,integer)'::regprocedure,
+        'public.kappa_consume_linkedin_oauth_ticket_for_session(text,uuid,text)'::regprocedure,
+        'public.kappa_read_linkedin_connection_status_for_session(text,uuid)'::regprocedure,
+        'public.kappa_revoke_linkedin_connection_for_session(text,uuid,uuid)'::regprocedure,
+        'public.kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz)'::regprocedure,
+        'public.kappa_list_linkedin_publications_for_session(text,uuid,integer)'::regprocedure
+    ];
 BEGIN
     SELECT oid,rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,
            rolreplication,rolbypassrls
@@ -77,6 +88,40 @@ BEGIN
              || 'WITH INHERIT TRUE, SET TRUE, ADMIN FALSE';
     END IF;
 
+    -- The API executor is a narrowly scoped capability role. The web login
+    -- must be its only member; neither role may participate in any other
+    -- membership chain. This prevents accidental privilege inheritance.
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members AS m
+         WHERE (m.member=v_login_oid AND m.roleid<>v_executor_oid)
+            OR (m.roleid=v_login_oid)
+            OR (m.member=v_executor_oid)
+            OR (m.roleid=v_executor_oid AND m.member<>v_login_oid)
+    ) THEN
+        RAISE EXCEPTION 'Web runtime or OAuth executor has an unexpected role membership';
+    END IF;
+
+    -- Confirm that INHERIT TRUE makes every OAuth and publication capability
+    -- executable by the web login, without direct grants to that login.
+    FOREACH v_function IN ARRAY v_linkedin_api_functions LOOP
+        IF NOT pg_catalog.has_function_privilege(
+            'kappa_web_runtime_login',v_function,'EXECUTE'
+        ) THEN
+            RAISE EXCEPTION 'Web runtime is missing inherited LinkedIn API capability: %',v_function;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_proc AS p
+              CROSS JOIN LATERAL pg_catalog.aclexplode(
+                  COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+              ) AS acl
+             WHERE p.oid=v_function AND acl.grantee=v_login_oid
+               AND acl.privilege_type='EXECUTE'
+        ) THEN
+            RAISE EXCEPTION 'Web runtime has a direct EXECUTE grant instead of inherited capability: %',v_function;
+        END IF;
+    END LOOP;
+
     -- The runtime must receive capabilities only through SECURITY DEFINER
     -- functions, never direct access to customer queue or OAuth token tables.
     IF pg_catalog.to_regclass('public.linkedin_publish_queue') IS NOT NULL THEN
@@ -104,6 +149,18 @@ BEGIN
         THEN
             RAISE EXCEPTION 'Web runtime has direct LinkedIn token-table privileges';
         END IF;
+    END IF;
+    IF pg_catalog.to_regclass('public.linkedin_publish_queue_id_seq') IS NOT NULL
+       AND (
+           pg_catalog.has_sequence_privilege(
+               'kappa_web_runtime_login','public.linkedin_publish_queue_id_seq','USAGE')
+           OR pg_catalog.has_sequence_privilege(
+               'kappa_web_runtime_login','public.linkedin_publish_queue_id_seq','SELECT')
+           OR pg_catalog.has_sequence_privilege(
+               'kappa_web_runtime_login','public.linkedin_publish_queue_id_seq','UPDATE')
+       )
+    THEN
+        RAISE EXCEPTION 'Web runtime has direct LinkedIn queue sequence privileges';
     END IF;
 END;
 $kappa$;
