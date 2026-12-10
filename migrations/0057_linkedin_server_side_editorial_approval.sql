@@ -104,6 +104,7 @@ BEGIN
        AND a.client_post_id=p_client_post_id AND a.content_hash=p_content_hash
        AND q.tenant_id=v_tenant_id AND q.requested_by_user_id=v_user_id
        AND q.client_post_id=p_client_post_id AND q.content_hash=p_content_hash
+       AND a.consumed_at IS NOT NULL AND a.revoked_at IS NULL
      ORDER BY a.created_at DESC
      LIMIT 1;
 
@@ -131,6 +132,7 @@ BEGIN
            AND a.client_post_id=p_client_post_id AND a.content_hash=p_content_hash
            AND q.tenant_id=v_tenant_id AND q.requested_by_user_id=v_user_id
            AND q.client_post_id=p_client_post_id AND q.content_hash=p_content_hash
+       AND a.consumed_at IS NOT NULL AND a.revoked_at IS NULL
          ORDER BY a.created_at DESC
          LIMIT 1;
     END IF;

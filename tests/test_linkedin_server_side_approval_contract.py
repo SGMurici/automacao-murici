@@ -57,6 +57,12 @@ class LinkedInServerSideApprovalContractTests(unittest.TestCase):
         self.assertIn("'linkedin_publish_queue','linkedin_publication_approvals','external_connections'", ACTIVATION)
         self.assertIn("direct LinkedIn approval-table privileges", ACTIVATION)
 
+    def test_approval_retry_reuses_only_live_consumed_tickets(self):
+        approval = APPROVAL.split("CREATE OR REPLACE FUNCTION public.kappa_create_linkedin_publication_approval_for_session", 1)[1]
+        approval = approval.split("CREATE OR REPLACE FUNCTION public.kappa_create_linkedin_publication_for_session", 1)[0]
+        self.assertGreaterEqual(approval.count("a.consumed_at IS NOT NULL"), 2)
+        self.assertGreaterEqual(approval.count("a.revoked_at IS NULL"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
