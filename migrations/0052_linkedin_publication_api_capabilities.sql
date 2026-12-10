@@ -68,11 +68,28 @@ BEGIN
         )
         ON CONFLICT (tenant_id,client_post_id)
             WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL
-        DO UPDATE SET updated_at=q.updated_at
-            WHERE q.content_hash=EXCLUDED.content_hash
-              AND q.requested_by_user_id=EXCLUDED.requested_by_user_id
-        RETURNING id,status,(xmax=0)
-             INTO v_queue_id,v_queue_status,v_created;
+        DO NOTHING
+        RETURNING id,status
+             INTO v_queue_id,v_queue_status;
+
+        IF FOUND THEN
+            v_created := true;
+        ELSE
+            -- Idempotent retries read the existing row without granting the
+            -- capability owner broad UPDATE privileges on the queue table.
+            SELECT q.id,q.status
+              INTO v_queue_id,v_queue_status
+              FROM public.linkedin_publish_queue AS q
+             WHERE q.tenant_id=v_tenant_id
+               AND q.client_post_id=p_client_post_id
+               AND q.content_hash=p_content_hash
+               AND q.requested_by_user_id=v_user_id;
+            IF NOT FOUND THEN
+                RETURN QUERY SELECT NULL::bigint,NULL::text,false,true;
+                RETURN;
+            END IF;
+            v_created := false;
+        END IF;
     EXCEPTION WHEN unique_violation THEN
         RETURN QUERY SELECT NULL::bigint,NULL::text,false,true;
         RETURN;
