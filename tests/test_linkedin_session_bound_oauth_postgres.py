@@ -305,11 +305,17 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.conn.rollback()
 
     def _as_executor(self, query, params):
-        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        self.conn.execute("SAVEPOINT kappa_executor_call")
         try:
-            return self.conn.execute(query, params).fetchone()
-        finally:
+            self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+            result = self.conn.execute(query, params).fetchone()
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_executor_call")
+            return result
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_executor_call")
+            self.conn.execute("RELEASE SAVEPOINT kappa_executor_call")
+            raise
 
     def _issue_approval_ticket(self, session_hash, tenant_id, post_id, content_hash):
         result = self._as_executor(
@@ -322,11 +328,17 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         return result[1]
 
     def _as_worker(self, query, params):
-        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
+        self.conn.execute("SAVEPOINT kappa_worker_call")
         try:
-            return self.conn.execute(query, params).fetchone()
-        finally:
+            self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
+            result = self.conn.execute(query, params).fetchone()
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_worker_call")
+            return result
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_worker_call")
+            self.conn.execute("RELEASE SAVEPOINT kappa_worker_call")
+            raise
 
     def test_runtime_roles_have_only_capability_execution_not_direct_table_access(self):
         s = self.schema
@@ -803,7 +815,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNotNone(approval_id)
 
         self.conn.execute(sql.SQL(
-            "UPDATE {}.linkedin_publication_approvals SET revoked_at=NOW() WHERE approval_id=%s"
+            "UPDATE {}.linkedin_publication_approvals SET revoked_at=GREATEST(created_at,pg_catalog.clock_timestamp()) WHERE approval_id=%s"
         ).format(s),(approval_id,))
         revoked_claim=self._as_worker(
             sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
@@ -845,7 +857,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             "SELECT approval_id FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(queue_id,)).fetchone()[0]
         self.conn.execute(sql.SQL(
-            "UPDATE {}.linkedin_publication_approvals SET expires_at=NOW()-INTERVAL '1 hour' WHERE approval_id=%s"
+            "UPDATE {}.linkedin_publication_approvals SET created_at=NOW()-INTERVAL '2 hours',expires_at=NOW()-INTERVAL '1 hour' WHERE approval_id=%s"
         ).format(s),(approval_id,))
         claimed=self._as_worker(
             sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
@@ -1568,7 +1580,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                  "https://www.linkedin.com/feed/update/",
                  "URL must include the actual post path identifier"),
             )
-        self.conn.rollback()
         state=self.conn.execute(sql.SQL(
             "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(queue_id,)).fetchone()
@@ -1589,7 +1600,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:dot-segment",
                      invalid_url,"Dot path segments are not valid post identifiers"),
                 )
-            self.conn.rollback()
             state=self.conn.execute(sql.SQL(
                 "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
@@ -1615,7 +1625,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:untrusted-url",
                      invalid_url,"URL authority and path must be canonical LinkedIn post URL"),
                 )
-            self.conn.rollback()
             state=self.conn.execute(sql.SQL(
                 "SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
