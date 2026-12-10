@@ -20,6 +20,9 @@ DISPATCH_INTENT_MIGRATION = ROOT / "migrations" / "0053_linkedin_dispatch_intent
 RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
 LEASE_RECOVERY_MIGRATION = ROOT / "migrations" / "0055_linkedin_pre_dispatch_lease_recovery.sql"
 UNCERTAIN_INTENT_MIGRATION = ROOT / "migrations" / "0056_linkedin_uncertain_requires_dispatch_intent.sql"
+APPROVAL_MIGRATION = ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql"
+WORKER_APPROVAL_MIGRATION = ROOT / "migrations" / "0058_linkedin_worker_requires_server_approval.sql"
+ACCOUNT_STATE_MIGRATION = ROOT / "migrations" / "0059_linkedin_dispatch_requires_active_account.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -68,13 +71,15 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         s = cls.schema
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.app_users (
-                id uuid PRIMARY KEY, status text NOT NULL, deleted_at timestamptz
+                id uuid PRIMARY KEY, status text NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT NOW(), deleted_at timestamptz
             );
             CREATE TABLE {}.tenants (id uuid PRIMARY KEY);
             CREATE TABLE {}.tenant_memberships (
                 tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
                 user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
                 role varchar(20) NOT NULL, status text NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT NOW(),
                 PRIMARY KEY (tenant_id,user_id)
             );
             CREATE TABLE {}.auth_sessions (
@@ -170,7 +175,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
             LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
             BEGIN
-                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{{64}}$'
                    OR p_tenant_id IS NULL THEN RETURN; END IF;
                 RETURN QUERY
                 SELECT a.user_id,m.tenant_id,m.role
@@ -225,6 +230,46 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         uncertain_intent_migration = uncertain_intent_migration.replace("public.", f'"{cls.schema_name}".')
         uncertain_intent_migration = uncertain_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(uncertain_intent_migration, prepare=False)
+        approval_migration = APPROVAL_MIGRATION.read_text(encoding="utf-8")
+        approval_migration = approval_migration.replace("public.", f'"{cls.schema_name}".')
+        approval_migration = approval_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(approval_migration, prepare=False)
+        worker_approval_migration = WORKER_APPROVAL_MIGRATION.read_text(encoding="utf-8")
+        worker_approval_migration = worker_approval_migration.replace("public.", f'"{cls.schema_name}".')
+        worker_approval_migration = worker_approval_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(worker_approval_migration, prepare=False)
+        account_state_migration = ACCOUNT_STATE_MIGRATION.read_text(encoding="utf-8")
+        account_state_migration = account_state_migration.replace("public.", f'"{cls.schema_name}".')
+        account_state_migration = account_state_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(account_state_migration, prepare=False)
+        # Existing worker tests insert queue rows directly. This fixture trigger
+        # marks those rows as synthetic, already-approved test data. Individual
+        # legacy/bypass tests set the explicit skip flag to preserve NULL tickets.
+        cls.conn.execute(sql.SQL("""
+            CREATE FUNCTION {}.test_auto_approve_linkedin_queue_row()
+            RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $fn$
+            DECLARE v_hash char(64);
+            BEGIN
+                IF NEW.tenant_id IS NOT NULL AND NEW.requested_by_user_id IS NOT NULL
+                   AND NEW.approval_id IS NULL
+                   AND pg_catalog.current_setting('kappa.test_legacy_approval',true) IS DISTINCT FROM 'on'
+                THEN
+                    IF NEW.client_post_id IS NULL THEN NEW.client_post_id := pg_catalog.gen_random_uuid(); END IF;
+                    IF NEW.content_hash IS NULL THEN NEW.content_hash := pg_catalog.repeat(pg_catalog.md5(NEW.id::text),2); END IF;
+                    INSERT INTO {}.linkedin_publication_approvals(
+                        tenant_id,user_id,client_post_id,content_hash,expires_at,consumed_at
+                    ) VALUES (
+                        NEW.tenant_id,NEW.requested_by_user_id,NEW.client_post_id,NEW.content_hash,
+                        pg_catalog.clock_timestamp()+INTERVAL '15 minutes',pg_catalog.clock_timestamp()
+                    ) RETURNING approval_id INTO NEW.approval_id;
+                END IF;
+                RETURN NEW;
+            END;
+            $fn$;
+            CREATE TRIGGER test_auto_approve_linkedin_queue_row
+            BEFORE INSERT ON {}.linkedin_publish_queue
+            FOR EACH ROW EXECUTE FUNCTION {}.test_auto_approve_linkedin_queue_row();
+        """).format(s,s,s,s))
         cls.conn.commit()
 
     @classmethod
@@ -267,22 +312,44 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.conn.rollback()
 
     def _as_executor(self, query, params):
-        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        self.conn.execute("SAVEPOINT kappa_executor_call")
         try:
-            return self.conn.execute(query, params).fetchone()
-        finally:
+            self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+            result = self.conn.execute(query, params).fetchone()
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_executor_call")
+            return result
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_executor_call")
+            self.conn.execute("RELEASE SAVEPOINT kappa_executor_call")
+            raise
+
+    def _issue_approval_ticket(self, session_hash, tenant_id, post_id, content_hash):
+        result = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_create_linkedin_publication_approval_for_session(%s,%s,%s,%s)").format(self.schema),
+            (session_hash,tenant_id,post_id,content_hash),
+        )
+        self.assertTrue(result[0], "session must be authorized to issue this approval ticket")
+        self.assertIsNotNone(result[1])
+        self.assertIsNotNone(result[2])
+        return result[1]
 
     def _as_worker(self, query, params):
-        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
+        self.conn.execute("SAVEPOINT kappa_worker_call")
         try:
-            return self.conn.execute(query, params).fetchone()
-        finally:
+            self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
+            result = self.conn.execute(query, params).fetchone()
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_worker_call")
+            return result
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_worker_call")
+            self.conn.execute("RELEASE SAVEPOINT kappa_worker_call")
+            raise
 
     def test_runtime_roles_have_only_capability_execution_not_direct_table_access(self):
         s = self.schema
-        protected_tables = ("linkedin_publish_queue", "external_connections")
+        protected_tables = ("linkedin_publish_queue", "external_connections", "linkedin_publication_approvals")
         for table in protected_tables:
             for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 direct_access = self.conn.execute(
@@ -336,7 +403,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     SELECT 1
                       FROM pg_proc p
                       CROSS JOIN LATERAL aclexplode(
-                          COALESCE(p.proacl,acldefault('f',p.proowner))
+                          COALESCE(p.proacl,acldefault('f'::pg_catalog."char",p.proowner))
                       ) acl
                      WHERE p.oid=%s::regprocedure
                        AND acl.grantee=0
@@ -424,7 +491,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 ).fetchone()[0],
                 f"LOGIN must not directly or implicitly execute {name}",
             )
-        for table in ("linkedin_publish_queue","external_connections"):
+        for table in ("linkedin_publish_queue","external_connections","linkedin_publication_approvals"):
             for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
                 self.assertFalse(self.conn.execute(
                     "SELECT has_table_privilege(%s,%s,%s)",
@@ -464,12 +531,13 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         post_id = uuid.uuid4()
         content_hash = hashlib.sha256(b"approved publication payload").hexdigest()
         scheduled = __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=1)
+        approval_id = self._issue_approval_ticket(self.session_hash,self.tenant,post_id,content_hash)
         query = sql.SQL(
-            "SELECT * FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+            "SELECT * FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
         ).format(s)
         params = (
             self.session_hash,self.tenant,post_id,content_hash,None,
-            "Capability test","Approved publication content",scheduled,
+            "Capability test","Approved publication content",scheduled,approval_id,
         )
         created = self._as_executor(query,params)
         self.assertIsNotNone(created)
@@ -498,10 +566,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.conn.execute(sql.SQL(
             "INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at) VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour')"
         ).format(s),(other_session,other_user))
+        other_approval_id = self._issue_approval_ticket(other_session,self.tenant,post_id,content_hash)
         cross_member = self._as_executor(
             query,
             (other_session,self.tenant,post_id,content_hash,None,"Capability test",
-             "Approved publication content",scheduled),
+             "Approved publication content",scheduled,other_approval_id),
         )
         self.assertIsNone(cross_member[0])
         self.assertTrue(cross_member[3])
@@ -553,25 +622,31 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         s = self.schema
         scheduled = __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=1)
         query = sql.SQL(
-            "SELECT * FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+            "SELECT * FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
         ).format(s)
+        first_post_id = uuid.uuid4()
+        first_hash = hashlib.sha256(b"first").hexdigest()
+        first_approval_id = self._issue_approval_ticket(self.session_hash,self.tenant,first_post_id,first_hash)
         first = self._as_executor(
             query,
-            (self.session_hash,self.tenant,uuid.uuid4(),hashlib.sha256(b"first").hexdigest(),
-             42,"First","Approved first publication",scheduled),
+            (self.session_hash,self.tenant,first_post_id,first_hash,
+             42,"First","Approved first publication",scheduled,first_approval_id),
         )
         self.assertTrue(first[2])
+        second_post_id = uuid.uuid4()
+        second_hash = hashlib.sha256(b"second").hexdigest()
+        second_approval_id = self._issue_approval_ticket(self.session_hash,self.tenant,second_post_id,second_hash)
         second = self._as_executor(
             query,
-            (self.session_hash,self.tenant,uuid.uuid4(),hashlib.sha256(b"second").hexdigest(),
-             42,"Second","Approved second publication",scheduled),
+            (self.session_hash,self.tenant,second_post_id,second_hash,
+             42,"Second","Approved second publication",scheduled,second_approval_id),
         )
         self.assertIsNone(second[0])
         self.assertTrue(second[3])
 
     def test_api_executor_has_capability_execution_without_direct_queue_access(self):
         s = self.schema
-        for table in ("linkedin_publish_queue","external_connections"):
+        for table in ("linkedin_publish_queue","external_connections","linkedin_publication_approvals"):
             for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
                 self.assertFalse(
                     self.conn.execute(
@@ -584,14 +659,15 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             SELECT EXISTS (
                 SELECT 1 FROM information_schema.column_privileges
                  WHERE table_schema=%s
-                   AND table_name IN ('linkedin_publish_queue','external_connections')
+                   AND table_name IN ('linkedin_publish_queue','external_connections','linkedin_publication_approvals')
                    AND grantee IN (%s,%s)
             )
         """,(self.schema_name,self.executor,self.worker)).fetchone()[0]
         self.assertFalse(column_grants,"runtime executors unexpectedly have column-level table grants")
         api_functions = (
+            ("kappa_create_linkedin_publication_approval_for_session","text,uuid,uuid,text"),
             ("kappa_create_linkedin_publication_for_session",
-             "text,uuid,uuid,text,integer,text,text,timestamptz"),
+             "text,uuid,uuid,text,integer,text,text,timestamptz,uuid"),
             ("kappa_list_linkedin_publications_for_session","text,uuid,integer"),
         )
         for name,signature in api_functions:
@@ -607,7 +683,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             self.assertFalse(self.conn.execute("""
                 SELECT EXISTS (
                     SELECT 1 FROM pg_proc p
-                    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl
+                    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f'::pg_catalog."char",p.proowner))) acl
                     WHERE p.oid=%s::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
                 )
             """,(function_name,)).fetchone()[0])
@@ -618,6 +694,19 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             self.assertEqual(security[0],self.owner)
             self.assertTrue(security[1])
             self.assertIn("search_path=pg_catalog",security[2])
+
+        legacy_signature=f"{self.schema_name}.kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz)"
+        for role in (self.executor,self.worker):
+            self.assertFalse(self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",(role,legacy_signature)
+            ).fetchone()[0], "legacy queue capability without approval ticket must be revoked")
+        self.assertFalse(self.conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_proc p
+                CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f'::pg_catalog."char",p.proowner))) acl
+                WHERE p.oid=%s::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
+            )
+        """,(legacy_signature,)).fetchone()[0])
 
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
         s = self.schema
@@ -649,11 +738,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNotNone(connection_id)
         # Completion tickets are one-time capabilities. A retry/replay from
         # the same authenticated session must not return the connection again.
-        replayed = self._as_executor(
-            sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
-            (self.session_hash,self.tenant,self.ticket_hash),
-        )
-        self.assertIsNone(replayed)
+        with self.assertRaises(psycopg.Error):
+            self._as_executor(
+                sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
+                (self.session_hash,self.tenant,self.ticket_hash),
+            )
 
         status = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_read_linkedin_connection_status_for_session(%s,%s)").format(s),
@@ -683,6 +772,106 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (uuid.uuid4(),120),
         )
         self.assertIsNone(claim_after_revoke)
+
+    def test_legacy_tenant_queue_row_without_approval_is_never_claimed(self):
+        s = self.schema
+        self.conn.execute("SELECT pg_catalog.set_config('kappa.test_legacy_approval','on',true)")
+        queue_id = self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Legacy unapproved row','Text without approval',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s), (self.tenant,self.user)).fetchone()[0]
+        self.conn.execute("SELECT pg_catalog.set_config('kappa.test_legacy_approval','off',true)")
+        self.conn.commit()
+        approval_id = self.conn.execute(sql.SQL(
+            "SELECT approval_id FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s), (queue_id,)).fetchone()[0]
+        self.assertIsNone(approval_id)
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(claimed)
+        status = self.conn.execute(sql.SQL(
+            "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s), (queue_id,)).fetchone()[0]
+        self.assertEqual(status,"agendado")
+
+    def test_worker_rejects_revoked_or_payload_mismatched_approval_ticket(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-revoked-approval','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Approval must remain valid','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0) RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        approval_id=self.conn.execute(sql.SQL(
+            "SELECT approval_id FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNotNone(approval_id)
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.linkedin_publication_approvals SET revoked_at=GREATEST(created_at,pg_catalog.clock_timestamp()) WHERE approval_id=%s"
+        ).format(s),(approval_id,))
+        revoked_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(revoked_claim)
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.linkedin_publication_approvals SET revoked_at=NULL,content_hash=%s WHERE approval_id=%s"
+        ).format(s),(hashlib.sha256(b"different payload").hexdigest(),approval_id))
+        mismatched_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(mismatched_claim)
+        status=self.conn.execute(sql.SQL(
+            "SELECT status,locked_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()
+        self.assertEqual(status,("agendado",None))
+
+    def test_worker_accepts_consumed_approval_after_ticket_expiry(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-expired-approval','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Already approved','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0) RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        approval_id=self.conn.execute(sql.SQL(
+            "SELECT approval_id FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.linkedin_publication_approvals SET created_at=NOW()-INTERVAL '2 hours',expires_at=NOW()-INTERVAL '1 hour' WHERE approval_id=%s"
+        ).format(s),(approval_id,))
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed[0],queue_id)
 
     def test_worker_claims_same_tenant_owner_and_finalizes_with_lease(self):
         s=self.schema
@@ -1330,6 +1519,175 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertIsNone(claimed)
 
+    def test_worker_does_not_claim_for_deletion_pending_or_inactive_membership(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','deletion-pending-member','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Deletion gate','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.app_users SET status='deletion_pending' WHERE id=%s"
+        ).format(s),(self.user,))
+        pending_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(pending_claim)
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.app_users SET status='active' WHERE id=%s"
+        ).format(s),(self.user,))
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.tenant_memberships SET status='suspended' WHERE tenant_id=%s AND user_id=%s"
+        ).format(s),(self.tenant,self.user))
+        suspended_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(suspended_claim)
+        state=self.conn.execute(sql.SQL(
+            "SELECT status,attempts FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state,("agendado",0))
+
+    def test_worker_token_read_refuses_account_deletion_after_claim(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','deletion-race-member','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Deletion race','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed[0],queue_id)
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.app_users SET status='deletion_pending' WHERE id=%s"
+        ).format(s),(self.user,))
+        token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNone(token)
+        intent=self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNone(intent)
+
+    def test_account_deletion_waits_for_durable_linkedin_dispatch_intent(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','deletion-serialization-member','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Deletion serialization','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        # Publish the fixture and lease before the second connection attempts
+        # to update the account row; otherwise its UPDATE cannot see the user.
+        self.conn.commit()
+        token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNotNone(token)
+
+        started=threading.Event()
+        finished=threading.Event()
+        thread_errors=[]
+        def request_deletion():
+            connection=psycopg.connect(DATABASE_URL)
+            try:
+                connection.execute("SET application_name='kappa_account_deletion_gate_test'")
+                started.set()
+                connection.execute(
+                    sql.SQL("UPDATE {}.app_users SET status='deletion_pending' WHERE id=%s").format(s),
+                    (self.user,),
+                )
+                connection.commit()
+            except Exception as error:
+                thread_errors.append(error)
+            finally:
+                finished.set()
+                connection.close()
+
+        thread=threading.Thread(target=request_deletion,daemon=True)
+        thread.start()
+        observed_lock_wait=False
+        activity=[]
+        try:
+            self.assertTrue(started.wait(timeout=3))
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                activity=self.conn.execute("""
+                    SELECT state,wait_event_type,pg_catalog.pg_blocking_pids(pid)
+                      FROM pg_catalog.pg_stat_activity
+                     WHERE application_name='kappa_account_deletion_gate_test'
+                     LIMIT 1
+                """).fetchall()
+                if any(row[0]=='active' and row[1]=='Lock' and row[2] for row in activity):
+                    observed_lock_wait=True
+                    break
+                if finished.is_set():
+                    break
+                time.sleep(0.05)
+        finally:
+            self.conn.commit()
+            thread.join(timeout=10)
+        self.assertTrue(
+            observed_lock_wait,
+            f"account deletion must wait for token-read dispatch intent; activity={activity}; finished={finished.is_set()}",
+        )
+        self.assertTrue(finished.is_set(), "account deletion status update did not finish after dispatch commit")
+        self.assertFalse(thread_errors, f"account deletion update failed: {thread_errors}")
+        intent=self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNotNone(intent)
+
     def test_revoked_session_cannot_start_linkedin_oauth(self):
         s=self.schema
         revoked_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest()
@@ -1398,7 +1756,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                  "https://www.linkedin.com/feed/update/",
                  "URL must include the actual post path identifier"),
             )
-        self.conn.rollback()
         state=self.conn.execute(sql.SQL(
             "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(queue_id,)).fetchone()
@@ -1419,7 +1776,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:dot-segment",
                      invalid_url,"Dot path segments are not valid post identifiers"),
                 )
-            self.conn.rollback()
             state=self.conn.execute(sql.SQL(
                 "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
@@ -1445,7 +1801,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:untrusted-url",
                      invalid_url,"URL authority and path must be canonical LinkedIn post URL"),
                 )
-            self.conn.rollback()
             state=self.conn.execute(sql.SQL(
                 "SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()

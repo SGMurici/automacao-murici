@@ -40,9 +40,44 @@ ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
 class HomologationRoleScriptTests(unittest.TestCase):
+    def _create_linkedin_api_capability_stubs(self):
+        # Mirrors migration 0050's schema-level prerequisite for the API executor.
+        self.conn.execute(
+            "GRANT USAGE ON SCHEMA public TO kappa_api_oauth_executor"
+        )
+        signatures = (
+            "kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer)",
+            "kappa_linkedin_oauth_state_valid_for_callback(text)",
+            "kappa_complete_linkedin_oauth_for_state(text,text,uuid,text,text,text[],bytea,timestamptz,integer)",
+            "kappa_consume_linkedin_oauth_ticket_for_session(text,uuid,text)",
+            "kappa_read_linkedin_connection_status_for_session(text,uuid)",
+            "kappa_revoke_linkedin_connection_for_session(text,uuid,uuid)",
+            "kappa_create_linkedin_publication_approval_for_session(text,uuid,uuid,text)",
+            "kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz,uuid)",
+            "kappa_list_linkedin_publications_for_session(text,uuid,integer)",
+        )
+        for signature in signatures:
+            self.conn.execute(
+                f"CREATE FUNCTION public.{signature} RETURNS boolean "
+                "LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog "
+                "AS 'SELECT true'",
+                prepare=False,
+            )
+            self.conn.execute(
+                f"REVOKE ALL ON FUNCTION public.{signature} FROM PUBLIC",
+                prepare=False,
+            )
+            self.conn.execute(
+                f"GRANT EXECUTE ON FUNCTION public.{signature} "
+                "TO kappa_api_oauth_executor",
+                prepare=False,
+            )
+
     @classmethod
     def setUpClass(cls):
         cls.conn = psycopg.connect(DATABASE_URL)
+        cls.conn.execute("SET statement_timeout='20s'")
+        cls.conn.execute("SET lock_timeout='5s'")
         existing = cls.conn.execute(
             "SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
             (list(ROLE_NAMES),),
@@ -135,6 +170,344 @@ class HomologationRoleScriptTests(unittest.TestCase):
             )
         self.conn.execute("ROLLBACK TO SAVEPOINT direct_privilege_runtime_login")
         self.conn.execute("RELEASE SAVEPOINT direct_privilege_runtime_login")
+
+    def test_linkedin_api_oauth_membership_activation_is_explicit_and_least_privilege(self):
+        activation_path = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        )
+        activation = activation_path.read_text(encoding="utf-8")
+        self.assertIn("GRANT kappa_api_oauth_executor TO kappa_web_runtime_login", activation)
+        self.assertIn("WITH INHERIT TRUE, SET TRUE, ADMIN FALSE", activation)
+        self.assertNotIn("PASSWORD =", activation.upper())
+        self.assertNotIn("GRANT EXECUTE", activation.upper())
+        self.assertNotIn("GRANT SELECT", activation.upper())
+
+        self.conn.execute("SAVEPOINT linkedin_api_executor_activation")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(activation, prepare=False)
+            membership = self.conn.execute(
+                """
+                SELECT m.inherit_option,m.set_option,m.admin_option
+                  FROM pg_catalog.pg_auth_members m
+                  JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+                  JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+                 WHERE member_role.rolname='kappa_web_runtime_login'
+                   AND granted_role.rolname='kappa_api_oauth_executor'
+                """
+            ).fetchone()
+            self.assertEqual(membership, (True, True, False))
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_activation")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_activation")
+
+    def test_linkedin_api_oauth_membership_activation_is_idempotent(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_idempotency")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(activation, prepare=False)
+            self.conn.execute(activation, prepare=False)
+            membership = self.conn.execute(
+                """
+                SELECT m.inherit_option,m.set_option,m.admin_option
+                  FROM pg_catalog.pg_auth_members m
+                  JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+                  JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+                 WHERE member_role.rolname='kappa_web_runtime_login'
+                   AND granted_role.rolname='kappa_api_oauth_executor'
+                """
+            ).fetchone()
+            self.assertEqual(membership, (True, True, False))
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_idempotency")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_idempotency")
+
+    def test_linkedin_api_oauth_activation_rejects_preexisting_unsafe_membership(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_unsafe_membership")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT kappa_api_oauth_executor TO kappa_web_runtime_login "
+                "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "Existing web runtime membership has unsafe options"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_unsafe_membership")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_unsafe_membership")
+
+    def test_linkedin_api_oauth_activation_rejects_unexpected_runtime_membership(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_extra_membership")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT kappa_event_worker_executor TO kappa_web_runtime_login "
+                "WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "unexpected role membership"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_extra_membership")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_extra_membership")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_queue_table_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_direct_table_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.linkedin_publish_queue(id bigint)"
+            )
+            self.conn.execute(
+                "GRANT SELECT ON public.linkedin_publish_queue "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_direct_table_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_direct_table_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_function_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_direct_function_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT EXECUTE ON FUNCTION "
+                "public.kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer) "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "PUBLIC or direct EXECUTE grant instead of inherited capability"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_direct_function_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_direct_function_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_public_execute_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_public_function_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT EXECUTE ON FUNCTION "
+                "public.kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer) "
+                "TO PUBLIC"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "PUBLIC or direct EXECUTE grant"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_public_function_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_public_function_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_public_schema_create(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_schema_create")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT CREATE ON SCHEMA public TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "schema privileges violate the usage-only contract"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_schema_create")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_schema_create")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_approval_table_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_approval_table_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.linkedin_publication_approvals(approval_id uuid)"
+            )
+            self.conn.execute(
+                "GRANT SELECT ON public.linkedin_publication_approvals "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn approval-table privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_approval_table_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_approval_table_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_approval_column_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_approval_column_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.linkedin_publication_approvals(approval_id uuid, content_hash char(64))"
+            )
+            self.conn.execute(
+                "GRANT SELECT (approval_id) ON public.linkedin_publication_approvals "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_approval_column_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_approval_column_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_token_table_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_token_table_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.external_connections(id bigint)"
+            )
+            self.conn.execute(
+                "GRANT SELECT ON public.external_connections "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn token-table privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_token_table_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_token_table_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_token_column_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_token_column_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.external_connections(id bigint, access_token_ciphertext bytea)"
+            )
+            self.conn.execute(
+                "GRANT SELECT (access_token_ciphertext) "
+                "ON public.external_connections TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_token_column_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_token_column_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_queue_column_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_queue_column_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.linkedin_publish_queue(id bigint, content text)"
+            )
+            self.conn.execute(
+                "GRANT SELECT (content) "
+                "ON public.linkedin_publish_queue TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_queue_column_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_queue_column_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_queue_sequence_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_sequence_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE SEQUENCE public.linkedin_publish_queue_id_seq"
+            )
+            self.conn.execute(
+                "GRANT USAGE ON SEQUENCE public.linkedin_publish_queue_id_seq "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue sequence privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_sequence_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_sequence_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_other_executor_member(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_other_member")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "GRANT kappa_api_oauth_executor TO kappa_event_worker_executor "
+                "WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "unexpected role membership"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_other_member")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_other_member")
 
     def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
         activation = (

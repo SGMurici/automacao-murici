@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -365,7 +366,26 @@ def _worker_connection_factory(database_url, expected_login):
         _verify_worker_connection(conn, expected_login)
         yield conn
 
-def main():
+def run_once(connection_factory, *, token_encryption_key, linkedin_api_version=None):
+    """Process at most one eligible queue item and return; safe for scheduled invocations."""
+    return process_one(
+        connection_factory,
+        token_encryption_key=token_encryption_key,
+        linkedin_api_version=linkedin_api_version,
+    )
+
+
+def main(argv=None):
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Tenant-scoped LinkedIn publication worker")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="process at most one eligible publication and exit (for scheduled jobs)",
+    )
+    args = parser.parse_args([] if argv is None else argv)
+
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
     token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
     if not token_key:
@@ -380,12 +400,22 @@ def main():
     if not isinstance(api_version, str) or not re.fullmatch(r"[0-9]{4}(0[1-9]|1[0-2])", api_version):
         raise RuntimeError("LINKEDIN_API_VERSION is required and must use YYYYMM format")
 
+    connection_factory = lambda: _worker_connection_factory(database_url, expected_login)
+    if args.once:
+        result = run_once(
+            connection_factory,
+            token_encryption_key=token_key,
+            linkedin_api_version=api_version,
+        )
+        logger.info("LinkedIn scheduled worker completed one cycle: %s", result)
+        return result
+
     run_forever(
-        lambda: _worker_connection_factory(database_url, expected_login),
+        connection_factory,
         token_encryption_key=token_key,
         linkedin_api_version=api_version,
     )
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

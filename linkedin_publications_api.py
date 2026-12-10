@@ -53,6 +53,75 @@ def create_linkedin_publications_blueprint(
         except (ValueError, TypeError, AttributeError):
             return None
 
+    @bp.post("/api/v1/linkedin/publications/approvals")
+    def create_publication_approval():
+        token = _bearer_token()
+        tenant_id = _tenant_id()
+        if not token:
+            return jsonify({"status": "erro", "mensagem": "Autentica??o necess?ria."}), 401
+        if not tenant_id:
+            return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inv?lido ou ausente."}), 400
+        if not request.is_json:
+            return jsonify({"status": "erro", "mensagem": "A requisi??o deve utilizar JSON."}), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"status": "erro", "mensagem": "JSON inv?lido."}), 400
+        try:
+            body_tenant = str(uuid.UUID(str(data.get("tenant_id", ""))))
+            client_post_id = str(uuid.UUID(str(data.get("client_post_id", ""))))
+        except (ValueError, TypeError, AttributeError):
+            return jsonify({"status": "erro", "mensagem": "Tenant ou identificador da publica??o inv?lido."}), 400
+        if body_tenant != tenant_id:
+            return jsonify({"status": "erro", "mensagem": "O tenant do corpo n?o corresponde ao tenant autenticado."}), 403
+        title = data.get("title")
+        content = data.get("content")
+        post_number = data.get("post_number")
+        visibility = data.get("visibility")
+        if visibility != "PUBLIC":
+            return jsonify({"status": "erro", "mensagem": "Confirme explicitamente a visibilidade p?blica da publica??o."}), 400
+        if title is not None and (not isinstance(title, str) or len(title.strip()) > 180):
+            return jsonify({"status": "erro", "mensagem": "T?tulo inv?lido; limite de 180 caracteres."}), 400
+        if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
+            return jsonify({"status": "erro", "mensagem": "O texto deve conter de 10 a 3.000 caracteres."}), 400
+        if post_number is not None and (isinstance(post_number, bool) or not isinstance(post_number, int) or not 1 <= post_number <= 2147483647):
+            return jsonify({"status": "erro", "mensagem": "post_number inv?lido."}), 400
+        try:
+            scheduled_datetime = parse_scheduled_for(data.get("scheduled_for"))
+        except ValueError as error:
+            return jsonify({"status": "erro", "mensagem": str(error)}), 400
+        if scheduled_datetime <= datetime.now(timezone.utc):
+            return jsonify({"status": "erro", "mensagem": "O hor?rio agendado deve estar no futuro."}), 400
+        normalized_title = title.strip() if isinstance(title, str) else None
+        normalized_content = content.strip()
+        canonical_payload = {"post_number": post_number, "title": normalized_title,
+                             "content": normalized_content, "visibility": visibility,
+                             "scheduled_for": scheduled_datetime.isoformat()}
+        content_hash = hashlib.sha256(json.dumps(canonical_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        try:
+            token_hash = identity_core.hash_session_token(token)
+        except ValueError:
+            return jsonify({"status": "erro", "mensagem": "Sess?o inv?lida ou expirada."}), 401
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(psql.SQL(
+                        "SELECT authorized,approval_id,expires_at FROM {}.kappa_create_linkedin_publication_approval_for_session(%s,%s,%s,%s)"
+                    ).format(capability_schema_sql), (token_hash, tenant_id, client_post_id, content_hash))
+                    row = cur.fetchone()
+                    if not row or not row[0]:
+                        conn.rollback()
+                        return jsonify({"status": "erro", "mensagem": "Sess?o inv?lida ou tenant sem v?nculo ativo."}), 401
+                    approval_id, expires_at = row[1], row[2]
+                conn.commit()
+            response = jsonify({"status": "ok", "client_post_id": client_post_id,
+                                "approval_id": str(approval_id), "expires_at": expires_at.isoformat()})
+            response.headers["Cache-Control"] = "no-store"
+            return response, 201
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Falha ao registrar aprova??o editorial LinkedIn")
+            return safe_error_response("N?o foi poss?vel registrar a aprova??o editorial.")
+
     @bp.post("/api/v1/linkedin/publications")
     def create_publication():
         token = _bearer_token()
@@ -71,6 +140,7 @@ def create_linkedin_publications_blueprint(
         try:
             body_tenant = str(uuid.UUID(str(data.get("tenant_id", ""))))
             client_post_id = str(uuid.UUID(str(data.get("client_post_id", ""))))
+            approval_id = str(uuid.UUID(str(data.get("approval_id", ""))))
         except (ValueError, TypeError, AttributeError):
             return jsonify({"status": "erro", "mensagem": "Tenant ou identificador da publicação inválido."}), 400
         if body_tenant != tenant_id:
@@ -79,6 +149,9 @@ def create_linkedin_publications_blueprint(
         title = data.get("title")
         content = data.get("content")
         post_number = data.get("post_number")
+        visibility = data.get("visibility")
+        if visibility != "PUBLIC":
+            return jsonify({"status": "erro", "mensagem": "Confirme explicitamente a visibilidade p?blica da publica??o."}), 400
         if title is not None and (not isinstance(title, str) or len(title.strip()) > 180):
             return jsonify({"status": "erro", "mensagem": "Título inválido; limite de 180 caracteres."}), 400
         if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
@@ -105,6 +178,7 @@ def create_linkedin_publications_blueprint(
             "post_number": post_number,
             "title": normalized_title,
             "content": normalized_content,
+            "visibility": visibility,
             "scheduled_for": scheduled_datetime.isoformat(),
         }
         content_hash = hashlib.sha256(
@@ -121,12 +195,12 @@ def create_linkedin_publications_blueprint(
                     cur.execute(
                         psql.SQL(
                             "SELECT queue_id,queue_status,created,idempotency_conflict "
-                            "FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+                            "FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
                         ).format(capability_schema_sql),
                         (
                             token_hash, tenant_id, client_post_id, content_hash,
                             post_number, normalized_title, normalized_content,
-                            scheduled_datetime,
+                            scheduled_datetime, approval_id,
                         ),
                     )
                     row = cur.fetchone()

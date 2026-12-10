@@ -2,7 +2,8 @@
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[1]
 API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
 RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
+APPROVAL_MIGRATION = ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql"
 
 
 class LinkedInScheduleTimestampUnitTests(unittest.TestCase):
@@ -46,6 +48,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         cls.executor = "kappa_api_oauth_executor_" + suffix
         cls.worker = "kappa_linkedin_worker_executor_" + suffix
         cls.admin = psycopg.connect(DATABASE_URL, autocommit=True)
+        cls.admin.execute("SET statement_timeout='20s'")
+        cls.admin.execute("SET lock_timeout='5s'")
         for role in (cls.owner, cls.executor, cls.worker):
             cls.admin.execute(sql.SQL(
                 "CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
@@ -82,6 +86,15 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 linkedin_post_id TEXT,last_error_code VARCHAR(80),error_message TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),linkedin_post_url TEXT
+            )""");
+            cur.execute("""CREATE TABLE external_connections (
+                id UUID PRIMARY KEY,
+                user_id UUID NOT NULL REFERENCES app_users(id),
+                tenant_id UUID NOT NULL,
+                provider VARCHAR(30) NOT NULL,
+                external_account_id VARCHAR(255) NOT NULL,
+                access_token_ciphertext BYTEA,
+                status VARCHAR(40) NOT NULL DEFAULT 'active'
             )""")
             cur.execute("""CREATE UNIQUE INDEX uq_test_linkedin_tenant_client_post
                 ON linkedin_publish_queue(tenant_id,client_post_id)
@@ -95,7 +108,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
             LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
             BEGIN
-                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{{64}}$'
                    OR p_tenant_id IS NULL THEN RETURN; END IF;
                 RETURN QUERY
                 SELECT s.user_id,m.tenant_id,m.role
@@ -137,6 +150,12 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         reconciliation_migration = reconciliation_migration.replace("kappa_api_oauth_executor", cls.executor)
         reconciliation_migration = reconciliation_migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
         cls.admin.execute(reconciliation_migration, prepare=False)
+        approval_migration = APPROVAL_MIGRATION.read_text(encoding="utf-8")
+        approval_migration = approval_migration.replace("public.", f'"{cls.schema}".')
+        approval_migration = approval_migration.replace("kappa_oauth_capability_owner", cls.owner)
+        approval_migration = approval_migration.replace("kappa_api_oauth_executor", cls.executor)
+        approval_migration = approval_migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
+        cls.admin.execute(approval_migration, prepare=False)
 
     @classmethod
     def tearDownClass(cls):
@@ -147,6 +166,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         self.conn = psycopg.connect(DATABASE_URL)
+        self.conn.execute("SET statement_timeout='20s'")
+        self.conn.execute("SET lock_timeout='5s'")
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
         self.conn.execute("TRUNCATE linkedin_publish_queue,auth_sessions,tenant_memberships,app_users CASCADE")
         self.user_id = uuid.uuid4()
@@ -169,6 +190,9 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
 
         def test_connection():
             connection = psycopg.connect(DATABASE_URL)
+            connection.execute("SET statement_timeout='20s'")
+            connection.execute("SET lock_timeout='15s'")
+            connection.execute("SET application_name='kappa_linkedin_api_test'")
             connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
             connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
             return connection
@@ -188,6 +212,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             "post_number": None,
             "title": "Post de teste",
             "content": "Texto de publicação textual para validar a fila.",
+            "visibility": "PUBLIC",
             "scheduled_for": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
         }
         self.headers = {
@@ -195,18 +220,246 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             "X-Tenant-ID": str(self.tenant_id),
         }
 
+    def _post_publication(self, client, json, headers=None):
+        approval = client.post(
+            "/api/v1/linkedin/publications/approvals", json=json, headers=headers
+        )
+        if approval.status_code != 201:
+            return approval
+        approved_payload = dict(json, approval_id=approval.get_json()["approval_id"])
+        return client.post(
+            "/api/v1/linkedin/publications", json=approved_payload, headers=headers
+        )
+
     def tearDown(self):
         self.conn.rollback()
         self.conn.close()
 
+    def test_approval_requires_explicit_public_visibility(self):
+        for invalid_visibility in (None, "CONNECTIONS", ""):
+            payload = dict(self.payload)
+            if invalid_visibility is None:
+                payload.pop("visibility", None)
+            else:
+                payload["visibility"] = invalid_visibility
+            response = self.client.post(
+                "/api/v1/linkedin/publications/approvals", json=payload, headers=self.headers
+            )
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_publication_approvals").fetchone()[0], 0)
+
+    def test_approval_ticket_is_bound_to_explicit_visibility(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals", json=self.payload, headers=self.headers
+        )
+        self.assertEqual(approval.status_code, 201)
+        changed = dict(self.payload, visibility="CONNECTIONS", approval_id=approval.get_json()["approval_id"])
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=changed, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0], 0)
+
+    def test_create_rejects_missing_server_approval_ticket(self):
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0],
+            0,
+        )
+
+    def test_server_approval_ticket_is_bound_to_payload_and_replay_is_idempotent(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals",
+            json=self.payload,
+            headers=self.headers,
+        )
+        self.assertEqual(approval.status_code, 201)
+        approval_id = approval.get_json()["approval_id"]
+        approved_payload = dict(self.payload, approval_id=approval_id)
+
+        first = self.client.post(
+            "/api/v1/linkedin/publications", json=approved_payload, headers=self.headers
+        )
+        replay = self.client.post(
+            "/api/v1/linkedin/publications", json=approved_payload, headers=self.headers
+        )
+        changed = dict(approved_payload, content="Conte?do alterado ap?s aprova??o expl?cita.")
+        mismatch = self.client.post(
+            "/api/v1/linkedin/publications", json=changed, headers=self.headers
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(first.get_json()["queue_id"], replay.get_json()["queue_id"])
+        self.assertEqual(mismatch.status_code, 409)
+        approval_state = self.conn.execute(
+            "SELECT consumed_at,revoked_at FROM linkedin_publication_approvals WHERE approval_id=%s",
+            (approval_id,),
+        ).fetchone()
+        self.assertIsNotNone(approval_state[0])
+        self.assertIsNone(approval_state[1])
+
+    def test_server_approval_ticket_cannot_be_replayed_by_another_member(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals",
+            json=self.payload,
+            headers=self.headers,
+        )
+        self.assertEqual(approval.status_code, 201)
+        other_user = uuid.uuid4()
+        other_token = "approval-other-user-" + uuid.uuid4().hex
+        self.conn.execute(
+            "INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)",
+            (other_user,),
+        )
+        self.conn.execute(
+            "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
+            (identity_core.hash_session_token(other_token), other_user),
+        )
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (other_user, self.tenant_id),
+        )
+        self.conn.commit()
+        other_headers = {"Authorization": "Bearer " + other_token, "X-Tenant-ID": str(self.tenant_id)}
+        payload = dict(self.payload, approval_id=approval.get_json()["approval_id"])
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=payload, headers=other_headers
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0], 0)
+
+    def test_expired_server_approval_ticket_is_rejected(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals", json=self.payload, headers=self.headers
+        )
+        self.assertEqual(approval.status_code, 201)
+        approval_id = approval.get_json()["approval_id"]
+        self.conn.execute(
+            "UPDATE linkedin_publication_approvals SET created_at=NOW()-INTERVAL '2 seconds',expires_at=NOW()-INTERVAL '1 second' WHERE approval_id=%s",
+            (approval_id,),
+        )
+        self.conn.commit()
+        response = self.client.post(
+            "/api/v1/linkedin/publications",
+            json=dict(self.payload, approval_id=approval_id),
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+
     def test_create_is_idempotent_for_same_tenant_and_payload(self):
-        first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
-        second = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        first = self._post_publication(self.client, json=self.payload, headers=self.headers)
+        second = self._post_publication(self.client, json=self.payload, headers=self.headers)
         self.assertEqual(first.status_code, 201)
         self.assertTrue(first.get_json()["created"])
         self.assertEqual(second.status_code, 200)
         self.assertFalse(second.get_json()["created"])
         self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
+
+    def test_approval_retry_waiting_on_queue_consumption_returns_same_ticket(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals",
+            json=self.payload,
+            headers=self.headers,
+        )
+        self.assertEqual(approval.status_code, 201)
+        approval_id = approval.get_json()["approval_id"]
+        approval_uuid = uuid.UUID(approval_id)
+        content_hash = self.conn.execute(
+            "SELECT content_hash FROM linkedin_publication_approvals WHERE approval_id=%s",
+            (approval_uuid,),
+        ).fetchone()[0]
+
+        queue_connection = psycopg.connect(DATABASE_URL)
+        queue_connection.execute("SET statement_timeout='20s'")
+        queue_connection.execute("SET lock_timeout='5s'")
+        queue_connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+        queue_connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        scheduled_for = datetime.fromisoformat(self.payload["scheduled_for"])
+        created = queue_connection.execute(sql.SQL("""
+            SELECT * FROM {}.kappa_create_linkedin_publication_for_session(
+                %s,%s,%s,%s,%s,%s,%s,%s,%s
+            )
+        """).format(sql.Identifier(self.schema)), (
+            identity_core.hash_session_token(self.token), self.tenant_id,
+            uuid.UUID(self.client_post_id), content_hash, None,
+            self.payload["title"], self.payload["content"], scheduled_for,
+            approval_uuid,
+        )).fetchone()
+        self.assertTrue(created[2])
+        self.assertFalse(queue_connection.autocommit)
+        queue_connection.execute("RESET ROLE")
+        consumed_at = queue_connection.execute(
+            "SELECT consumed_at FROM linkedin_publication_approvals WHERE approval_id=%s",
+            (approval_uuid,),
+        ).fetchone()[0]
+        self.assertIsNotNone(consumed_at)
+
+        started = Event()
+        def retry_approval():
+            connection = psycopg.connect(DATABASE_URL)
+            try:
+                connection.execute("SET statement_timeout='20s'")
+                connection.execute("SET lock_timeout='15s'")
+                connection.execute("SET application_name='kappa_linkedin_approval_retry_test'")
+                connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+                connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+                started.set()
+                row = connection.execute(sql.SQL("""
+                    SELECT authorized,approval_id,expires_at
+                      FROM {}.kappa_create_linkedin_publication_approval_for_session(%s,%s,%s,%s)
+                """).format(sql.Identifier(self.schema)), (
+                    identity_core.hash_session_token(self.token), self.tenant_id,
+                    uuid.UUID(self.client_post_id), content_hash,
+                )).fetchone()
+                connection.commit()
+                return row
+            finally:
+                connection.close()
+
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(retry_approval)
+                self.assertTrue(started.wait(timeout=3))
+                deadline = time.monotonic() + 10
+                observed_lock_wait = False
+                while time.monotonic() < deadline:
+                    activity = self.conn.execute("""
+                        SELECT state,wait_event_type,wait_event,query,
+                               pg_catalog.pg_blocking_pids(pid)
+                          FROM pg_stat_activity
+                         WHERE application_name='kappa_linkedin_approval_retry_test'
+                         ORDER BY backend_start DESC
+                         LIMIT 3
+                    """).fetchall()
+                    if any(row[0] == 'active' and row[1] == 'Lock' and row[4] for row in activity):
+                        observed_lock_wait = True
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(
+                    observed_lock_wait,
+                    f"retry must wait on the in-flight ticket consumption; activity={activity}; future_done={future.done()}",
+                )
+                queue_connection.commit()
+                retried = future.result(timeout=10)
+            self.assertTrue(retried[0])
+            self.assertEqual(str(retried[1]), approval_id)
+            self.assertEqual(
+                self.conn.execute(
+                    "SELECT count(*) FROM linkedin_publication_approvals WHERE client_post_id=%s AND content_hash=%s",
+                    (uuid.UUID(self.client_post_id), content_hash),
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0],
+                1,
+            )
+        finally:
+            queue_connection.rollback()
+            queue_connection.close()
 
     def test_concurrent_duplicate_requests_create_exactly_one_queue_row(self):
         barrier = Barrier(2)
@@ -214,8 +467,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         def submit():
             with self.test_app.test_client() as client:
                 barrier.wait(timeout=5)
-                return client.post(
-                    "/api/v1/linkedin/publications",
+                return self._post_publication(client,
                     json=self.payload,
                     headers=self.headers,
                 )
@@ -235,9 +487,9 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(row_count, 1)
 
     def test_changed_payload_and_cross_member_replay_return_conflict(self):
-        first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        first = self._post_publication(self.client, json=self.payload, headers=self.headers)
         changed = dict(self.payload, content="Texto alterado para o mesmo identificador.")
-        second = self.client.post("/api/v1/linkedin/publications", json=changed, headers=self.headers)
+        second = self._post_publication(self.client, json=changed, headers=self.headers)
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 409)
 
@@ -257,13 +509,12 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             "Authorization": "Bearer " + other_token,
             "X-Tenant-ID": str(self.tenant_id),
         }
-        replay = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=other_headers)
+        replay = self._post_publication(self.client, json=self.payload, headers=other_headers)
         self.assertEqual(replay.status_code, 409)
 
     def test_create_rejects_body_tenant_different_from_authenticated_header(self):
         payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
-        response = self.client.post(
-            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        response = self._post_publication(self.client, json=payload, headers=self.headers
         )
         self.assertEqual(response.status_code, 403)
         count = self.conn.execute(
@@ -281,11 +532,11 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
     def test_other_tenant_cannot_use_the_same_bearer_session(self):
         payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
         headers = dict(self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)})
-        response = self.client.post("/api/v1/linkedin/publications", json=payload, headers=headers)
+        response = self._post_publication(self.client, json=payload, headers=headers)
         self.assertEqual(response.status_code, 401)
 
     def test_list_returns_only_the_authenticated_users_queue_within_tenant(self):
-        created = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        created = self._post_publication(self.client, json=self.payload, headers=self.headers)
         self.assertEqual(created.status_code, 201)
         other_user = uuid.uuid4()
         other_token = "other-list-session-" + uuid.uuid4().hex + uuid.uuid4().hex
@@ -334,16 +585,14 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
 
     def test_post_number_uniqueness_is_tenant_scoped(self):
         first_payload = dict(self.payload, post_number=73)
-        first = self.client.post(
-            "/api/v1/linkedin/publications", json=first_payload, headers=self.headers
+        first = self._post_publication(self.client, json=first_payload, headers=self.headers
         )
         self.assertEqual(first.status_code, 201)
 
         same_tenant_different_post = dict(
             first_payload, client_post_id=str(uuid.uuid4())
         )
-        conflict = self.client.post(
-            "/api/v1/linkedin/publications",
+        conflict = self._post_publication(self.client,
             json=same_tenant_different_post,
             headers=self.headers,
         )
@@ -362,8 +611,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         other_tenant_headers = dict(
             self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)}
         )
-        other_tenant = self.client.post(
-            "/api/v1/linkedin/publications",
+        other_tenant = self._post_publication(self.client,
             json=other_tenant_payload,
             headers=other_tenant_headers,
         )
@@ -379,8 +627,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             payload = dict(self.payload, client_post_id=client_post_id, post_number=91)
             with self.test_app.test_client() as client:
                 barrier.wait(timeout=5)
-                return client.post(
-                    "/api/v1/linkedin/publications",
+                return self._post_publication(client,
                     json=payload,
                     headers=self.headers,
                 )
@@ -398,8 +645,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(count, 1)
 
     def test_same_client_post_id_is_independent_across_tenants(self):
-        first = self.client.post(
-            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
+        first = self._post_publication(self.client, json=self.payload, headers=self.headers
         )
         self.assertEqual(first.status_code, 201)
         self.conn.execute(
@@ -411,8 +657,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         second_headers = dict(
             self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)}
         )
-        second = self.client.post(
-            "/api/v1/linkedin/publications",
+        second = self._post_publication(self.client,
             json=second_payload,
             headers=second_headers,
         )
@@ -425,19 +670,17 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         for invalid_number in (0, -1, 2147483648, True, "7"):
             with self.subTest(post_number=invalid_number):
                 payload = dict(self.payload, post_number=invalid_number)
-                response = self.client.post(
-                    "/api/v1/linkedin/publications", json=payload, headers=self.headers
+                response = self._post_publication(self.client, json=payload, headers=self.headers
                 )
                 self.assertEqual(response.status_code, 400)
         valid = dict(self.payload, post_number=2147483647)
-        response = self.client.post(
-            "/api/v1/linkedin/publications", json=valid, headers=self.headers
+        response = self._post_publication(self.client, json=valid, headers=self.headers
         )
         self.assertEqual(response.status_code, 201)
 
     def test_queue_and_reconciliation_responses_are_never_cacheable(self):
         responses = (
-            self.client.post("/api/v1/linkedin/publications", json={}),
+            self._post_publication(self.client, json={}, headers=None),
             self.client.get("/api/v1/linkedin/publications"),
             self.client.post("/api/v1/linkedin/publications/1/reconciliation", json={}),
         )
@@ -453,8 +696,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             scheduled_for=(datetime.now(timezone.utc) + timedelta(days=1))
                 .replace(tzinfo=None).isoformat(),
         )
-        response = self.client.post(
-            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        response = self._post_publication(self.client, json=payload, headers=self.headers
         )
         self.assertEqual(response.status_code, 400)
 
@@ -463,8 +705,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             self.payload,
             scheduled_for=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
         )
-        response = self.client.post(
-            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        response = self._post_publication(self.client, json=payload, headers=self.headers
         )
         self.assertEqual(response.status_code, 400)
 

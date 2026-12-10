@@ -91,9 +91,13 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         self.assertLess(process.index("fullmatch(r\"[0-9]{4}(0[1-9]|1[0-2])\""), process.index("capabilities.claim_one"))
         self.assertIn('os.environ.get("LINKEDIN_API_VERSION")', process)
         self.assertNotIn('os.environ.get("LINKEDIN_API_VERSION", "202608")', process)
-        main = WORKER.split("def main():", 1)[1]
+        main = WORKER.split("def main(", 1)[1]
         self.assertIn('os.environ.get("LINKEDIN_API_VERSION")', main)
         self.assertIn("linkedin_api_version=api_version", main)
+        self.assertIn('parser.add_argument(', main)
+        self.assertIn('"--once"', main)
+        self.assertIn("run_once(", main)
+        self.assertIn("run_forever(", main)
 
 
 if __name__ == "__main__":
