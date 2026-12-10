@@ -1,6 +1,6 @@
 # LinkedIn tenant OAuth and text publication worker — implementation contract
 
-Status: implementation contract with executable backend components under review in PRs #61 and #62; not production-enabled. This document records the design and release gates. The code and migrations are versioned separately; no production schema or account is changed by this document.
+Status: implementation contract with executable backend components under review in backend PR #66 and Android PR #40; both remain Draft and are not production-enabled. This document records the design and release gates. The code and migrations are versioned separately; no production schema or account is changed by this document.
 
 ## Confirmed product acceptance
 
@@ -55,6 +55,20 @@ Create new forward-only SQL migration(s); do not rewrite historical migrations.
 - Reconciliation must query/verify the remote result when supported, or require an explicit safe resolution path. Never blindly repost an ambiguous publication.
 - Retry only failures proven to have occurred before provider acceptance or provider responses documented as retry-safe. Backoff and maximum attempts are bounded.
 
+### 5. Server-side editorial approval gate
+
+Migrations `0057_linkedin_server_side_editorial_approval.sql` and `0058_linkedin_worker_requires_server_approval.sql` close the client-only approval gap:
+
+- The authenticated endpoint `POST /api/v1/linkedin/publications/approvals` issues an opaque, one-use ticket bound to the session-derived user, tenant, stable `client_post_id`, and server-computed canonical hash of the exact post payload and `scheduled_for`. Tickets expire after 15 minutes if they have not been consumed.
+- Queue creation now requires `approval_id`. The SQL capability locks the ticket, verifies user/tenant/post/hash/expiry/revocation, inserts the queue row, and consumes the ticket in the same transaction. Replays can return only the existing row for the same consumed ticket and exact payload. The former eight-argument queue capability without a ticket is revoked from PUBLIC and both runtime executors.
+- Worker claim requires a non-null queue approval ID that matches the ticket's user, tenant, client post ID and content hash; the ticket must already be consumed and not revoked. Legacy rows without a ticket are never dispatched. Expiry is checked before enqueue, not after a ticket has been consumed for a future scheduled publication.
+- Android stores the ticket in the encrypted editorial store, attaches it only to the exact approved snapshot, and sends it when scheduling. Editing the text or schedule invalidates the ticket. An asynchronous approval response is attached only if the persisted post still matches the original approved snapshot; the local read/compare/write is atomic under the queue-store lock.
+- Standing SOP preferences cannot bypass per-post approval. Legacy `AUTO_PUBLISH_EXPIRED` preferences are ignored and persisted as `BLOCK_FLOW`; every publication requires a preview and an individual server-side ticket.
+- The worker fails closed if more than one eligible active LinkedIn connection exists for the user/tenant when no explicit connection is bound; after claim, the queue row is bound to the selected connection.
+- The homologation activation script now requires both ticketed API capabilities and rejects direct table/column grants to the web runtime on the approval ledger as well as queue and token tables.
+
+Approval-gate regression coverage includes missing ticket, changed payload/hash, wrong user/tenant, expiry before enqueue, replay/idempotency, concurrent ticket issuance/queue insertion, revoked ticket, worker hash mismatch, legacy null-ticket rows, and the valid case where a consumed ticket remains usable after its original short expiry for the scheduled dispatch.
+
 ## Required automated tests
 
 1. Session missing, expired, revoked, inactive user and inactive membership are rejected.
@@ -71,6 +85,11 @@ Create new forward-only SQL migration(s); do not rewrite historical migrations.
 12. Confirmed provider success is persisted once; retry/finalization is idempotent.
 13. Definite rejection follows bounded retry policy; ambiguous timeout becomes `incerto` and is not blindly resent.
 14. Expired token transitions to reauthorization-required; no assumed refresh path.
+15. Queue creation without a one-use server ticket is rejected; ticket is bound to user, tenant, post ID, canonical payload/schedule hash and expiry.
+16. Ticket consumption and queue insertion are atomic; replay, concurrent insertion, changed payload, cross-member use and expired ticket fail closed.
+17. Worker cannot claim a legacy row, revoked ticket, unconsumed ticket or ticket whose user/tenant/post/hash differs from the queue row.
+18. A consumed ticket remains valid for its already-approved scheduled queue row after the original ticket expiry; edits require a new ticket.
+19. Web runtime activation requires ticketed approval/enqueue capabilities and rejects direct access to the approval ledger.
 
 ## Release gates
 
@@ -271,3 +290,12 @@ The generic worker exception path reports `recovery_pending` when the guarded un
 ### Queue API integer-bound validation — 08/12/2026
 
 The publication creation route now bounds optional `post_number` to PostgreSQL's signed 32-bit integer range (1–2,147,483,647), while continuing to reject booleans, strings, zero and negative values. This converts oversized client input into a deterministic HTTP 400 instead of allowing a database integer-overflow exception to surface as a generic server error. Route integration coverage checks invalid values and the maximum accepted boundary.
+
+
+### Server-side approval implementation status ? 10/12/2026
+
+- Backend PR #66 HEAD: `0b84ad7639159bf0e69a79b802a0a232e3380ede` (Draft). Android PR #40 HEAD: `27ab90858d560f9fed65979a3bce33d1a20927c5` (Draft).
+- Backend local regression without TEST_DATABASE_URL: 603 tests, 393 passed and 210 PostgreSQL-dependent tests skipped; static approval contract: 6 tests passed. PostgreSQL 16/18.7 CI run #1689 (`48599821117`) is in progress; setup and compile steps have succeeded, integration suite has not yet concluded.
+- Android local validation: 51 suites, 293 unit tests passed, zero failures/skips; Debug and instrumented APKs assembled. The instrumented tests have not executed. GitHub Actions runs on the private Android repo repeatedly fail before any job step/log is created; cause remains unconfirmed. A local API 35 emulator image was installed, but the host lacks the Android Emulator Hypervisor Driver; software CPU emulation was not started because of the machine's 8 GB RAM constraint.
+- The generated APK identifies as `com.murici.careerintelligence`, version `0.1.1-prototype` (versionCode 3), minSdk 26, targetSdk 36. No phone was connected or used.
+- No migration has been applied to a shared database; no runtime role membership, secrets, OAuth authorization, worker service, real publication, merge, or deployment has been changed. Both PRs remain Draft until exact-SHA PostgreSQL 16/18.7 and Android build/instrumented validation pass.
