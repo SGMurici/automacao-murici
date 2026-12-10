@@ -30,8 +30,14 @@ def _set_oauth_response_security_headers(response):
     # OAuth callback query parameters contain short-lived authorization data.
     # Keep every OAuth response private to the current navigation and prevent
     # browser referrer leakage, MIME sniffing, framing and external resource loads.
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Pragma"] = "no-cache"
+    if request.endpoint == "linkedin_oauth.android_asset_links" and response.status_code == 200:
+        # Digital Asset Links is public, static verification metadata; allow a
+        # short cache while keeping every OAuth/navigation response private.
+        response.headers["Cache-Control"] = "public, max-age=300"
+        response.headers.pop("Pragma", None)
+    else:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
