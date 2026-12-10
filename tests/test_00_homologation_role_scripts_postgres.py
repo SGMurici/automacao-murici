@@ -136,6 +136,41 @@ class HomologationRoleScriptTests(unittest.TestCase):
         self.conn.execute("ROLLBACK TO SAVEPOINT direct_privilege_runtime_login")
         self.conn.execute("RELEASE SAVEPOINT direct_privilege_runtime_login")
 
+    def test_runtime_login_with_own_default_acl_is_rejected(self):
+        self.conn.execute("SAVEPOINT own_default_acl_runtime_login")
+        self.conn.execute(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE "
+            "kappa_linkedin_publish_worker_runtime_login "
+            "GRANT SELECT ON TABLES TO PUBLIC"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT own_default_acl_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT own_default_acl_runtime_login")
+
+    def test_runtime_login_as_default_acl_grantee_is_rejected(self):
+        self.conn.execute("SAVEPOINT default_acl_grantee_runtime_login")
+        self.conn.execute(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE CURRENT_USER "
+            "GRANT SELECT ON TABLES TO kappa_linkedin_publish_worker_runtime_login"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT default_acl_grantee_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT default_acl_grantee_runtime_login")
+
     def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
         activation = (
             ROOT / "ops" / "homologation"
