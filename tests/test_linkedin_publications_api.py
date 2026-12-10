@@ -337,7 +337,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(approval.status_code, 201)
         approval_id = approval.get_json()["approval_id"]
         self.conn.execute(
-            "UPDATE linkedin_publication_approvals SET expires_at=NOW()-INTERVAL '1 second' WHERE approval_id=%s",
+            "UPDATE linkedin_publication_approvals SET created_at=NOW()-INTERVAL '2 seconds',expires_at=NOW()-INTERVAL '1 second' WHERE approval_id=%s",
             (approval_id,),
         )
         self.conn.commit()
