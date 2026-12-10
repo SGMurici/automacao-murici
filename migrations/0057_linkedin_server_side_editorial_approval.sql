@@ -52,9 +52,15 @@ REVOKE ALL ON TABLE public.linkedin_publication_approvals
     FROM PUBLIC,kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.linkedin_publication_approvals
     TO kappa_oauth_capability_owner;
-GRANT SELECT (approval_id,tenant_id,requested_by_user_id,client_post_id,content_hash)
+-- Reassert the complete, minimal column ACL required by the ticketed
+-- SECURITY DEFINER enqueue capability after adding approval_id.
+GRANT SELECT (id,tenant_id,requested_by_user_id,client_post_id,content_hash,
+              status,scheduled_for,linkedin_post_url,updated_at,approval_id)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
-GRANT INSERT (approval_id) ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+GRANT INSERT (tenant_id,requested_by_user_id,client_post_id,content_hash,
+              post_number,title,content,scheduled_for,status,approval_id)
+    ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+GRANT UPDATE (updated_at) ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 ALTER TABLE public.linkedin_publication_approvals OWNER TO kappa_oauth_capability_owner;
 
 CREATE OR REPLACE FUNCTION public.kappa_create_linkedin_publication_approval_for_session(
