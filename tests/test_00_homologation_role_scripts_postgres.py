@@ -76,6 +76,8 @@ class HomologationRoleScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.conn = psycopg.connect(DATABASE_URL)
+        cls.conn.execute("SET statement_timeout='20s'")
+        cls.conn.execute("SET lock_timeout='5s'")
         existing = cls.conn.execute(
             "SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
             (list(ROLE_NAMES),),

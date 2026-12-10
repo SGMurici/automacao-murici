@@ -47,6 +47,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         cls.executor = "kappa_api_oauth_executor_" + suffix
         cls.worker = "kappa_linkedin_worker_executor_" + suffix
         cls.admin = psycopg.connect(DATABASE_URL, autocommit=True)
+        cls.admin.execute("SET statement_timeout='20s'")
+        cls.admin.execute("SET lock_timeout='5s'")
         for role in (cls.owner, cls.executor, cls.worker):
             cls.admin.execute(sql.SQL(
                 "CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
@@ -154,6 +156,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         self.conn = psycopg.connect(DATABASE_URL)
+        self.conn.execute("SET statement_timeout='20s'")
+        self.conn.execute("SET lock_timeout='5s'")
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
         self.conn.execute("TRUNCATE linkedin_publish_queue,auth_sessions,tenant_memberships,app_users CASCADE")
         self.user_id = uuid.uuid4()
@@ -176,6 +180,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
 
         def test_connection():
             connection = psycopg.connect(DATABASE_URL)
+            connection.execute("SET statement_timeout='20s'")
+            connection.execute("SET lock_timeout='5s'")
             connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
             connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
             return connection
