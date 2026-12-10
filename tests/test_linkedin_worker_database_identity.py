@@ -1,6 +1,8 @@
 """Least-privilege identity checks for the LinkedIn publication worker."""
 import os
+import re
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import linkedin_publish_worker as worker
@@ -91,6 +93,50 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
                 row[index] = True
                 with self.assertRaisesRegex(RuntimeError, "least-privilege"):
                     worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+    def test_activation_scripts_preserve_distinct_worker_and_api_membership_contracts(self):
+        root = Path(__file__).resolve().parents[1]
+        contracts = (
+            (
+                "activate_linkedin_worker_executor_membership.sql",
+                "KAPPA_LINKEDIN_PUBLISH_WORKER_EXECUTOR",
+                "KAPPA_LINKEDIN_PUBLISH_WORKER_RUNTIME_LOGIN",
+                "FALSE",
+                False,
+            ),
+            (
+                "activate_linkedin_api_oauth_executor_membership.sql",
+                "KAPPA_API_OAUTH_EXECUTOR",
+                "KAPPA_WEB_RUNTIME_LOGIN",
+                "TRUE",
+                True,
+            ),
+        )
+        for filename, executor, login, inherit_option, dynamic_grant in contracts:
+            with self.subTest(script=filename):
+                sql = (root / "ops" / "homologation" / filename).read_text(encoding="utf-8").upper()
+                code = "\\n".join(
+                    line for line in sql.splitlines()
+                    if not line.lstrip().startswith("--")
+                )
+                if dynamic_grant:
+                    self.assertIn("EXECUTE 'GRANT " + executor + " TO " + login + " '", code)
+                    self.assertIn("'WITH INHERIT TRUE, SET TRUE, ADMIN FALSE'", code)
+                    self.assertIn("INHERIT_OPTION IS DISTINCT FROM TRUE", code)
+                    self.assertIn("SET_OPTION IS DISTINCT FROM TRUE", code)
+                    self.assertIn("ADMIN_OPTION IS DISTINCT FROM FALSE", code)
+                else:
+                    self.assertIn("GRANT " + executor, code)
+                    self.assertIn("TO " + login, code)
+                    self.assertIn("WITH INHERIT FALSE, SET TRUE, ADMIN FALSE", code)
+                    self.assertIn("INHERIT_OPTION IS FALSE", code)
+                    self.assertIn("SET_OPTION IS TRUE", code)
+                    self.assertIn("ADMIN_OPTION IS FALSE", code)
+                self.assertIn("PG_AUTH_MEMBERS", code)
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE", "EXECUTE"):
+                    self.assertNotIn("GRANT " + privilege + " ", code)
+                self.assertNotIn("ALTER ROLE ", code)
+                self.assertNotIn("PASSWORD", code)
 
     def test_requires_an_explicit_expected_login(self):
         with self.assertRaisesRegex(RuntimeError, "EXPECTED_LOGIN"):
