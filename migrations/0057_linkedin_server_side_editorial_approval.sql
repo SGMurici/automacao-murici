@@ -61,7 +61,28 @@ GRANT INSERT (tenant_id,requested_by_user_id,client_post_id,content_hash,
               post_number,title,content,scheduled_for,status,approval_id)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 GRANT UPDATE (updated_at) ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+
+-- This NOLOGIN role owns the SECURITY DEFINER capabilities. Runtime
+-- executor roles remain without direct queue privileges.
+GRANT SELECT,INSERT,UPDATE ON TABLE public.linkedin_publish_queue
+    TO kappa_oauth_capability_owner;
+GRANT USAGE,SELECT ON SEQUENCE public.linkedin_publish_queue_id_seq
+    TO kappa_oauth_capability_owner;
 ALTER TABLE public.linkedin_publication_approvals OWNER TO kappa_oauth_capability_owner;
+
+DO $kappa$
+BEGIN
+    IF NOT pg_catalog.has_table_privilege('kappa_oauth_capability_owner',
+        'public.linkedin_publish_queue','SELECT')
+       OR NOT pg_catalog.has_table_privilege('kappa_oauth_capability_owner',
+        'public.linkedin_publish_queue','INSERT')
+       OR NOT pg_catalog.has_table_privilege('kappa_oauth_capability_owner',
+        'public.linkedin_publish_queue','UPDATE')
+       OR NOT pg_catalog.has_sequence_privilege('kappa_oauth_capability_owner',
+        'public.linkedin_publish_queue_id_seq','USAGE')
+    THEN RAISE EXCEPTION 'LinkedIn capability owner queue ACL invariant failed'; END IF;
+END;
+$kappa$;
 
 CREATE OR REPLACE FUNCTION public.kappa_create_linkedin_publication_approval_for_session(
     p_session_token_hash text,
