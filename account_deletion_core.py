@@ -253,6 +253,40 @@ def process_primary_database_deletion(conn, request_id):
         ):
             return False
 
+        # Serialize the final purge against LinkedIn token reads. The worker
+        # takes FOR SHARE on this same app_users row before recording dispatch
+        # intent; account deletion takes FOR UPDATE first. If a dispatch is
+        # already in flight or its provider outcome is uncertain, retain the
+        # account data until reconciliation makes deletion safe.
+        cur.execute(
+            "SELECT status FROM app_users WHERE id = %s FOR UPDATE",
+            (user_id,),
+        )
+        account_state = cur.fetchone()
+        if not account_state or account_state[0] != "deletion_pending":
+            raise ValueError("Conta não está bloqueada para exclusão.")
+
+        cur.execute(
+            """SELECT EXISTS (
+                   SELECT 1 FROM information_schema.columns
+                    WHERE table_schema='public'
+                      AND table_name='linkedin_publish_queue'
+                      AND column_name='requested_by_user_id'
+               )"""
+        )
+        has_linkedin_user_scope = bool(cur.fetchone()[0])
+        if has_linkedin_user_scope:
+            cur.execute(
+                """SELECT EXISTS (
+                       SELECT 1 FROM public.linkedin_publish_queue
+                        WHERE requested_by_user_id = %s
+                          AND status IN ('processando', 'incerto')
+                   )""",
+                (user_id,),
+            )
+            if cur.fetchone()[0]:
+                return False
+
         cur.execute(
             """SELECT identity_type, identity_lookup_hash
                FROM user_identities
