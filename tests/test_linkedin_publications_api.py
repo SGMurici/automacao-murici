@@ -81,6 +81,15 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),linkedin_post_url TEXT
             )""")
+            cur.execute("""CREATE TABLE external_connections (
+                id UUID PRIMARY KEY,user_id UUID NOT NULL REFERENCES app_users(id),
+                tenant_id UUID NOT NULL,provider TEXT NOT NULL,
+                external_account_id TEXT NOT NULL,account_label TEXT,
+                granted_scopes TEXT[] NOT NULL DEFAULT '{}',
+                access_token_ciphertext BYTEA,token_expires_at TIMESTAMPTZ,
+                status TEXT NOT NULL,connection_purpose TEXT,
+                revoked_at TIMESTAMPTZ,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )""")
             cur.execute("""CREATE UNIQUE INDEX uq_test_linkedin_tenant_client_post
                 ON linkedin_publish_queue(tenant_id,client_post_id)
                 WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL""")
