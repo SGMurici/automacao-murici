@@ -7,18 +7,21 @@ connection-scoped tenant worker is implemented and validated.
 import hashlib
 import json
 import uuid
+from urllib.parse import urlsplit
 
 from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
 
 import identity_core
+from psycopg import sql as psql
 
 
 def create_linkedin_publications_blueprint(
-    get_db_connection, parse_scheduled_for, safe_error_response
+    get_db_connection, parse_scheduled_for, safe_error_response, capability_schema="public"
 ):
     bp = Blueprint("linkedin_publications", __name__)
+    capability_schema_sql = psql.Identifier(capability_schema)
 
     def _bearer_token():
         authorization = request.headers.get("Authorization", "")
@@ -39,25 +42,6 @@ def create_linkedin_publications_blueprint(
             return str(uuid.UUID(raw))
         except (ValueError, TypeError, AttributeError):
             return None
-
-    def _authorized_user(cur, token_hash, tenant_id):
-        cur.execute(
-            """SELECT s.user_id
-                 FROM auth_sessions AS s
-                 JOIN app_users AS u ON u.id = s.user_id
-                 JOIN tenant_memberships AS m ON m.user_id = s.user_id
-                WHERE s.token_hash = %s
-                  AND s.revoked_at IS NULL
-                  AND s.expires_at > NOW()
-                  AND u.status = 'active'
-                  AND u.deleted_at IS NULL
-                  AND m.tenant_id = %s
-                  AND m.status = 'active'
-                LIMIT 1""",
-            (token_hash, tenant_id),
-        )
-        row = cur.fetchone()
-        return row[0] if row else None
 
     @bp.post("/api/v1/linkedin/publications")
     def create_publication():
@@ -90,9 +74,13 @@ def create_linkedin_publications_blueprint(
         if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
             return jsonify({"status": "erro", "mensagem": "O texto deve conter de 10 a 3.000 caracteres."}), 400
         if post_number is not None and (
-            isinstance(post_number, bool) or not isinstance(post_number, int) or post_number < 1
+            isinstance(post_number, bool) or not isinstance(post_number, int)
+            or not 1 <= post_number <= 2147483647
         ):
-            return jsonify({"status": "erro", "mensagem": "post_number deve ser um inteiro positivo ou nulo."}), 400
+            return jsonify({
+                "status": "erro",
+                "mensagem": "post_number deve ser um inteiro positivo dentro do limite do banco ou nulo.",
+            }), 400
 
         try:
             scheduled_datetime = parse_scheduled_for(data.get("scheduled_for"))
@@ -121,59 +109,27 @@ def create_linkedin_publications_blueprint(
             with get_db_connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        """WITH principal AS (
-                               SELECT s.user_id
-                                 FROM auth_sessions AS s
-                                 JOIN app_users AS u ON u.id = s.user_id
-                                 JOIN tenant_memberships AS m ON m.user_id = s.user_id
-                                WHERE s.token_hash = %s
-                                  AND s.revoked_at IS NULL
-                                  AND s.expires_at > NOW()
-                                  AND u.status = 'active'
-                                  AND u.deleted_at IS NULL
-                                  AND m.tenant_id = %s
-                                  AND m.status = 'active'
-                                LIMIT 1
-                           )
-                           INSERT INTO linkedin_publish_queue (
-                               tenant_id, client_post_id, content_hash, post_number,
-                               title, content, scheduled_for, status, attempts,
-                               created_at, updated_at
-                           )
-                           SELECT %s, %s, %s, %s, %s, %s, %s, 'aguardando_conexao', 0, NOW(), NOW()
-                             FROM principal
-                           ON CONFLICT (tenant_id, client_post_id)
-                             WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL
-                           DO UPDATE SET updated_at = linkedin_publish_queue.updated_at
-                             WHERE linkedin_publish_queue.content_hash = EXCLUDED.content_hash
-                           RETURNING id, status, (xmax = 0) AS created""",
+                        psql.SQL(
+                            "SELECT queue_id,queue_status,created,idempotency_conflict "
+                            "FROM {}.kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+                        ).format(capability_schema_sql),
                         (
-                            token_hash, tenant_id, tenant_id, client_post_id,
-                            content_hash, post_number, normalized_title,
-                            normalized_content, scheduled_datetime,
+                            token_hash, tenant_id, client_post_id, content_hash,
+                            post_number, normalized_title, normalized_content,
+                            scheduled_datetime,
                         ),
                     )
                     row = cur.fetchone()
                     if not row:
-                        user_id = _authorized_user(cur, token_hash, tenant_id)
-                        if not user_id:
-                            conn.rollback()
-                            return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
-                        cur.execute(
-                            """SELECT 1 FROM linkedin_publish_queue
-                                WHERE tenant_id = %s AND client_post_id = %s
-                                LIMIT 1""",
-                            (tenant_id, client_post_id),
-                        )
-                        conflict = cur.fetchone() is not None
                         conn.rollback()
-                        if conflict:
-                            return jsonify({
-                                "status": "erro",
-                                "mensagem": "Este identificador já foi utilizado com conteúdo ou horário diferente.",
-                            }), 409
-                        return jsonify({"status": "erro", "mensagem": "Não foi possível inserir a publicação."}), 409
-                    queue_id, queue_status, created = row
+                        return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+                    queue_id, queue_status, created, idempotency_conflict = row
+                    if idempotency_conflict or queue_id is None:
+                        conn.rollback()
+                        return jsonify({
+                            "status": "erro",
+                            "mensagem": "Este identificador já foi utilizado com conteúdo, horário ou número de publicação conflitante.",
+                        }), 409
                 conn.commit()
 
             response = jsonify({
@@ -215,37 +171,22 @@ def create_linkedin_publications_blueprint(
             with get_db_connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        """SELECT q.client_post_id, q.id, q.status, q.scheduled_for,
-                                  q.linkedin_post_url
-                             FROM linkedin_publish_queue AS q
-                             JOIN auth_sessions AS s
-                               ON s.token_hash = %s
-                              AND s.revoked_at IS NULL
-                              AND s.expires_at > NOW()
-                             JOIN app_users AS u
-                               ON u.id = s.user_id AND u.status = 'active'
-                              AND u.deleted_at IS NULL
-                             JOIN tenant_memberships AS m
-                               ON m.user_id = s.user_id
-                              AND m.tenant_id = q.tenant_id
-                              AND m.status = 'active'
-                            WHERE q.tenant_id = %s
-                            ORDER BY q.scheduled_for DESC, q.id DESC
-                            LIMIT 100""",
-                        (token_hash, tenant_id),
+                        psql.SQL(
+                            "SELECT authorized,client_post_id,queue_id,queue_status,scheduled_for,linkedin_post_url "
+                            "FROM {}.kappa_list_linkedin_publications_for_session(%s,%s,%s)"
+                        ).format(capability_schema_sql),
+                        (token_hash, tenant_id, 100),
                     )
                     rows = cur.fetchall()
-                    if not rows:
-                        user_id = _authorized_user(cur, token_hash, tenant_id)
-                        if not user_id:
-                            return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+                    if not rows or not rows[0][0]:
+                        return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
                 items = [{
-                    "client_post_id": str(row[0]),
-                    "queue_id": row[1],
-                    "queue_status": row[2],
-                    "scheduled_for": row[3].isoformat() if row[3] else None,
-                    "linkedin_post_url": row[4],
-                } for row in rows]
+                    "client_post_id": str(row[1]),
+                    "queue_id": row[2],
+                    "queue_status": row[3],
+                    "scheduled_for": row[4].isoformat() if row[4] else None,
+                    "linkedin_post_url": row[5],
+                } for row in rows if row[1] is not None]
             response = jsonify({"status": "ok", "itens": items, "limite": 100})
             response.headers["Cache-Control"] = "no-store"
             return response, 200
@@ -253,5 +194,101 @@ def create_linkedin_publications_blueprint(
             import logging
             logging.getLogger(__name__).exception("Falha ao consultar fila LinkedIn tenant-scoped")
             return safe_error_response("Não foi possível consultar a fila de publicações.")
+
+
+    @bp.post("/api/v1/linkedin/publications/<int:queue_id>/reconciliation")
+    def resolve_uncertain_publication(queue_id):
+        token = _bearer_token()
+        tenant_id = _tenant_id()
+        if not token:
+            return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
+        if not tenant_id:
+            return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
+        if queue_id < 1 or queue_id > 9223372036854775807:
+            return jsonify({"status": "erro", "mensagem": "Identificador da publicação inválido."}), 400
+        if not request.is_json:
+            return jsonify({"status": "erro", "mensagem": "A requisição deve utilizar JSON."}), 400
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"status": "erro", "mensagem": "JSON inválido."}), 400
+        decision = data.get("decision")
+        evidence_note = data.get("evidence_note")
+        post_id = data.get("linkedin_post_id")
+        post_url = data.get("linkedin_post_url")
+        if decision not in ("confirm_published", "close_not_published"):
+            return jsonify({"status": "erro", "mensagem": "Decisão de reconciliação inválida."}), 400
+        if not isinstance(evidence_note, str) or not 10 <= len(evidence_note.strip()) <= 1000:
+            return jsonify({"status": "erro", "mensagem": "A evidência deve conter de 10 a 1.000 caracteres."}), 400
+        if decision == "confirm_published":
+            if (
+                not isinstance(post_id, str) or not 1 <= len(post_id) <= 512
+                or any(ch.isspace() for ch in post_id)
+                or not isinstance(post_url, str) or len(post_url) > 2048
+                or any(ch.isspace() for ch in post_url)
+            ):
+                return jsonify({"status": "erro", "mensagem": "Identificador e URL da publicação são obrigatórios."}), 400
+            try:
+                parsed_url = urlsplit(post_url)
+                parsed_port = parsed_url.port
+            except ValueError:
+                return jsonify({"status": "erro", "mensagem": "URL da publicação inválida."}), 400
+            if (
+                parsed_url.scheme != "https"
+                or parsed_url.hostname not in ("linkedin.com", "www.linkedin.com")
+                or not any(
+                    parsed_url.path.startswith(prefix)
+                    and parsed_url.path[len(prefix):]
+                    and not parsed_url.path[len(prefix):].startswith("/")
+                    and parsed_url.path[len(prefix):].split("/", 1)[0] not in (".", "..")
+                    for prefix in ("/feed/update/", "/posts/")
+                )
+                or parsed_url.username or parsed_url.password
+                or parsed_port not in (None, 443)
+            ):
+                return jsonify({"status": "erro", "mensagem": "A URL deve pertencer ao domínio oficial do LinkedIn."}), 400
+        elif post_id is not None or post_url is not None:
+            return jsonify({"status": "erro", "mensagem": "O encerramento sem publicação não aceita identificador ou URL de post."}), 400
+
+        try:
+            token_hash = identity_core.hash_session_token(token)
+        except ValueError:
+            return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
+
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT authorized,resolved,queue_status "
+                            "FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(%s,%s,%s,%s,%s,%s,%s)"
+                        ).format(capability_schema_sql),
+                        (
+                            token_hash,tenant_id,queue_id,decision,post_id,post_url,
+                            evidence_note.strip(),
+                        ),
+                    )
+                    row = cur.fetchone()
+                    if not row or not row[0]:
+                        conn.rollback()
+                        return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+                    if not row[1]:
+                        conn.rollback()
+                        return jsonify({"status": "erro", "mensagem": "A publicação não está pendente de reconciliação ou já foi resolvida."}), 409
+                    queue_status = row[2]
+                conn.commit()
+
+            response = jsonify({
+                "status": "ok",
+                "queue_id": queue_id,
+                "queue_status": queue_status,
+                "decision": decision,
+            })
+            response.headers["Cache-Control"] = "no-store"
+            return response, 200
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Falha ao reconciliar publicação LinkedIn")
+            return safe_error_response("Não foi possível reconciliar a publicação.")
 
     return bp

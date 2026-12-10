@@ -1,10 +1,9 @@
-"""PostgreSQL integration tests for the tenant-scoped LinkedIn text queue API."""
+"""Route-level PostgreSQL tests for the restricted LinkedIn publication API."""
 import os
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
 
 import psycopg
 from psycopg import sql
@@ -16,77 +15,161 @@ from linkedin_publications_api import create_linkedin_publications_blueprint
 
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+ROOT = Path(__file__).resolve().parents[1]
+API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
+RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
+
+
+class LinkedInScheduleTimestampUnitTests(unittest.TestCase):
+    def test_parser_requires_explicit_timezone(self):
+        with self.assertRaises(ValueError):
+            application.parse_scheduled_for("2026-12-10T14:30:00")
+
+    def test_parser_normalizes_non_utc_offset_to_utc(self):
+        parsed = application.parse_scheduled_for("2026-12-10T14:30:00-03:00")
+        self.assertEqual(parsed.isoformat(), "2026-12-10T17:30:00+00:00")
+
+    def test_parser_accepts_utc_z_suffix(self):
+        parsed = application.parse_scheduled_for("2026-12-10T17:30:00Z")
+        self.assertEqual(parsed.isoformat(), "2026-12-10T17:30:00+00:00")
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
 class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.schema = "linkedin_api_" + uuid.uuid4().hex
+        suffix = uuid.uuid4().hex[:12]
+        cls.schema = "linkedin_api_" + suffix
+        cls.owner = "kappa_oauth_capability_owner_" + suffix
+        cls.executor = "kappa_api_oauth_executor_" + suffix
+        cls.worker = "kappa_linkedin_worker_executor_" + suffix
         cls.admin = psycopg.connect(DATABASE_URL, autocommit=True)
+        for role in (cls.owner, cls.executor, cls.worker):
+            cls.admin.execute(sql.SQL(
+                "CREATE ROLE {} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+            ).format(sql.Identifier(role)))
         cls.admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema)))
+        cls.admin.execute(sql.SQL("GRANT USAGE,CREATE ON SCHEMA {} TO {}").format(
+            sql.Identifier(cls.schema), sql.Identifier(cls.owner)
+        ))
+        cls.admin.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {},{}").format(
+            sql.Identifier(cls.schema), sql.Identifier(cls.executor), sql.Identifier(cls.worker)
+        ))
         with cls.admin.cursor() as cur:
             cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(cls.schema)))
             cur.execute("""CREATE TABLE app_users (
-                id UUID PRIMARY KEY,
-                status VARCHAR(30) NOT NULL,
-                deleted_at TIMESTAMPTZ
+                id UUID PRIMARY KEY,status VARCHAR(30) NOT NULL,deleted_at TIMESTAMPTZ
             )""")
             cur.execute("""CREATE TABLE auth_sessions (
-                token_hash CHAR(64) PRIMARY KEY,
-                user_id UUID NOT NULL REFERENCES app_users(id),
-                revoked_at TIMESTAMPTZ,
-                expires_at TIMESTAMPTZ NOT NULL
+                token_hash CHAR(64) PRIMARY KEY,user_id UUID NOT NULL REFERENCES app_users(id),
+                authenticated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                revoked_at TIMESTAMPTZ,expires_at TIMESTAMPTZ NOT NULL
             )""")
             cur.execute("""CREATE TABLE tenant_memberships (
-                user_id UUID NOT NULL REFERENCES app_users(id),
-                tenant_id UUID NOT NULL,
-                status VARCHAR(30) NOT NULL,
-                PRIMARY KEY (user_id, tenant_id)
+                user_id UUID NOT NULL REFERENCES app_users(id),tenant_id UUID NOT NULL,
+                role VARCHAR(20) NOT NULL DEFAULT 'member',status VARCHAR(30) NOT NULL,
+                PRIMARY KEY (user_id,tenant_id)
             )""")
             cur.execute("""CREATE TABLE linkedin_publish_queue (
-                id BIGSERIAL PRIMARY KEY,
-                tenant_id UUID,
-                client_post_id UUID,
-                content_hash CHAR(64),
-                post_number INTEGER,
-                title TEXT,
-                content TEXT NOT NULL,
-                scheduled_for TIMESTAMPTZ NOT NULL,
-                status VARCHAR(30) NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
+                id BIGSERIAL PRIMARY KEY,tenant_id UUID,
+                requested_by_user_id UUID REFERENCES app_users(id),
+                client_post_id UUID,content_hash CHAR(64),post_number INTEGER,title TEXT,
+                content TEXT NOT NULL,scheduled_for TIMESTAMPTZ NOT NULL,
+                status VARCHAR(30) NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,
+                reconciliation_required_at TIMESTAMPTZ,published_at TIMESTAMPTZ,
+                linkedin_post_id TEXT,last_error_code VARCHAR(80),error_message TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                linkedin_post_url TEXT
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),linkedin_post_url TEXT
+            )""")
+            cur.execute("""CREATE TABLE external_connections (
+                id UUID PRIMARY KEY,user_id UUID NOT NULL REFERENCES app_users(id),
+                tenant_id UUID NOT NULL,provider TEXT NOT NULL,
+                external_account_id TEXT NOT NULL,account_label TEXT,
+                granted_scopes TEXT[] NOT NULL DEFAULT '{}',
+                access_token_ciphertext BYTEA,token_expires_at TIMESTAMPTZ,
+                status TEXT NOT NULL,connection_purpose TEXT,
+                revoked_at TIMESTAMPTZ,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )""")
             cur.execute("""CREATE UNIQUE INDEX uq_test_linkedin_tenant_client_post
-                ON linkedin_publish_queue (tenant_id, client_post_id)
+                ON linkedin_publish_queue(tenant_id,client_post_id)
                 WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL""")
-        cls.admin.commit()
+            cur.execute("""CREATE UNIQUE INDEX uq_test_linkedin_tenant_post_number
+                ON linkedin_publish_queue(tenant_id,post_number)
+                WHERE tenant_id IS NOT NULL AND post_number IS NOT NULL
+                  AND status IN ('aguardando_conexao','agendado','processando','publicado','incerto')""")
+            cur.execute(sql.SQL("""CREATE FUNCTION {}.kappa_resolve_session_tenant_context(
+                p_session_token_hash text,p_tenant_id uuid,p_require_recent_auth boolean DEFAULT false
+            ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+            BEGIN
+                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{{64}}$'
+                   OR p_tenant_id IS NULL THEN RETURN; END IF;
+                RETURN QUERY
+                SELECT s.user_id,m.tenant_id,m.role
+                  FROM {}.auth_sessions s
+                  JOIN {}.app_users u ON u.id=s.user_id
+                  JOIN {}.tenant_memberships m ON m.user_id=s.user_id
+                 WHERE s.token_hash=p_session_token_hash::char(64)
+                   AND s.revoked_at IS NULL AND s.expires_at>pg_catalog.now()
+                   AND u.status='active' AND u.deleted_at IS NULL
+                   AND m.tenant_id=p_tenant_id AND m.status='active'
+                   AND (NOT p_require_recent_auth OR
+                        s.authenticated_at>=pg_catalog.now()-INTERVAL '15 minutes');
+            END;
+            $fn$""").format(
+                sql.Identifier(cls.schema), sql.Identifier(cls.schema),
+                sql.Identifier(cls.schema), sql.Identifier(cls.schema),
+            ))
+        cls.admin.execute(sql.SQL(
+            "GRANT SELECT(token_hash,user_id,authenticated_at,expires_at,revoked_at) ON {}.auth_sessions TO {}"
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
+        cls.admin.execute(sql.SQL(
+            "GRANT SELECT(id,status,deleted_at) ON {}.app_users TO {}"
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
+        cls.admin.execute(sql.SQL(
+            "GRANT SELECT(tenant_id,user_id,role,status) ON {}.tenant_memberships TO {}"
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
+        cls.admin.execute(sql.SQL(
+            "ALTER FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean) OWNER TO {}"
+        ).format(sql.Identifier(cls.schema), sql.Identifier(cls.owner)))
+        migration = API_MIGRATION.read_text(encoding="utf-8")
+        migration = migration.replace("public.", f'"{cls.schema}".')
+        migration = migration.replace("kappa_oauth_capability_owner", cls.owner)
+        migration = migration.replace("kappa_api_oauth_executor", cls.executor)
+        migration = migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
+        cls.admin.execute(migration, prepare=False)
+        reconciliation_migration = RECONCILIATION_MIGRATION.read_text(encoding="utf-8")
+        reconciliation_migration = reconciliation_migration.replace("public.", f'"{cls.schema}".')
+        reconciliation_migration = reconciliation_migration.replace("kappa_oauth_capability_owner", cls.owner)
+        reconciliation_migration = reconciliation_migration.replace("kappa_api_oauth_executor", cls.executor)
+        reconciliation_migration = reconciliation_migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
+        cls.admin.execute(reconciliation_migration, prepare=False)
 
     @classmethod
     def tearDownClass(cls):
         cls.admin.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(cls.schema)))
+        for role in (cls.worker, cls.executor, cls.owner):
+            cls.admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
         cls.admin.close()
 
     def setUp(self):
         self.conn = psycopg.connect(DATABASE_URL)
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
-        self.conn.execute("TRUNCATE linkedin_publish_queue, auth_sessions, tenant_memberships, app_users RESTART IDENTITY CASCADE")
+        self.conn.execute("TRUNCATE linkedin_publish_queue,auth_sessions,tenant_memberships,app_users CASCADE")
         self.user_id = uuid.uuid4()
         self.tenant_id = uuid.uuid4()
         self.other_tenant_id = uuid.uuid4()
         self.token = "test-session-token-" + uuid.uuid4().hex + uuid.uuid4().hex
         self.conn.execute(
-            "INSERT INTO app_users (id, status, deleted_at) VALUES (%s, 'active', NULL)",
+            "INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)",
             (self.user_id,),
         )
         self.conn.execute(
-            "INSERT INTO auth_sessions (token_hash, user_id, revoked_at, expires_at) VALUES (%s, %s, NULL, NOW() + INTERVAL '1 day')",
+            "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
             (identity_core.hash_session_token(self.token), self.user_id),
         )
         self.conn.execute(
-            "INSERT INTO tenant_memberships (user_id, tenant_id, status) VALUES (%s, %s, 'active')",
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
             (self.user_id, self.tenant_id),
         )
         self.conn.commit()
@@ -94,14 +177,14 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         def test_connection():
             connection = psycopg.connect(DATABASE_URL)
             connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+            connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
             return connection
 
         self.test_app = Flask("linkedin-publications-api-test")
         self.test_app.register_blueprint(
             create_linkedin_publications_blueprint(
-                test_connection,
-                application.parse_scheduled_for,
-                application.safe_error_response,
+                test_connection, application.parse_scheduled_for,
+                application.safe_error_response, capability_schema=self.schema,
             )
         )
         self.client = self.test_app.test_client()
@@ -124,43 +207,74 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.conn.close()
 
     def test_create_is_idempotent_for_same_tenant_and_payload(self):
-        first = self.client.post(
-            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
-        )
-        second = self.client.post(
-            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
-        )
+        first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
+        second = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
         self.assertEqual(first.status_code, 201)
         self.assertTrue(first.get_json()["created"])
-        self.assertEqual(first.get_json()["queue_status"], "aguardando_conexao")
         self.assertEqual(second.status_code, 200)
         self.assertFalse(second.get_json()["created"])
         self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
 
-    def test_reusing_client_post_id_with_changed_text_returns_conflict(self):
-        first = self.client.post(
-            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
-        )
+    def test_changed_payload_and_cross_member_replay_return_conflict(self):
+        first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
         changed = dict(self.payload, content="Texto alterado para o mesmo identificador.")
-        second = self.client.post(
-            "/api/v1/linkedin/publications", json=changed, headers=self.headers
-        )
+        second = self.client.post("/api/v1/linkedin/publications", json=changed, headers=self.headers)
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 409)
+
+        other_user = uuid.uuid4()
+        other_token = "other-session-token-" + uuid.uuid4().hex + uuid.uuid4().hex
+        self.conn.execute("INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)", (other_user,))
+        self.conn.execute(
+            "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
+            (identity_core.hash_session_token(other_token), other_user),
+        )
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (other_user, self.tenant_id),
+        )
+        self.conn.commit()
+        other_headers = {
+            "Authorization": "Bearer " + other_token,
+            "X-Tenant-ID": str(self.tenant_id),
+        }
+        replay = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=other_headers)
+        self.assertEqual(replay.status_code, 409)
 
     def test_other_tenant_cannot_use_the_same_bearer_session(self):
         payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
         headers = dict(self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)})
-        response = self.client.post(
-            "/api/v1/linkedin/publications", json=payload, headers=headers
-        )
+        response = self.client.post("/api/v1/linkedin/publications", json=payload, headers=headers)
         self.assertEqual(response.status_code, 401)
 
-    def test_list_returns_only_the_authenticated_tenant_queue(self):
-        created = self.client.post(
-            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
-        )
+    def test_list_returns_only_the_authenticated_users_queue_within_tenant(self):
+        created = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
         self.assertEqual(created.status_code, 201)
+        other_user = uuid.uuid4()
+        other_token = "other-list-session-" + uuid.uuid4().hex + uuid.uuid4().hex
+        other_client_post_id = uuid.uuid4()
+        self.conn.execute("INSERT INTO app_users(id,status,deleted_at) VALUES (%s,'active',NULL)", (other_user,))
+        self.conn.execute(
+            "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
+            (identity_core.hash_session_token(other_token), other_user),
+        )
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (other_user, self.tenant_id),
+        )
+        self.conn.execute(
+            """INSERT INTO linkedin_publish_queue
+               (tenant_id,requested_by_user_id,client_post_id,content_hash,content,scheduled_for,status)
+               VALUES (%s,%s,%s,%s,'Other member post',NOW()+INTERVAL '1 day','aguardando_conexao')""",
+            (self.tenant_id, other_user, other_client_post_id, "1" * 64),
+        )
+        self.conn.execute(
+            """INSERT INTO linkedin_publish_queue
+               (tenant_id,requested_by_user_id,client_post_id,content_hash,content,scheduled_for,status)
+               VALUES (%s,%s,%s,%s,'Other tenant post',NOW()+INTERVAL '1 day','aguardando_conexao')""",
+            (self.other_tenant_id, self.user_id, uuid.uuid4(), "0" * 64),
+        )
+        self.conn.commit()
         response = self.client.get(
             "/api/v1/linkedin/publications?tenant_id=" + str(self.tenant_id),
             headers=self.headers,
@@ -171,12 +285,145 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(items[0]["client_post_id"], self.client_post_id)
         self.assertEqual(items[0]["queue_id"], created.get_json()["queue_id"])
 
-    def test_missing_bearer_is_rejected_before_database_access(self):
+        other_headers = {
+            "Authorization": "Bearer " + other_token,
+            "X-Tenant-ID": str(self.tenant_id),
+        }
+        other_response = self.client.get("/api/v1/linkedin/publications", headers=other_headers)
+        self.assertEqual(other_response.status_code, 200)
+        other_items = other_response.get_json()["itens"]
+        self.assertEqual(len(other_items), 1)
+        self.assertEqual(other_items[0]["client_post_id"], str(other_client_post_id))
+
+    def test_create_rejects_post_number_outside_postgresql_integer_range(self):
+        for invalid_number in (0, -1, 2147483648, True, "7"):
+            with self.subTest(post_number=invalid_number):
+                payload = dict(self.payload, post_number=invalid_number)
+                response = self.client.post(
+                    "/api/v1/linkedin/publications", json=payload, headers=self.headers
+                )
+                self.assertEqual(response.status_code, 400)
+        valid = dict(self.payload, post_number=2147483647)
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=valid, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 201)
+
+    def test_create_rejects_scheduled_for_without_explicit_timezone(self):
+        payload = dict(
+            self.payload,
+            scheduled_for=(datetime.now(timezone.utc) + timedelta(days=1))
+                .replace(tzinfo=None).isoformat(),
+        )
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_create_rejects_scheduled_for_in_the_past(self):
+        payload = dict(
+            self.payload,
+            scheduled_for=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+        )
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_missing_bearer_is_rejected(self):
         response = self.client.get(
             "/api/v1/linkedin/publications",
             headers={"X-Tenant-ID": str(self.tenant_id)},
         )
         self.assertEqual(response.status_code, 401)
+
+
+    def _insert_uncertain_publication(self):
+        return self.conn.execute("""
+            INSERT INTO linkedin_publish_queue
+                (tenant_id,requested_by_user_id,content,scheduled_for,status,
+                 attempts,reconciliation_required_at,last_error_code,error_message)
+            VALUES (%s,%s,'Ambiguous approved post',NOW()-INTERVAL '1 minute',
+                    'incerto',1,NOW(),'linkedin_network_outcome_unknown',
+                    'linkedin_network_outcome_unknown')
+            RETURNING id
+        """,(self.tenant_id,self.user_id)).fetchone()[0]
+
+    def test_reconciliation_endpoint_confirms_published_and_rejects_replay(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        payload={
+            "decision":"confirm_published",
+            "linkedin_post_id":"urn:li:share:route-test",
+            "linkedin_post_url":"https://www.linkedin.com/feed/update/urn:li:share:route-test",
+            "evidence_note":"Post verificado no perfil do titular da conta",
+        }
+        response=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json=payload,headers=self.headers,
+        )
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.get_json()["queue_status"],"publicado")
+        replay=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json=payload,headers=self.headers,
+        )
+        self.assertEqual(replay.status_code,409)
+
+    def test_reconciliation_endpoint_closes_without_requeue(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        response=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json={
+                "decision":"close_not_published",
+                "evidence_note":"Perfil conferido; nenhuma publicação encontrada",
+            },headers=self.headers,
+        )
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.get_json()["queue_status"],"falhou")
+        state=self.conn.execute(
+            "SELECT status,reconciliation_required_at FROM linkedin_publish_queue WHERE id=%s",
+            (queue_id,),
+        ).fetchone()
+        self.assertEqual(state[0],"falhou")
+        self.assertIsNone(state[1])
+
+    def test_reconciliation_endpoint_rejects_linkedin_url_without_post_path_identifier(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        for url in (
+            "https://linkedin.com/feed/update/",
+            "https://linkedin.com/posts/",
+            "https://linkedin.com/feed/update//urn:li:share:123",
+            "https://linkedin.com/feed/update/../other",
+            "https://linkedin.com/posts/./other",
+        ):
+            response=self.client.post(
+                f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+                json={
+                    "decision":"confirm_published",
+                    "linkedin_post_id":"urn:li:share:route-test",
+                    "linkedin_post_url":url,
+                    "evidence_note":"URL sem identificador de post não é válida",
+                },headers=self.headers,
+            )
+            self.assertEqual(response.status_code,400,url)
+
+    def test_reconciliation_endpoint_rejects_non_linkedin_url(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        response=self.client.post(
+            f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+            json={
+                "decision":"confirm_published",
+                "linkedin_post_id":"urn:li:share:route-test",
+                "linkedin_post_url":"https://linkedin.com.attacker.example/post",
+                "evidence_note":"URL suspeita não deve ser aceita",
+            },headers=self.headers,
+        )
+        self.assertEqual(response.status_code,400)
+
 
 
 if __name__ == "__main__":

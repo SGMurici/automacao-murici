@@ -28,12 +28,14 @@ import account_deletion_core
 import global_admin_core
 from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_triage_items
 from gmail_oauth import gmail_oauth_bp
+from linkedin_oauth import linkedin_oauth_bp
 from linkedin_publications_api import create_linkedin_publications_blueprint
 
 
 app = Flask(__name__)
 
 app.register_blueprint(gmail_oauth_bp)
+app.register_blueprint(linkedin_oauth_bp)
 
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.config.update(

@@ -11,18 +11,15 @@ on:
       - 'recovery/**'
       - 'security/**'
       - 'test/**'
-  push:
-    branches:
-      - fix/foundation-batch-2026-11-10
-      - 'fix/**'
-      - 'feat/**'
-      - 'integration/**'
-      - 'recovery/**'
-      - 'security/**'
-      - 'test/**'
 
 permissions:
   contents: read
+
+concurrency:
+  # PR updates are the authoritative validation for proposed feature branches.
+  # Cancel obsolete runs for the same PR so only the latest HEAD is validated.
+  group: backend-tests-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   python-tests:
@@ -49,6 +46,7 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kappa_test
       KAPPA_TEST_ALLOW_PUBLIC_MIGRATIONS: "1"
+      KAPPA_LINKEDIN_PG_TESTS: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

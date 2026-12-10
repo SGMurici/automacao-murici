@@ -1,0 +1,116 @@
+"""Least-privilege identity checks for the LinkedIn publication worker."""
+import os
+import unittest
+from unittest.mock import patch
+
+import linkedin_publish_worker as worker
+
+
+class _Cursor:
+    def __init__(self, row):
+        self.row = row
+        self.calls = []
+
+    def execute(self, query, params=None):
+        self.calls.append((query, params))
+        return self
+
+    def fetchone(self):
+        return self.row
+
+
+class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
+    def _valid_row(self):
+        return (
+            "kappa_linkedin_worker_login",
+            "kappa_linkedin_publish_worker_executor",
+            True, False, False, False, False, False,
+            False, False, False, False, False, False,
+            False, True, False,
+        )
+
+    def test_accepts_only_expected_login_set_to_dedicated_executor(self):
+        conn = _Cursor(self._valid_row())
+        result = worker._verify_worker_connection(conn, "kappa_linkedin_worker_login")
+        self.assertIs(result, conn)
+        self.assertIn(
+            "SET ROLE kappa_linkedin_publish_worker_executor",
+            conn.calls[0][0],
+        )
+        self.assertEqual(conn.calls[1][1], ("kappa_linkedin_worker_login",))
+
+    def test_rejects_unexpected_session_login(self):
+        row = list(self._valid_row())
+        row[0] = "another_login"
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+    def test_rejects_privileged_login_even_when_role_switch_succeeds(self):
+        row = list(self._valid_row())
+        row[3] = True  # LOGIN is superuser
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+    def test_rejects_executor_that_can_login(self):
+        row = list(self._valid_row())
+        row[8] = True
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+    def test_rejects_membership_without_set_option_or_with_admin_option(self):
+        row = list(self._valid_row())
+        row[15] = False
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+        row = list(self._valid_row())
+        row[16] = True
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
+    def test_requires_an_explicit_expected_login(self):
+        with self.assertRaisesRegex(RuntimeError, "EXPECTED_LOGIN"):
+            worker._verify_worker_connection(_Cursor(self._valid_row()), "")
+
+    def test_main_requires_expected_login(self):
+        with patch.dict(os.environ, {
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+        }, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "LINKEDIN_WORKER_EXPECTED_LOGIN"):
+                worker.main()
+
+    def test_main_requires_explicit_valid_api_version(self):
+        for invalid_version in (None, "202600", "202613", "latest"):
+            with self.subTest(version=invalid_version):
+                env = {
+                    "TOKEN_ENCRYPTION_KEY": "test-key",
+                    "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+                    "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+                }
+                if invalid_version is not None:
+                    env["LINKEDIN_API_VERSION"] = invalid_version
+                with patch.dict(os.environ, env, clear=True):
+                    with self.assertRaisesRegex(RuntimeError, "LINKEDIN_API_VERSION"):
+                        worker.main()
+
+    def test_main_routes_connections_through_identity_verifier(self):
+        captured = {}
+        sentinel = object()
+        with patch.dict(os.environ, {
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+            "LINKEDIN_API_VERSION": "202612",
+        }, clear=True), patch.object(worker, "run_forever",
+            side_effect=lambda factory, **kwargs: captured.update(factory=factory, **kwargs)
+        ), patch.object(worker, "_worker_connection_factory", return_value=sentinel) as verified:
+            worker.main()
+            self.assertIs(captured["factory"](), sentinel)
+            verified.assert_called_once_with(
+                "postgresql://worker/db", "kappa_linkedin_worker_login"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

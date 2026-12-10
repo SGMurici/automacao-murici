@@ -1,0 +1,191 @@
+import os
+import unittest
+import urllib.parse
+from unittest.mock import MagicMock, patch
+
+from flask import Flask
+
+import linkedin_oauth
+
+
+class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        app = Flask(__name__)
+        app.register_blueprint(linkedin_oauth.linkedin_oauth_bp)
+        cls.client = app.test_client()
+
+    def test_start_requires_bearer_session_and_tenant(self):
+        response = self.client.post("/api/v1/linkedin/oauth/start")
+        self.assertEqual(response.status_code, 401)
+
+    def test_callback_rejects_invalid_state_before_provider_exchange(self):
+        with patch.object(linkedin_oauth, "_post_form") as provider:
+            response = self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code")
+        self.assertEqual(response.status_code, 400)
+        provider.assert_not_called()
+
+    def test_callback_error_responses_set_no_referrer_policy(self):
+        responses = (
+            self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code"),
+            self.client.get("/api/v1/linkedin/oauth/callback?state=valid_state_123456789012345678901234567890123456&error=access_denied"),
+        )
+        for response in responses:
+            self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+        denied = self.client.get(
+            "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&error=access_denied"
+        )
+        self.assertEqual(denied.status_code, 302)
+        self.assertEqual(denied.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(
+            urllib.parse.parse_qs(denied.headers["Location"].split("#", 1)[1]),
+            {"provider": ["linkedin"], "purpose": ["linkedin_publish"], "result": ["denied"]},
+        )
+
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+    }, clear=False)
+    def test_callback_success_response_sets_no_referrer_policy(self):
+        connections = []
+        for result in ((True,), (True,)):
+            connection = MagicMock()
+            connection.__enter__.return_value = connection
+            cursor = MagicMock()
+            cursor.fetchone.return_value = result
+            connection.cursor.return_value.__enter__.return_value = cursor
+            connections.append(connection)
+        cipher = MagicMock()
+        cipher.encrypt.return_value = b"encrypted-token"
+        with patch.object(linkedin_oauth, "_db_connection", side_effect=connections), patch.object(linkedin_oauth, "_post_form", return_value={"access_token": "opaque-token", "expires_in": 3600}), patch.object(linkedin_oauth, "_introspect_and_validate", return_value=linkedin_oauth.PUBLISHING_SCOPES), patch.object(linkedin_oauth, "_get_userinfo", return_value=("member-subject", "Test member")), patch.object(linkedin_oauth, "_fernet", return_value=cipher), patch.object(linkedin_oauth.secrets, "token_hex", return_value="a" * 64):
+            response = self.client.get(
+                "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&code=valid-code"
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        location = response.headers["Location"]
+        self.assertEqual(location.split("#", 1)[0], linkedin_oauth.APP_LINK_RETURN_URL)
+        self.assertNotIn("?", location)
+        fragment = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
+        self.assertEqual(fragment["provider"], ["linkedin"])
+        self.assertEqual(fragment["purpose"], ["linkedin_publish"])
+        self.assertEqual(fragment["result"], ["connected"])
+        self.assertEqual(fragment["ticket"], ["a" * 64])
+
+
+    def test_oauth_provider_json_responses_are_size_bounded(self):
+        import io
+
+        oversized = io.BytesIO(b"x" * (linkedin_oauth.MAX_PROVIDER_JSON_BYTES + 1))
+        with patch.object(linkedin_oauth, "open_no_redirect", return_value=oversized):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                linkedin_oauth._post_form(linkedin_oauth.TOKEN_URL, {"grant_type": "authorization_code"})
+
+        oversized_userinfo = io.BytesIO(b"x" * (linkedin_oauth.MAX_PROVIDER_JSON_BYTES + 1))
+        with patch.object(linkedin_oauth, "open_no_redirect", return_value=oversized_userinfo):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                linkedin_oauth._get_userinfo("opaque-access-token")
+
+    def test_oauth_provider_redirects_fail_closed_without_exposing_response_body(self):
+        import io
+        import urllib.error
+
+        redirect = urllib.error.HTTPError(
+            "https://www.linkedin.com/oauth/v2/accessToken", 302, "redirect",
+            {"Location": "https://attacker.example/collect"}, io.BytesIO(b"secret response"),
+        )
+        with patch.object(linkedin_oauth, "open_no_redirect", side_effect=redirect):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 302") as raised:
+                linkedin_oauth._post_form(linkedin_oauth.TOKEN_URL, {"client_secret": "secret"})
+            self.assertNotIn("secret response", str(raised.exception))
+
+            with self.assertRaisesRegex(RuntimeError, "HTTP 302") as raised:
+                linkedin_oauth._get_userinfo("opaque-access-token")
+            self.assertNotIn("secret response", str(raised.exception))
+
+    def test_status_does_not_disclose_stable_provider_member_identifier(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [(
+            "11111111-1111-4111-8111-111111111111",
+            "provider-stable-member-id",
+            "Murici",
+            ["email", "openid", "profile", "w_member_social"],
+            "active",
+            None,
+            None,
+            None,
+        )]
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_bearer_and_tenant", return_value=("valid-session-token", "22222222-2222-4222-8222-222222222222")), \
+             patch.object(linkedin_oauth, "_session_hash", return_value="a" * 64), \
+             patch.object(linkedin_oauth, "_db_connection", return_value=connection):
+            response = self.client.get("/api/v1/linkedin/oauth/status")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["connections"][0]["account_label"], "Murici")
+        self.assertNotIn("external_account_id", payload["connections"][0])
+        self.assertNotIn("provider-stable-member-id", response.get_data(as_text=True))
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+
+    def test_completion_status_and_revocation_require_bearer(self):
+        self.assertEqual(
+            self.client.post("/api/v1/linkedin/oauth/complete", json={}).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/linkedin/oauth/status").status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/linkedin/oauth/revoke", json={}).status_code,
+            401,
+        )
+
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+    }, clear=False)
+    @patch.object(linkedin_oauth, "_post_form")
+    def test_introspection_accepts_exact_scope_set_and_optional_status(self, post_form):
+        post_form.return_value = {
+            "active": True,
+            "scope": "w_member_social,email,profile,openid",
+        }
+        scopes = linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
+        self.assertEqual(scopes, linkedin_oauth.PUBLISHING_SCOPES)
+
+    @patch.object(linkedin_oauth, "_post_form")
+    def test_introspection_rejects_inactive_token_or_scope_escalation(self, post_form):
+        post_form.return_value = {
+            "active": False,
+            "status": "revoked",
+            "scope": "openid,profile,email,w_member_social",
+        }
+        with self.assertRaises(ValueError):
+            linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
+        post_form.return_value = {
+            "active": True,
+            "status": "active",
+            "scope": "openid,profile,email,w_member_social,rw_organization_admin",
+        }
+        with self.assertRaises(ValueError):
+            linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
+
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "http://insecure.example/callback",
+    }, clear=False)
+    def test_customer_redirect_uri_must_be_https(self):
+        with self.assertRaises(RuntimeError):
+            linkedin_oauth._required_config()
+
+
+if __name__ == "__main__":
+    unittest.main()
