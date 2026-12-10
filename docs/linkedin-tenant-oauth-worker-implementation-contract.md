@@ -271,3 +271,13 @@ The generic worker exception path reports `recovery_pending` when the guarded un
 ### Queue API integer-bound validation — 08/12/2026
 
 The publication creation route now bounds optional `post_number` to PostgreSQL's signed 32-bit integer range (1–2,147,483,647), while continuing to reject booleans, strings, zero and negative values. This converts oversized client input into a deterministic HTTP 400 instead of allowing a database integer-overflow exception to surface as a generic server error. Route integration coverage checks invalid values and the maximum accepted boundary.
+
+
+### Security and CI follow-up — 10/12/2026
+
+- The session-bound create capability now uses `ON CONFLICT DO NOTHING` followed by a tenant, creator, client-post and content-hash-bound lookup for idempotent retries. This preserves replay semantics without requiring UPDATE privilege on the publication queue.
+- The capability owner retains only the queue SELECT/INSERT column grants and sequence usage needed by the function. Runtime API/worker roles remain without direct queue or connection table access.
+- Runtime-login provisioning now rejects default privileges recorded in `pg_default_acl`, both when the login is the default-ACL owner and when it is a grantee. Negative PostgreSQL tests cover both cases.
+- Digital Asset Links retains a short public cache only for HTTP 200 on the static `assetlinks.json` endpoint; OAuth responses remain `no-store`.
+- PostgreSQL 16 and 18.7 CI for the base queue/OAuth branch passed on run #1742 (532 tests). The stacked PR #65 still requires a fresh CI on its current HEAD and later reconciliation with its updated base before merge; it remains Draft.
+- The OAuth `access_denied` callback still needs a dedicated atomic SQL capability to consume state without creating a ticket or connection. It is intentionally not approximated with a read-only validity check.
