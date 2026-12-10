@@ -61,6 +61,7 @@ class LinkedInPublicationApiCapabilityContractTests(unittest.TestCase):
         self.assertIn("GRANT INSERT", self.sql)
         self.assertIn("GRANT SELECT (id,tenant_id,requested_by_user_id,client_post_id,content_hash,\n              status,scheduled_for,linkedin_post_url,updated_at)", self.sql)
         self.assertNotIn("GRANT UPDATE ON public.linkedin_publish_queue", self.sql)
+        self.assertNotIn("GRANT SELECT,INSERT,UPDATE ON TABLE public.linkedin_publish_queue", self.sql)
         self.assertIn("TO kappa_oauth_capability_owner", self.sql)
         self.assertIn("GRANT USAGE,SELECT ON SEQUENCE", self.sql)
 
