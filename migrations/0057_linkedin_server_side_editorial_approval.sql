@@ -120,6 +120,22 @@ BEGIN
     END IF;
 
     IF v_approval_id IS NULL THEN
+        -- A concurrent queue insert may have consumed the ticket while the
+        -- SELECT FOR UPDATE above waited. This new statement gets a fresh
+        -- READ COMMITTED snapshot and returns the consumed ticket idempotently.
+        SELECT a.approval_id,a.expires_at
+          INTO v_approval_id,v_expires_at
+          FROM public.linkedin_publication_approvals AS a
+          JOIN public.linkedin_publish_queue AS q ON q.approval_id=a.approval_id
+         WHERE a.user_id=v_user_id AND a.tenant_id=v_tenant_id
+           AND a.client_post_id=p_client_post_id AND a.content_hash=p_content_hash
+           AND q.tenant_id=v_tenant_id AND q.requested_by_user_id=v_user_id
+           AND q.client_post_id=p_client_post_id AND q.content_hash=p_content_hash
+         ORDER BY a.created_at DESC
+         LIMIT 1;
+    END IF;
+
+    IF v_approval_id IS NULL THEN
         INSERT INTO public.linkedin_publication_approvals AS a(
             tenant_id,user_id,client_post_id,content_hash,expires_at
         ) VALUES (

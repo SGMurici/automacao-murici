@@ -2,7 +2,8 @@
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -320,6 +321,85 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(second.status_code, 200)
         self.assertFalse(second.get_json()["created"])
         self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
+
+    def test_approval_retry_waiting_on_queue_consumption_returns_same_ticket(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals",
+            json=self.payload,
+            headers=self.headers,
+        )
+        self.assertEqual(approval.status_code, 201)
+        approval_id = approval.get_json()["approval_id"]
+        approval_uuid = uuid.UUID(approval_id)
+        content_hash = self.conn.execute(
+            "SELECT content_hash FROM linkedin_publication_approvals WHERE approval_id=%s",
+            (approval_uuid,),
+        ).fetchone()[0]
+
+        queue_connection = psycopg.connect(DATABASE_URL)
+        queue_connection.execute("SET statement_timeout='20s'")
+        queue_connection.execute("SET lock_timeout='5s'")
+        queue_connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+        queue_connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+        scheduled_for = datetime.fromisoformat(self.payload["scheduled_for"])
+        created = queue_connection.execute(sql.SQL("""
+            SELECT * FROM {}.kappa_create_linkedin_publication_for_session(
+                %s,%s,%s,%s,%s,%s,%s,%s,%s
+            )
+        """).format(sql.Identifier(self.schema)), (
+            identity_core.hash_session_token(self.token), self.tenant_id,
+            uuid.UUID(self.client_post_id), content_hash, None,
+            self.payload["title"], self.payload["content"], scheduled_for,
+            approval_uuid,
+        )).fetchone()
+        self.assertTrue(created[2])
+
+        started = Event()
+        def retry_approval():
+            started.set()
+            with self.test_app.test_client() as client:
+                return client.post(
+                    "/api/v1/linkedin/publications/approvals",
+                    json=self.payload,
+                    headers=self.headers,
+                )
+
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(retry_approval)
+                self.assertTrue(started.wait(timeout=3))
+                deadline = time.monotonic() + 5
+                observed_lock_wait = False
+                while time.monotonic() < deadline:
+                    waiting = self.conn.execute("""
+                        SELECT 1 FROM pg_stat_activity
+                         WHERE state='active' AND wait_event_type='Lock'
+                           AND query LIKE '%kappa_create_linkedin_publication_approval_for_session%'
+                         LIMIT 1
+                    """).fetchone()
+                    if waiting:
+                        observed_lock_wait = True
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(observed_lock_wait, "retry must wait on the in-flight ticket consumption")
+                queue_connection.commit()
+                retried = future.result(timeout=10)
+            self.assertEqual(retried.status_code, 201)
+            self.assertEqual(retried.get_json()["approval_id"], approval_id)
+            self.assertEqual(
+                self.conn.execute(
+                    "SELECT count(*) FROM linkedin_publication_approvals WHERE client_post_id=%s AND content_hash=%s",
+                    (uuid.UUID(self.client_post_id), content_hash),
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0],
+                1,
+            )
+        finally:
+            queue_connection.rollback()
+            queue_connection.close()
 
     def test_concurrent_duplicate_requests_create_exactly_one_queue_row(self):
         barrier = Barrier(2)
