@@ -298,8 +298,8 @@ def _verify_worker_connection(conn, expected_login):
         """SELECT session_user::text,current_user::text,
                   login.rolcanlogin,login.rolinherit,login.rolsuper,
                   login.rolcreatedb,login.rolcreaterole,login.rolreplication,
-                  login.rolbypassrls,executor.rolcanlogin,executor.rolsuper,
-                  executor.rolcreatedb,executor.rolcreaterole,
+                  login.rolbypassrls,executor.rolcanlogin,executor.rolinherit,
+                  executor.rolsuper,executor.rolcreatedb,executor.rolcreaterole,
                   executor.rolreplication,executor.rolbypassrls,
                   membership.inherit_option,membership.set_option,membership.admin_option,
                   EXISTS (
@@ -309,6 +309,14 @@ def _verify_worker_connection(conn, expected_login):
                   EXISTS (
                       SELECT 1 FROM pg_catalog.pg_auth_members AS granted
                        WHERE granted.roleid=login.oid
+                  ),
+                  EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members AS extra
+                       WHERE extra.member=executor.oid
+                  ),
+                  EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members AS granted
+                       WHERE granted.roleid=executor.oid AND granted.member<>login.oid
                   )
              FROM pg_catalog.pg_roles AS login
              JOIN pg_catalog.pg_roles AS executor
@@ -325,9 +333,9 @@ def _verify_worker_connection(conn, expected_login):
     (
         session_login,current_role,login_can_login,login_inherit,login_super,
         login_createdb,login_createrole,login_replication,login_bypassrls,
-        executor_can_login,executor_super,executor_createdb,executor_createrole,
+        executor_can_login,executor_inherit,executor_super,executor_createdb,executor_createrole,
         executor_replication,executor_bypassrls,_inherit_option,set_option,admin_option,
-        has_extra_memberships,has_members_of_login,
+        has_extra_memberships,has_members_of_login,executor_has_memberships,executor_has_members,
     ) = row
     if (
         session_login != expected_login
@@ -338,7 +346,10 @@ def _verify_worker_connection(conn, expected_login):
         or has_extra_memberships is not False
         or has_members_of_login is not False
         or executor_can_login is not False
+        or executor_inherit is not False
         or any((executor_super,executor_createdb,executor_createrole,executor_replication,executor_bypassrls))
+        or executor_has_memberships is not False
+        or executor_has_members is not False
         or _inherit_option is not False
         or set_option is not True
         or admin_option is not False

@@ -94,10 +94,25 @@ USERINFO_URL = "https://api.linkedin.com/v2/userinfo"
 
 PUBLISHING_SCOPES = frozenset({"openid", "profile", "email", "w_member_social"})
 STATE_TTL_SECONDS = 600
-TICKET_TTL_SECONDS = 180
+TICKET_TTL_SECONDS = 600
 STATE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 TICKET_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MAX_PROVIDER_JSON_BYTES = 64 * 1024
+
+
+def _app_link_redirect(result, ticket=None):
+    values = {
+        "provider": "linkedin",
+        "purpose": "linkedin_publish",
+        "result": result,
+    }
+    if ticket is not None:
+        if not TICKET_PATTERN.fullmatch(ticket):
+            raise ValueError("Invalid LinkedIn completion ticket")
+        values["ticket"] = ticket
+    # OAuth completion material is placed only in the URL fragment. Browsers
+    # do not send fragments to the server or in Referer headers.
+    return redirect(APP_LINK_RETURN_URI + "#" + urllib.parse.urlencode(values), code=302)
 
 
 def _error(message, status):
@@ -282,7 +297,7 @@ def linkedin_oauth_callback():
     if not STATE_PATTERN.fullmatch(state):
         return _error("Estado OAuth ausente ou inválido.", 400)
     if request.args.get("error"):
-        return _error("A autorização LinkedIn foi recusada. Nenhuma conexão foi criada.", 400)
+        return _app_link_redirect("denied")
     if not code or len(code) > 4096:
         return _error("Código de autorização LinkedIn ausente ou inválido.", 400)
 
@@ -341,15 +356,7 @@ def linkedin_oauth_callback():
         if not completed:
             return _error("Não foi possível concluir a conexão LinkedIn.", 409)
 
-        # The ticket is carried only in the URL fragment. Fragments are not
-        # sent in HTTP requests or Referer headers, keeping the capability out
-        # of server access logs and intermediary request telemetry.
-        fragment = urllib.parse.urlencode({
-            "provider": "linkedin",
-            "result": "connected",
-            "ticket": ticket,
-        })
-        return redirect(APP_LINK_RETURN_URI + "#" + fragment, code=302)
+        return _app_link_redirect("connected", ticket)
     except Exception:
         return _error("Não foi possível validar e concluir a autorização LinkedIn. Nenhum token foi retornado ao aplicativo.", 502)
 

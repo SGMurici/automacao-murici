@@ -12,7 +12,7 @@ class BackendWorkflowConcurrencyContractTests(unittest.TestCase):
     def test_feature_branch_validation_runs_once_per_pull_request_update(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         match = re.search(
-            r"(?ms)^concurrency:\s*\n\s*group:\s*(.+?)\n\s*cancel-in-progress:\s*(\w+)",
+            r"(?ms)^concurrency:\s*\n(?:\s*#.*\n)*\s*group:\s*(.+?)\n\s*cancel-in-progress:\s*(\w+)",
             source,
         )
         self.assertIsNotNone(match, "workflow must define a concurrency group")

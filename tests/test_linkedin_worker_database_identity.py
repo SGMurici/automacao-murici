@@ -25,8 +25,8 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
             "kappa_linkedin_worker_login",
             "kappa_linkedin_publish_worker_executor",
             True, False, False, False, False, False, False,
-            False, False, False, False, False, False,
-            False, True, False, False, False,
+            False, False, False, False, False, False, False,
+            False, True, False, False, False, False, False,
         )
 
     def test_accepts_only_expected_login_set_to_dedicated_executor(self):
@@ -51,25 +51,30 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
-    def test_rejects_executor_that_can_login(self):
+    def test_rejects_executor_that_can_login_or_inherit(self):
         row = list(self._valid_row())
         row[9] = True
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
+        row = list(self._valid_row())
+        row[10] = True  # Executor must be NOINHERIT.
+        with self.assertRaisesRegex(RuntimeError, "least-privilege"):
+            worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
+
     def test_rejects_membership_that_inherits_or_lacks_set_or_has_admin(self):
         row = list(self._valid_row())
-        row[15] = True  # Membership must not inherit executor privileges before SET ROLE.
+        row[16] = True  # Membership must not inherit executor privileges before SET ROLE.
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
         row = list(self._valid_row())
-        row[16] = False
+        row[17] = False
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
         row = list(self._valid_row())
-        row[17] = True
+        row[18] = True
         with self.assertRaisesRegex(RuntimeError, "least-privilege"):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
@@ -80,7 +85,7 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
             worker._verify_worker_connection(_Cursor(tuple(row)), "kappa_linkedin_worker_login")
 
     def test_rejects_unexpected_role_memberships(self):
-        for index in (18, 19):
+        for index in (19, 20, 21, 22):
             with self.subTest(membership_index=index):
                 row = list(self._valid_row())
                 row[index] = True
