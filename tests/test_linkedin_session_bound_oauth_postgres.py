@@ -1428,7 +1428,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:dot-segment",
                      invalid_url,"Dot path segments are not valid post identifiers"),
                 )
-                state=self.conn.execute(sql.SQL(
+            state=self.conn.execute(sql.SQL(
                 "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
@@ -1453,7 +1453,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:untrusted-url",
                      invalid_url,"URL authority and path must be canonical LinkedIn post URL"),
                 )
-                state=self.conn.execute(sql.SQL(
+            state=self.conn.execute(sql.SQL(
                 "SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
