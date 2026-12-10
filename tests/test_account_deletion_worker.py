@@ -256,5 +256,42 @@ class PrimaryDeletionEvidenceGateTests(unittest.TestCase):
         self.assertEqual(len(conn.step_cursor.executed), 2)
 
 
+    def test_primary_purge_waits_for_linkedin_inflight_or_uncertain_publication(self):
+        external_steps = [
+            (system, "completed", "evidence-" + system)
+            for system in ("connected_providers", "app_storage", "backups", "legal_retention")
+        ]
+        for queue_state in ("processando", "incerto"):
+            with self.subTest(queue_state=queue_state):
+                conn = CoreGateConnection([
+                    ("user-1", "processing"),
+                    ("deletion_pending",),
+                    (True,),
+                    (True,),
+                ])
+                self.assertFalse(
+                    account_deletion_core.process_primary_database_deletion(conn, "request-1")
+                )
+                queries = [query for query, _ in conn.step_cursor.executed]
+                self.assertTrue(any("FOR UPDATE" in query and "app_users" in query for query in queries))
+                self.assertTrue(any("linkedin_publish_queue" in query and "status IN" in query for query in queries))
+                self.assertFalse(any("DELETE FROM app_users" in query for query in queries))
+
+    def test_primary_purge_requires_account_already_locked_for_deletion(self):
+        external_steps = [
+            (system, "completed", "evidence-" + system)
+            for system in ("connected_providers", "app_storage", "backups", "legal_retention")
+        ]
+        conn = CoreGateConnection([
+            ("user-1", "processing"),
+            ("active",),
+        ], all_rows=[external_steps])
+        with self.assertRaises(ValueError):
+            account_deletion_core.process_primary_database_deletion(conn, "request-1")
+        queries = [query for query, _ in conn.step_cursor.executed]
+        self.assertFalse(any("DELETE FROM app_users" in query for query in queries))
+
+
+
 if __name__ == "__main__":
     unittest.main()
