@@ -1602,6 +1602,89 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         ).format(s),(queue_id,)).fetchone()[0]
         self.assertIsNone(intent)
 
+    def test_account_deletion_waits_for_durable_linkedin_dispatch_intent(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','deletion-serialization-member','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Deletion serialization','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNotNone(token)
+
+        started=threading.Event()
+        finished=threading.Event()
+        thread_errors=[]
+        def request_deletion():
+            connection=psycopg.connect(DATABASE_URL)
+            try:
+                connection.execute("SET application_name='kappa_account_deletion_gate_test'")
+                started.set()
+                connection.execute(
+                    sql.SQL("UPDATE {}.app_users SET status='deletion_pending' WHERE id=%s").format(s),
+                    (self.user,),
+                )
+                connection.commit()
+            except Exception as error:
+                thread_errors.append(error)
+            finally:
+                finished.set()
+                connection.close()
+
+        thread=threading.Thread(target=request_deletion,daemon=True)
+        thread.start()
+        observed_lock_wait=False
+        activity=[]
+        try:
+            self.assertTrue(started.wait(timeout=3))
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                activity=self.conn.execute("""
+                    SELECT state,wait_event_type,pg_catalog.pg_blocking_pids(pid)
+                      FROM pg_catalog.pg_stat_activity
+                     WHERE application_name='kappa_account_deletion_gate_test'
+                     LIMIT 1
+                """).fetchall()
+                if any(row[0]=='active' and row[1]=='Lock' and row[2] for row in activity):
+                    observed_lock_wait=True
+                    break
+                if finished.is_set():
+                    break
+                time.sleep(0.05)
+        finally:
+            self.conn.commit()
+            thread.join(timeout=10)
+        self.assertTrue(
+            observed_lock_wait,
+            f"account deletion must wait for token-read dispatch intent; activity={activity}; finished={finished.is_set()}",
+        )
+        self.assertTrue(finished.is_set(), "account deletion status update did not finish after dispatch commit")
+        self.assertFalse(thread_errors, f"account deletion update failed: {thread_errors}")
+        intent=self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNotNone(intent)
+
     def test_revoked_session_cannot_start_linkedin_oauth(self):
         s=self.schema
         revoked_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest()
