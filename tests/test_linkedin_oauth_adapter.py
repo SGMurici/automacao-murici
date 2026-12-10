@@ -77,6 +77,23 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
                     "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
                 )
 
+    def test_callback_denial_returns_fragment_only_app_link_without_ticket(self):
+        state = "S" * 48
+        response = self.client.get(
+            "/api/v1/linkedin/oauth/callback?state=" + state + "&error=access_denied"
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        location = response.headers["Location"]
+        self.assertEqual(location.split("#", 1)[0], linkedin_oauth.APP_LINK_RETURN_URI)
+        self.assertNotIn("?", location)
+        values = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
+        self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["purpose"], ["linkedin_publish"])
+        self.assertEqual(values["result"], ["denied"])
+        self.assertNotIn("ticket", values)
+        self.assertNotIn("access_denied", location)
+
     def test_callback_error_responses_set_no_referrer_policy(self):
         responses = (
             self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code"),
@@ -116,6 +133,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         fragment = location.split("#", 1)[1]
         values = urllib.parse.parse_qs(fragment, strict_parsing=True)
         self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["purpose"], ["linkedin_publish"])
         self.assertEqual(values["result"], ["connected"])
         self.assertEqual(values["ticket"], ["a" * 64])
         completion_cursor = connections[1].cursor.return_value.__enter__.return_value
@@ -123,7 +141,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         sql_statement, sql_parameters = completion_cursor.execute.call_args.args
         self.assertIn("kappa_complete_linkedin_oauth_for_state", sql_statement)
         self.assertEqual(sql_parameters[-1], linkedin_oauth.TICKET_TTL_SECONDS)
-        self.assertEqual(linkedin_oauth.TICKET_TTL_SECONDS, 180)
+        self.assertEqual(linkedin_oauth.TICKET_TTL_SECONDS, 600)
         self.assertNotIn("access_token", response.get_data(as_text=True))
 
 
