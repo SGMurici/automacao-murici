@@ -287,7 +287,7 @@ BEGIN
            OR EXISTS (
                 SELECT 1 FROM pg_catalog.pg_proc p
                 CROSS JOIN LATERAL pg_catalog.aclexplode(
-                    COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+                    COALESCE(p.proacl,pg_catalog.acldefault('f'::pg_catalog."char",p.proowner))
                 ) acl
                 WHERE p.oid=f AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
            )

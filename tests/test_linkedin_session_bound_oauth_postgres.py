@@ -384,7 +384,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     SELECT 1
                       FROM pg_proc p
                       CROSS JOIN LATERAL aclexplode(
-                          COALESCE(p.proacl,acldefault('f',p.proowner))
+                          COALESCE(p.proacl,acldefault('f'::pg_catalog."char",p.proowner))
                       ) acl
                      WHERE p.oid=%s::regprocedure
                        AND acl.grantee=0
@@ -664,7 +664,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             self.assertFalse(self.conn.execute("""
                 SELECT EXISTS (
                     SELECT 1 FROM pg_proc p
-                    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl
+                    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f'::pg_catalog."char",p.proowner))) acl
                     WHERE p.oid=%s::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
                 )
             """,(function_name,)).fetchone()[0])
@@ -684,7 +684,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertFalse(self.conn.execute("""
             SELECT EXISTS (
                 SELECT 1 FROM pg_proc p
-                CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl
+                CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f'::pg_catalog."char",p.proowner))) acl
                 WHERE p.oid=%s::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
             )
         """,(legacy_signature,)).fetchone()[0])

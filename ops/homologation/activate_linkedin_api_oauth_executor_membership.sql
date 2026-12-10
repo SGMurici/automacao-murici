@@ -122,7 +122,7 @@ BEGIN
             SELECT 1
               FROM pg_catalog.pg_proc AS p
               CROSS JOIN LATERAL pg_catalog.aclexplode(
-                  COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+                  COALESCE(p.proacl,pg_catalog.acldefault('f'::pg_catalog."char",p.proowner))
               ) AS acl
              WHERE p.oid=v_function
                AND acl.privilege_type='EXECUTE'
