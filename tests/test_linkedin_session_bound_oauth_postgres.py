@@ -22,6 +22,7 @@ LEASE_RECOVERY_MIGRATION = ROOT / "migrations" / "0055_linkedin_pre_dispatch_lea
 UNCERTAIN_INTENT_MIGRATION = ROOT / "migrations" / "0056_linkedin_uncertain_requires_dispatch_intent.sql"
 APPROVAL_MIGRATION = ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql"
 WORKER_APPROVAL_MIGRATION = ROOT / "migrations" / "0058_linkedin_worker_requires_server_approval.sql"
+ACCOUNT_STATE_MIGRATION = ROOT / "migrations" / "0059_linkedin_dispatch_requires_active_account.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -70,13 +71,15 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         s = cls.schema
         cls.conn.execute(sql.SQL("""
             CREATE TABLE {}.app_users (
-                id uuid PRIMARY KEY, status text NOT NULL, deleted_at timestamptz
+                id uuid PRIMARY KEY, status text NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT NOW(), deleted_at timestamptz
             );
             CREATE TABLE {}.tenants (id uuid PRIMARY KEY);
             CREATE TABLE {}.tenant_memberships (
                 tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
                 user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
                 role varchar(20) NOT NULL, status text NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT NOW(),
                 PRIMARY KEY (tenant_id,user_id)
             );
             CREATE TABLE {}.auth_sessions (
@@ -235,6 +238,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         worker_approval_migration = worker_approval_migration.replace("public.", f'"{cls.schema_name}".')
         worker_approval_migration = worker_approval_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(worker_approval_migration, prepare=False)
+        account_state_migration = ACCOUNT_STATE_MIGRATION.read_text(encoding="utf-8")
+        account_state_migration = account_state_migration.replace("public.", f'"{cls.schema_name}".')
+        account_state_migration = account_state_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(account_state_migration, prepare=False)
         # Existing worker tests insert queue rows directly. This fixture trigger
         # marks those rows as synthetic, already-approved test data. Individual
         # legacy/bypass tests set the explicit skip flag to preserve NULL tickets.
