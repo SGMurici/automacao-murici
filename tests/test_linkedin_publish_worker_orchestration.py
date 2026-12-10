@@ -48,14 +48,14 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         }
 
     def _base_patches(self):
-        return (
+        return [
             patch.object(worker.capabilities, "recover_expired_leases"),
             patch.object(worker.capabilities, "claim_one", return_value=self.delivery),
             patch.object(worker.capabilities, "read_token", return_value=self.token_data),
             patch.object(worker.capabilities, "mark_uncertain", return_value=True),
             patch.object(worker.capabilities, "retry", return_value=True),
             patch.object(worker.capabilities, "finalize_success", return_value=True),
-        )
+        ]
 
     def test_ambiguous_provider_outcome_is_quarantined_without_retry(self):
         patches = self._base_patches()
