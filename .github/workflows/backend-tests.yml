@@ -25,6 +25,7 @@ jobs:
   python-tests:
     name: Backend regression tests (PostgreSQL ${{ matrix.postgres_version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -60,5 +61,27 @@ jobs:
           pip install -r requirements.txt
       - name: Compile application
         run: python -m py_compile app.py
-      - name: Run regression and PostgreSQL integration tests
-        run: python -m unittest discover -s tests -v
+      - name: Run regression and PostgreSQL integration tests with stack diagnostics
+        timeout-minutes: 8
+        run: |
+          python - <<'PY'
+          import faulthandler
+          import runpy
+          import sys
+
+          faulthandler.enable()
+          faulthandler.dump_traceback_later(60, repeat=True)
+          sys.argv = ["unittest", "discover", "-s", "tests", "-v"]
+          runpy.run_module("unittest.__main__", run_name="__main__")
+          PY
+      - name: Collect PostgreSQL diagnostics
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: |
+          echo "=== Docker containers ==="
+          docker ps -a --no-trunc
+          for container_id in $(docker ps -aq --filter "ancestor=postgres:${{ matrix.postgres_version }}"); do
+            echo "=== PostgreSQL container: ${container_id} ==="
+            docker inspect --format '{{json .State.Health}}' "${container_id}" || true
+            docker logs --tail 300 "${container_id}" 2>&1 || true
+          done
