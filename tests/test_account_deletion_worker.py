@@ -197,8 +197,9 @@ class DeletionStepEvidenceTests(unittest.TestCase):
 
 
 class CoreGateCursor:
-    def __init__(self, rows):
-        self.rows = list(rows)
+    def __init__(self, one_rows=None, all_rows=None):
+        self.one_rows = list(one_rows or [])
+        self.all_rows = list(all_rows or [])
         self.executed = []
 
     def __enter__(self):
@@ -211,17 +212,15 @@ class CoreGateCursor:
         self.executed.append((query, params))
 
     def fetchone(self):
-        return self.rows.pop(0) if self.rows else None
+        return self.one_rows.pop(0) if self.one_rows else None
 
     def fetchall(self):
-        rows = self.rows
-        self.rows = []
-        return rows
+        return self.all_rows.pop(0) if self.all_rows else []
 
 
 class CoreGateConnection:
-    def __init__(self, rows):
-        self.step_cursor = CoreGateCursor(rows)
+    def __init__(self, one_rows=None, all_rows=None):
+        self.step_cursor = CoreGateCursor(one_rows, all_rows)
 
     def cursor(self):
         return self.step_cursor
@@ -229,13 +228,15 @@ class CoreGateConnection:
 
 class PrimaryDeletionEvidenceGateTests(unittest.TestCase):
     def test_primary_purge_refuses_external_steps_without_evidence(self):
-        conn = CoreGateConnection([
-            ("user-1", "processing"),
-            ("connected_providers", "completed", "provider-revoke-1"),
-            ("app_storage", "completed", "device-purge-1"),
-            ("backups", "completed", None),
-            ("legal_retention", "not_applicable", "retention-review-1"),
-        ])
+        conn = CoreGateConnection(
+            one_rows=[("user-1", "processing")],
+            all_rows=[[
+                ("connected_providers", "completed", "provider-revoke-1"),
+                ("app_storage", "completed", "device-purge-1"),
+                ("backups", "completed", None),
+                ("legal_retention", "not_applicable", "retention-review-1"),
+            ]],
+        )
         self.assertFalse(
             account_deletion_core.process_primary_database_deletion(conn, "request-1")
         )
@@ -243,13 +244,15 @@ class PrimaryDeletionEvidenceGateTests(unittest.TestCase):
         self.assertIn("evidence_reference", conn.step_cursor.executed[1][0])
 
     def test_primary_purge_refuses_blank_evidence(self):
-        conn = CoreGateConnection([
-            ("user-1", "processing"),
-            ("connected_providers", "completed", "provider-revoke-1"),
-            ("app_storage", "completed", "device-purge-1"),
-            ("backups", "completed", "   "),
-            ("legal_retention", "not_applicable", "retention-review-1"),
-        ])
+        conn = CoreGateConnection(
+            one_rows=[("user-1", "processing")],
+            all_rows=[[
+                ("connected_providers", "completed", "provider-revoke-1"),
+                ("app_storage", "completed", "device-purge-1"),
+                ("backups", "completed", "   "),
+                ("legal_retention", "not_applicable", "retention-review-1"),
+            ]],
+        )
         self.assertFalse(
             account_deletion_core.process_primary_database_deletion(conn, "request-1")
         )
@@ -263,12 +266,13 @@ class PrimaryDeletionEvidenceGateTests(unittest.TestCase):
         ]
         for queue_state in ("processando", "incerto"):
             with self.subTest(queue_state=queue_state):
-                conn = CoreGateConnection([
-                    ("user-1", "processing"),
-                    ("deletion_pending",),
-                    (True,),
-                    (True,),
-                ])
+                conn = CoreGateConnection(
+                    one_rows=[("user-1", "processing"), ("deletion_pending",), (True,), (True,)],
+                    all_rows=[[
+                        (system, "completed", "evidence-" + system)
+                        for system in ("connected_providers", "app_storage", "backups", "legal_retention")
+                    ]],
+                )
                 self.assertFalse(
                     account_deletion_core.process_primary_database_deletion(conn, "request-1")
                 )
@@ -282,10 +286,10 @@ class PrimaryDeletionEvidenceGateTests(unittest.TestCase):
             (system, "completed", "evidence-" + system)
             for system in ("connected_providers", "app_storage", "backups", "legal_retention")
         ]
-        conn = CoreGateConnection([
-            ("user-1", "processing"),
-            ("active",),
-        ], all_rows=[external_steps])
+        conn = CoreGateConnection(
+            one_rows=[("user-1", "processing"), ("active",)],
+            all_rows=[external_steps],
+        )
         with self.assertRaises(ValueError):
             account_deletion_core.process_primary_database_deletion(conn, "request-1")
         queries = [query for query, _ in conn.step_cursor.executed]
