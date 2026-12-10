@@ -292,6 +292,24 @@ The generic worker exception path reports `recovery_pending` when the guarded un
 The publication creation route now bounds optional `post_number` to PostgreSQL's signed 32-bit integer range (1–2,147,483,647), while continuing to reject booleans, strings, zero and negative values. This converts oversized client input into a deterministic HTTP 400 instead of allowing a database integer-overflow exception to surface as a generic server error. Route integration coverage checks invalid values and the maximum accepted boundary.
 
 
+
+
+### Account deletion and LinkedIn dispatch serialization — 10/12/2026
+
+A lifecycle review identified that the account-deletion endpoint immediately marks the user `deletion_pending` and revokes sessions, but previously the background publisher did not independently check that account state before claiming or reading a LinkedIn token.
+
+Migration `0059_linkedin_dispatch_requires_active_account.sql` closes that gap:
+
+- Worker claim requires `app_users.status='active'`, `deleted_at IS NULL`, and an active tenant membership.
+- Token read takes row-share locks on the same user and membership rows before locking the LinkedIn connection and writing the durable `dispatch_intent_at`. The account-deletion request/purge takes an exclusive lock on the user row, establishing a deterministic order: deletion first means no token is returned; token-read first means the purge sees the durable in-flight state.
+- The primary account-deletion purge locks the account row and checks the user's LinkedIn queue. A processing row with durable dispatch intent or any `incerto` row blocks physical deletion until the provider outcome is reconciled. A pre-dispatch lease can be removed safely because the account lock prevents it from obtaining token material.
+- The capability owner receives only the `updated_at` column UPDATE privileges needed for PostgreSQL row locks on `app_users` and `tenant_memberships`; the web and worker executors receive no direct identity-table grants.
+- The account-deletion workflow still requires evidence for provider, app-storage, backup and legal-retention steps before primary-database purge. The account-deletion receipt remains with `user_id=NULL`; shared tenants are preserved for their remaining members.
+
+The PostgreSQL harness now applies migrations 0050–0059. Run 1727 (`48654744599`) validated the exact HEAD `2d02c1caa7f7b9ff5424704967a4e1462f383bb8`: 620 tests passed on PostgreSQL 16 and 620 on PostgreSQL 18.7. This does not authorize a shared migration, OAuth activation, worker deployment or publication.
+
+The earlier `ON DELETE CASCADE` references in migrations 0051 and 0057 are intentional parts of the final user-data purge after all external deletion gates are evidenced; they are not an automatic response to merely requesting account deletion. The request first locks access and revokes sessions. The cascades occur only when the gated primary-database purge physically deletes the user.
+
 ### Server-side approval implementation status ? 10/12/2026
 
 - Backend PR #66 HEAD: `0b84ad7639159bf0e69a79b802a0a232e3380ede` (Draft). Android PR #40 HEAD: `27ab90858d560f9fed65979a3bce33d1a20927c5` (Draft).
