@@ -110,6 +110,13 @@ BEGIN
                 SELECT 1 FROM information_schema.column_privileges cp
                  WHERE cp.grantee = expected.role_name
            )
+           OR EXISTS (
+                SELECT 1
+                  FROM pg_catalog.pg_default_acl d
+                  CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) acl
+                 WHERE d.defaclrole = actual.oid
+                    OR acl.grantee = actual.oid
+           )
         THEN
             RAISE EXCEPTION 'runtime login role % violates the no-secret/no-membership/no-direct-grant contract', expected.role_name;
         END IF;
