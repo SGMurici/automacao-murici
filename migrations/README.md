@@ -271,8 +271,9 @@ These migrations are a forward-only implementation sequence for the customer-own
 - `0054_linkedin_publication_uncertain_reconciliation.sql`: append-only manual resolution audit and session-bound terminal reconciliation.
 - `0055_linkedin_pre_dispatch_lease_recovery.sql`: expired leases before dispatch intent are safely requeued with the unstarted claim attempt refunded; leases after dispatch intent remain `incerto` and require reconciliation.
 - `0056_linkedin_uncertain_requires_dispatch_intent.sql`: the worker uncertainty capability can quarantine a live lease only when `dispatch_intent_at` is already durable, leaving pre-dispatch failures eligible for safe lease recovery.
+- `0059_linkedin_dispatch_requires_active_account.sql`: claim and token-read capabilities require an active account and active tenant membership. Token read locks those identity rows before recording dispatch intent, serializing against account deletion. The primary deletion worker locks the same account row and refuses to purge while a LinkedIn publication is processing or has an uncertain provider outcome.
 
-The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgres.py` applies 0050–0056 in order. Run the complete backend regression workflow on PostgreSQL 16 and 18.7 before considering the Draft PR for review. Do not glob-apply these files or infer that a source migration is already installed on any Neon branch.
+The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgres.py` applies 0050–0059 in order. Run the complete backend regression workflow on PostgreSQL 16 and 18.7 before considering the Draft PR for review. Do not glob-apply these files or infer that a source migration is already installed on any Neon branch.
 
 
 ## LinkedIn server-side editorial approval gate (Draft ? 10/12/2026)
