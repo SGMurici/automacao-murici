@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APPROVAL = (ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql").read_text(encoding="utf-8")
 WORKER = (ROOT / "migrations" / "0058_linkedin_worker_requires_server_approval.sql").read_text(encoding="utf-8")
+ACCOUNT_STATE = (ROOT / "migrations" / "0059_linkedin_dispatch_requires_active_account.sql").read_text(encoding="utf-8")
 API = (ROOT / "linkedin_publications_api.py").read_text(encoding="utf-8")
 ACTIVATION = (ROOT / "ops" / "homologation" / "activate_linkedin_api_oauth_executor_membership.sql").read_text(encoding="utf-8")
 
@@ -42,6 +43,18 @@ class LinkedInServerSideApprovalContractTests(unittest.TestCase):
         self.assertIn("a.consumed_at IS NOT NULL", claim)
         self.assertIn("a.revoked_at IS NULL", claim)
         self.assertIn("q.approval_id IS NOT NULL", claim)
+
+    def test_worker_dispatch_is_blocked_during_account_deletion_or_inactive_membership(self):
+        claim = ACCOUNT_STATE.split("CREATE OR REPLACE FUNCTION public.kappa_claim_linkedin_publication_for_worker", 1)[1]
+        token_read = ACCOUNT_STATE.split("CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1)[1]
+        self.assertIn("u.status='active'", claim)
+        self.assertIn("u.deleted_at IS NULL", claim)
+        self.assertIn("m.status='active'", claim)
+        self.assertIn("u.status='active'", token_read)
+        self.assertIn("FOR SHARE OF u,m", token_read)
+        self.assertIn("dispatch_intent_at=pg_catalog.clock_timestamp()", token_read)
+        self.assertIn("GRANT UPDATE (updated_at) ON public.app_users", ACCOUNT_STATE)
+        self.assertIn("GRANT UPDATE (updated_at) ON public.tenant_memberships", ACCOUNT_STATE)
 
     def test_http_api_computes_hash_and_requires_server_ticket_for_enqueue(self):
         self.assertIn("/api/v1/linkedin/publications/approvals", API)
