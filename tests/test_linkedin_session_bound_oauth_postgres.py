@@ -731,11 +731,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNotNone(connection_id)
         # Completion tickets are one-time capabilities. A retry/replay from
         # the same authenticated session must not return the connection again.
-        replayed = self._as_executor(
-            sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
-            (self.session_hash,self.tenant,self.ticket_hash),
-        )
-        self.assertIsNone(replayed)
+        with self.assertRaises(psycopg.Error):
+            self._as_executor(
+                sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
+                (self.session_hash,self.tenant,self.ticket_hash),
+            )
 
         status = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_read_linkedin_connection_status_for_session(%s,%s)").format(s),
