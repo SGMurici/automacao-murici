@@ -202,6 +202,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             "post_number": None,
             "title": "Post de teste",
             "content": "Texto de publicação textual para validar a fila.",
+            "visibility": "PUBLIC",
             "scheduled_for": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
         }
         self.headers = {
@@ -223,6 +224,31 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
     def tearDown(self):
         self.conn.rollback()
         self.conn.close()
+
+    def test_approval_requires_explicit_public_visibility(self):
+        for invalid_visibility in (None, "CONNECTIONS", ""):
+            payload = dict(self.payload)
+            if invalid_visibility is None:
+                payload.pop("visibility", None)
+            else:
+                payload["visibility"] = invalid_visibility
+            response = self.client.post(
+                "/api/v1/linkedin/publications/approvals", json=payload, headers=self.headers
+            )
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_publication_approvals").fetchone()[0], 0)
+
+    def test_approval_ticket_is_bound_to_explicit_visibility(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals", json=self.payload, headers=self.headers
+        )
+        self.assertEqual(approval.status_code, 201)
+        changed = dict(self.payload, visibility="CONNECTIONS", approval_id=approval.get_json()["approval_id"])
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=changed, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0], 0)
 
     def test_create_rejects_missing_server_approval_ticket(self):
         response = self.client.post(

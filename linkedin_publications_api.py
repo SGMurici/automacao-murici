@@ -76,6 +76,9 @@ def create_linkedin_publications_blueprint(
         title = data.get("title")
         content = data.get("content")
         post_number = data.get("post_number")
+        visibility = data.get("visibility")
+        if visibility != "PUBLIC":
+            return jsonify({"status": "erro", "mensagem": "Confirme explicitamente a visibilidade p?blica da publica??o."}), 400
         if title is not None and (not isinstance(title, str) or len(title.strip()) > 180):
             return jsonify({"status": "erro", "mensagem": "T?tulo inv?lido; limite de 180 caracteres."}), 400
         if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
@@ -91,7 +94,8 @@ def create_linkedin_publications_blueprint(
         normalized_title = title.strip() if isinstance(title, str) else None
         normalized_content = content.strip()
         canonical_payload = {"post_number": post_number, "title": normalized_title,
-                             "content": normalized_content, "scheduled_for": scheduled_datetime.isoformat()}
+                             "content": normalized_content, "visibility": visibility,
+                             "scheduled_for": scheduled_datetime.isoformat()}
         content_hash = hashlib.sha256(json.dumps(canonical_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         try:
             token_hash = identity_core.hash_session_token(token)
@@ -145,6 +149,9 @@ def create_linkedin_publications_blueprint(
         title = data.get("title")
         content = data.get("content")
         post_number = data.get("post_number")
+        visibility = data.get("visibility")
+        if visibility != "PUBLIC":
+            return jsonify({"status": "erro", "mensagem": "Confirme explicitamente a visibilidade p?blica da publica??o."}), 400
         if title is not None and (not isinstance(title, str) or len(title.strip()) > 180):
             return jsonify({"status": "erro", "mensagem": "Título inválido; limite de 180 caracteres."}), 400
         if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
@@ -171,6 +178,7 @@ def create_linkedin_publications_blueprint(
             "post_number": post_number,
             "title": normalized_title,
             "content": normalized_content,
+            "visibility": visibility,
             "scheduled_for": scheduled_datetime.isoformat(),
         }
         content_hash = hashlib.sha256(
