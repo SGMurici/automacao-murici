@@ -32,7 +32,8 @@ class LocalFirstCalendarTests(unittest.TestCase):
         self.assertNotIn("calendar.readonly", source)
 
     def test_gmail_monitor_is_in_backend_unit_suite_without_live_job(self):
-        self.assertIn("python -m unittest discover -s tests -v", WORKFLOW_SOURCE)
+        self.assertIn('runpy.run_module("unittest.__main__", run_name="__main__")', WORKFLOW_SOURCE)
+        self.assertIn('"discover", "-s", "tests", "-v"', WORKFLOW_SOURCE)
         self.assertIn('/internal/gmail/triage/run', APP_SOURCE)
         self.assertNotIn("gmail-readonly-triage:", WORKFLOW_SOURCE)
         self.assertNotIn("/google-calendar/check", WORKFLOW_SOURCE)
