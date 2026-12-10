@@ -38,7 +38,12 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.schema = "gmail_capability_" + uuid.uuid4().hex
-        cls.conn = psycopg.connect(DATABASE_URL)
+        cls.conn = psycopg.connect(
+            DATABASE_URL, application_name="kappa_gmail_oauth_capability_setup"
+        )
+        # Keep role-catalog setup fail-fast in CI and expose lock contention.
+        cls.conn.execute("SET statement_timeout = '30s'")
+        cls.conn.execute("SET lock_timeout = '10s'")
         cls.owner_role = "kappa_oauth_capability_owner"
         cls.executor_role = "kappa_api_oauth_executor"
 
