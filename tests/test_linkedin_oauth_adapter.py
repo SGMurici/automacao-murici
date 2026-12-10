@@ -85,6 +85,23 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         for response in responses:
             self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
 
+    def test_callback_denial_returns_fragment_only_app_link_without_ticket(self):
+        state = "S" * 48
+        response = self.client.get(
+            "/api/v1/linkedin/oauth/callback?state=" + state + "&error=access_denied"
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        location = response.headers["Location"]
+        self.assertEqual(location.split("#", 1)[0], linkedin_oauth.APP_LINK_RETURN_URI)
+        self.assertNotIn("?", location)
+        values = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
+        self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["purpose"], ["linkedin_publish"])
+        self.assertEqual(values["result"], ["denied"])
+        self.assertNotIn("ticket", values)
+        self.assertNotIn("access_denied", location)
+
     @patch.dict(os.environ, {
         "LINKEDIN_CLIENT_ID": "client-id",
         "LINKEDIN_CLIENT_SECRET": "client-secret",
@@ -113,6 +130,11 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertNotIn("?", location)
         self.assertNotIn("valid-code", location)
         self.assertNotIn("opaque-token", location)
+        values = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
+        self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["purpose"], ["linkedin_publish"])
+        self.assertEqual(values["result"], ["connected"])
+        self.assertEqual(values["ticket"], ["a" * 64])
         fragment = location.split("#", 1)[1]
         values = urllib.parse.parse_qs(fragment, strict_parsing=True)
         self.assertEqual(values["provider"], ["linkedin"])
