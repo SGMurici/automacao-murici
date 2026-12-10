@@ -389,6 +389,12 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             approval_uuid,
         )).fetchone()
         self.assertTrue(created[2])
+        self.assertFalse(queue_connection.autocommit)
+        consumed_at = queue_connection.execute(
+            "SELECT consumed_at FROM linkedin_publication_approvals WHERE approval_id=%s",
+            (approval_uuid,),
+        ).fetchone()[0]
+        self.assertIsNotNone(consumed_at)
 
         started = Event()
         def retry_approval():
@@ -407,17 +413,22 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 deadline = time.monotonic() + 10
                 observed_lock_wait = False
                 while time.monotonic() < deadline:
-                    waiting = self.conn.execute("""
-                        SELECT 1 FROM pg_stat_activity
+                    activity = self.conn.execute("""
+                        SELECT state,wait_event_type,wait_event,query,
+                               pg_catalog.pg_blocking_pids(pid)
+                          FROM pg_stat_activity
                          WHERE application_name='kappa_linkedin_api_test'
-                           AND state='active' AND wait_event_type='Lock'
-                         LIMIT 1
-                    """).fetchone()
-                    if waiting:
+                         ORDER BY backend_start DESC
+                         LIMIT 3
+                    """).fetchall()
+                    if any(row[0] == 'active' and row[1] == 'Lock' and row[4] for row in activity):
                         observed_lock_wait = True
                         break
                     time.sleep(0.05)
-                self.assertTrue(observed_lock_wait, "retry must wait on the in-flight ticket consumption")
+                self.assertTrue(
+                    observed_lock_wait,
+                    f"retry must wait on the in-flight ticket consumption; activity={activity}; future_done={future.done()}",
+                )
                 queue_connection.commit()
                 retried = future.result(timeout=10)
             self.assertEqual(retried.status_code, 201)
