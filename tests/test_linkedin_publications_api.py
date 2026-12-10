@@ -390,6 +390,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         )).fetchone()
         self.assertTrue(created[2])
         self.assertFalse(queue_connection.autocommit)
+        queue_connection.execute("RESET ROLE")
         consumed_at = queue_connection.execute(
             "SELECT consumed_at FROM linkedin_publication_approvals WHERE approval_id=%s",
             (approval_uuid,),
