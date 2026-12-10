@@ -170,7 +170,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
             LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
             BEGIN
-                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{{64}}$'
                    OR p_tenant_id IS NULL THEN RETURN; END IF;
                 RETURN QUERY
                 SELECT a.user_id,m.tenant_id,m.role
