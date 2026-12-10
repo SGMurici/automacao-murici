@@ -1105,7 +1105,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:dot-segment",
                      invalid_url,"Dot path segments are not valid post identifiers"),
                 )
-                state=self.conn.execute(sql.SQL(
+            state=self.conn.execute(sql.SQL(
                 "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
