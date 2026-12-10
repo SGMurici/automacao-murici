@@ -1519,6 +1519,89 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertIsNone(claimed)
 
+    def test_worker_does_not_claim_for_deletion_pending_or_inactive_membership(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','deletion-pending-member','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Deletion gate','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.app_users SET status='deletion_pending' WHERE id=%s"
+        ).format(s),(self.user,))
+        pending_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(pending_claim)
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.app_users SET status='active' WHERE id=%s"
+        ).format(s),(self.user,))
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.tenant_memberships SET status='suspended' WHERE tenant_id=%s AND user_id=%s"
+        ).format(s),(self.tenant,self.user))
+        suspended_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(suspended_claim)
+        state=self.conn.execute(sql.SQL(
+            "SELECT status,attempts FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state,("agendado",0))
+
+    def test_worker_token_read_refuses_account_deletion_after_claim(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','deletion-race-member','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Deletion race','Approved text content',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed[0],queue_id)
+
+        self.conn.execute(sql.SQL(
+            "UPDATE {}.app_users SET status='deletion_pending' WHERE id=%s"
+        ).format(s),(self.user,))
+        token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNone(token)
+        intent=self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNone(intent)
+
     def test_revoked_session_cannot_start_linkedin_oauth(self):
         s=self.schema
         revoked_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest()
