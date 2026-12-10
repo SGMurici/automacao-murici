@@ -1,5 +1,5 @@
 -- LinkedIn API OAuth executor membership — HOMOLOGATION ONLY.
--- Apply only after migrations 0050–0052 and capability-role provisioning
+-- Apply only after migrations 0050-0058 and capability-role provisioning
 -- have been reviewed and applied to a disposable homologation database.
 --
 -- This grants the web runtime only the NOLOGIN OAuth/API executor role.
@@ -33,7 +33,8 @@ DECLARE
         'public.kappa_consume_linkedin_oauth_ticket_for_session(text,uuid,text)'::regprocedure,
         'public.kappa_read_linkedin_connection_status_for_session(text,uuid)'::regprocedure,
         'public.kappa_revoke_linkedin_connection_for_session(text,uuid,uuid)'::regprocedure,
-        'public.kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz)'::regprocedure,
+        'public.kappa_create_linkedin_publication_approval_for_session(text,uuid,uuid,text)'::regprocedure,
+        'public.kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz,uuid)'::regprocedure,
         'public.kappa_list_linkedin_publications_for_session(text,uuid,integer)'::regprocedure
     ];
 BEGIN
@@ -132,7 +133,7 @@ BEGIN
     END LOOP;
 
     -- The runtime must receive capabilities only through SECURITY DEFINER
-    -- functions, never direct access to customer queue or OAuth token tables.
+    -- functions, never direct access to queue, approval, or OAuth token tables.
     IF pg_catalog.to_regclass('public.linkedin_publish_queue') IS NOT NULL THEN
         IF pg_catalog.has_table_privilege(
                'kappa_web_runtime_login','public.linkedin_publish_queue','SELECT')
@@ -144,6 +145,19 @@ BEGIN
                'kappa_web_runtime_login','public.linkedin_publish_queue','DELETE')
         THEN
             RAISE EXCEPTION 'Web runtime has direct LinkedIn queue privileges';
+        END IF;
+    END IF;
+    IF pg_catalog.to_regclass('public.linkedin_publication_approvals') IS NOT NULL THEN
+        IF pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publication_approvals','SELECT')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publication_approvals','INSERT')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publication_approvals','UPDATE')
+           OR pg_catalog.has_table_privilege(
+               'kappa_web_runtime_login','public.linkedin_publication_approvals','DELETE')
+        THEN
+            RAISE EXCEPTION 'Web runtime has direct LinkedIn approval-table privileges';
         END IF;
     END IF;
     IF pg_catalog.to_regclass('public.external_connections') IS NOT NULL THEN
@@ -168,7 +182,7 @@ BEGIN
           JOIN pg_catalog.pg_class AS c ON c.oid=a.attrelid
           JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
          WHERE n.nspname='public'
-           AND c.relname IN ('linkedin_publish_queue','external_connections')
+           AND c.relname IN ('linkedin_publish_queue','linkedin_publication_approvals','external_connections')
            AND a.attnum>0 AND NOT a.attisdropped
            AND (
                pg_catalog.has_column_privilege(
@@ -181,7 +195,7 @@ BEGIN
                    'kappa_web_runtime_login',c.oid,a.attnum,'REFERENCES')
            )
     ) THEN
-        RAISE EXCEPTION 'Web runtime has direct LinkedIn queue or token column privileges';
+        RAISE EXCEPTION 'Web runtime has direct LinkedIn queue, approval, or token column privileges';
     END IF;
     IF pg_catalog.to_regclass('public.linkedin_publish_queue_id_seq') IS NOT NULL
        AND (

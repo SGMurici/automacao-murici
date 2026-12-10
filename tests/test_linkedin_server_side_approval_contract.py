@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APPROVAL = (ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql").read_text(encoding="utf-8")
 WORKER = (ROOT / "migrations" / "0058_linkedin_worker_requires_server_approval.sql").read_text(encoding="utf-8")
 API = (ROOT / "linkedin_publications_api.py").read_text(encoding="utf-8")
+ACTIVATION = (ROOT / "ops" / "homologation" / "activate_linkedin_api_oauth_executor_membership.sql").read_text(encoding="utf-8")
 
 
 class LinkedInServerSideApprovalContractTests(unittest.TestCase):
@@ -47,6 +48,14 @@ class LinkedInServerSideApprovalContractTests(unittest.TestCase):
         self.assertIn("kappa_create_linkedin_publication_approval_for_session", API)
         self.assertIn('approval_id = str(uuid.UUID(str(data.get(\"approval_id\", \"\"))))', API)
         self.assertIn("kappa_create_linkedin_publication_for_session(%s,%s,%s,%s,%s,%s,%s,%s,%s)", API)
+
+    def test_homologation_activation_requires_ticketed_capabilities_and_protects_approval_ledger(self):
+        self.assertIn("kappa_create_linkedin_publication_approval_for_session(text,uuid,uuid,text)", ACTIVATION)
+        self.assertIn("kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz,uuid)", ACTIVATION)
+        self.assertNotIn("kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz)'::regprocedure", ACTIVATION)
+        self.assertIn("public.linkedin_publication_approvals", ACTIVATION)
+        self.assertIn("'linkedin_publish_queue','linkedin_publication_approvals','external_connections'", ACTIVATION)
+        self.assertIn("direct LinkedIn approval-table privileges", ACTIVATION)
 
 
 if __name__ == "__main__":

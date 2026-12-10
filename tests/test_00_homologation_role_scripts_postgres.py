@@ -52,7 +52,8 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "kappa_consume_linkedin_oauth_ticket_for_session(text,uuid,text)",
             "kappa_read_linkedin_connection_status_for_session(text,uuid)",
             "kappa_revoke_linkedin_connection_for_session(text,uuid,uuid)",
-            "kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz)",
+            "kappa_create_linkedin_publication_approval_for_session(text,uuid,uuid,text)",
+            "kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz,uuid)",
             "kappa_list_linkedin_publications_for_session(text,uuid,integer)",
         )
         for signature in signatures:
@@ -348,6 +349,52 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_schema_create")
             self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_schema_create")
 
+    def test_linkedin_api_oauth_activation_rejects_direct_approval_table_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_approval_table_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.linkedin_publication_approvals(approval_id uuid)"
+            )
+            self.conn.execute(
+                "GRANT SELECT ON public.linkedin_publication_approvals "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn approval-table privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_approval_table_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_approval_table_grant")
+
+    def test_linkedin_api_oauth_activation_rejects_direct_approval_column_grant(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute("SAVEPOINT linkedin_api_executor_approval_column_grant")
+        try:
+            self._create_linkedin_api_capability_stubs()
+            self.conn.execute(
+                "CREATE TABLE public.linkedin_publication_approvals(approval_id uuid, content_hash char(64))"
+            )
+            self.conn.execute(
+                "GRANT SELECT (approval_id) ON public.linkedin_publication_approvals "
+                "TO kappa_web_runtime_login"
+            )
+            with self.assertRaisesRegex(
+                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
+            ):
+                self.conn.execute(activation, prepare=False)
+        finally:
+            self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_approval_column_grant")
+            self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_approval_column_grant")
+
     def test_linkedin_api_oauth_activation_rejects_direct_token_table_grant(self):
         activation = (
             ROOT / "ops" / "homologation"
@@ -387,7 +434,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "ON public.external_connections TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn queue or token column privileges"
+                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -410,7 +457,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "ON public.linkedin_publish_queue TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn queue or token column privileges"
+                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
