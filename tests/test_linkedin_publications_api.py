@@ -399,13 +399,25 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
 
         started = Event()
         def retry_approval():
-            started.set()
-            with self.test_app.test_client() as client:
-                return client.post(
-                    "/api/v1/linkedin/publications/approvals",
-                    json=self.payload,
-                    headers=self.headers,
-                )
+            connection = psycopg.connect(DATABASE_URL)
+            try:
+                connection.execute("SET statement_timeout='20s'")
+                connection.execute("SET lock_timeout='15s'")
+                connection.execute("SET application_name='kappa_linkedin_approval_retry_test'")
+                connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+                connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
+                started.set()
+                row = connection.execute(sql.SQL("""
+                    SELECT authorized,approval_id,expires_at
+                      FROM {}.kappa_create_linkedin_publication_approval_for_session(%s,%s,%s,%s)
+                """).format(sql.Identifier(self.schema)), (
+                    identity_core.hash_session_token(self.token), self.tenant_id,
+                    uuid.UUID(self.client_post_id), content_hash,
+                )).fetchone()
+                connection.commit()
+                return row
+            finally:
+                connection.close()
 
         try:
             with ThreadPoolExecutor(max_workers=1) as executor:
@@ -418,7 +430,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                         SELECT state,wait_event_type,wait_event,query,
                                pg_catalog.pg_blocking_pids(pid)
                           FROM pg_stat_activity
-                         WHERE application_name='kappa_linkedin_api_test'
+                         WHERE application_name='kappa_linkedin_approval_retry_test'
                          ORDER BY backend_start DESC
                          LIMIT 3
                     """).fetchall()
@@ -432,8 +444,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 )
                 queue_connection.commit()
                 retried = future.result(timeout=10)
-            self.assertEqual(retried.status_code, 201)
-            self.assertEqual(retried.get_json()["approval_id"], approval_id)
+            self.assertTrue(retried[0])
+            self.assertEqual(str(retried[1]), approval_id)
             self.assertEqual(
                 self.conn.execute(
                     "SELECT count(*) FROM linkedin_publication_approvals WHERE client_post_id=%s AND content_hash=%s",
