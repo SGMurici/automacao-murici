@@ -267,18 +267,28 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.conn.rollback()
 
     def _as_executor(self, query, params):
+        self.conn.execute("SAVEPOINT kappa_as_executor")
         self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
         try:
             return self.conn.execute(query, params).fetchone()
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_as_executor")
+            raise
         finally:
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_as_executor")
 
     def _as_worker(self, query, params):
+        self.conn.execute("SAVEPOINT kappa_as_worker")
         self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
         try:
             return self.conn.execute(query, params).fetchone()
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_as_worker")
+            raise
         finally:
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_as_worker")
 
     def test_runtime_roles_have_only_capability_execution_not_direct_table_access(self):
         s = self.schema
@@ -649,11 +659,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNotNone(connection_id)
         # Completion tickets are one-time capabilities. A retry/replay from
         # the same authenticated session must not return the connection again.
-        replayed = self._as_executor(
-            sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
-            (self.session_hash,self.tenant,self.ticket_hash),
-        )
-        self.assertIsNone(replayed)
+        with self.assertRaises(psycopg.Error):
+            self._as_executor(
+                sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
+                (self.session_hash,self.tenant,self.ticket_hash),
+            )
 
         status = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_read_linkedin_connection_status_for_session(%s,%s)").format(s),
@@ -1398,7 +1408,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                  "https://www.linkedin.com/feed/update/",
                  "URL must include the actual post path identifier"),
             )
-        self.conn.rollback()
         state=self.conn.execute(sql.SQL(
             "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(queue_id,)).fetchone()
@@ -1419,8 +1428,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:dot-segment",
                      invalid_url,"Dot path segments are not valid post identifiers"),
                 )
-            self.conn.rollback()
-            state=self.conn.execute(sql.SQL(
+                state=self.conn.execute(sql.SQL(
                 "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
@@ -1445,8 +1453,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:untrusted-url",
                      invalid_url,"URL authority and path must be canonical LinkedIn post URL"),
                 )
-            self.conn.rollback()
-            state=self.conn.execute(sql.SQL(
+                state=self.conn.execute(sql.SQL(
                 "SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
