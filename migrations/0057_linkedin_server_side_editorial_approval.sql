@@ -81,6 +81,29 @@ BEGIN
        OR NOT pg_catalog.has_sequence_privilege('kappa_oauth_capability_owner',
         'public.linkedin_publish_queue_id_seq','USAGE')
     THEN RAISE EXCEPTION 'LinkedIn capability owner queue ACL invariant failed'; END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+         WHERE rolname='kappa_oauth_capability_owner' AND rolcanlogin
+    ) OR pg_catalog.pg_has_role('kappa_api_oauth_executor',
+        'kappa_oauth_capability_owner','MEMBER')
+      OR pg_catalog.pg_has_role('kappa_linkedin_publish_worker_executor',
+        'kappa_oauth_capability_owner','MEMBER')
+    THEN RAISE EXCEPTION 'LinkedIn runtime role can assume capability owner'; END IF;
+
+    IF pg_catalog.has_table_privilege('kappa_api_oauth_executor',
+        'public.linkedin_publish_queue','SELECT')
+       OR pg_catalog.has_table_privilege('kappa_api_oauth_executor',
+        'public.linkedin_publish_queue','INSERT')
+       OR pg_catalog.has_table_privilege('kappa_api_oauth_executor',
+        'public.linkedin_publish_queue','UPDATE')
+       OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor',
+        'public.linkedin_publish_queue','SELECT')
+       OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor',
+        'public.linkedin_publish_queue','INSERT')
+       OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor',
+        'public.linkedin_publish_queue','UPDATE')
+    THEN RAISE EXCEPTION 'LinkedIn runtime role has direct queue privileges'; END IF;
 END;
 $kappa$;
 
