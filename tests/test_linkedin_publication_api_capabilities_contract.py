@@ -33,7 +33,10 @@ class LinkedInPublicationApiCapabilityContractTests(unittest.TestCase):
         self.assertIn("requested_by_user_id", create)
         self.assertIn("p_content_hash", create)
         self.assertIn("ON CONFLICT (tenant_id,client_post_id)", create)
-        self.assertIn("q.requested_by_user_id=EXCLUDED.requested_by_user_id", create)
+        self.assertIn("DO NOTHING", create)
+        self.assertIn("q.content_hash=p_content_hash", create)
+        self.assertIn("q.requested_by_user_id=v_user_id", create)
+        self.assertNotIn("DO UPDATE", create)
 
     def test_list_capability_is_tenant_bound_and_returns_explicit_authorization(self):
         listing = self.sql.split(
@@ -57,7 +60,7 @@ class LinkedInPublicationApiCapabilityContractTests(unittest.TestCase):
         self.assertIn("has effective column privilege", self.sql)
         self.assertIn("GRANT INSERT", self.sql)
         self.assertIn("GRANT SELECT (id,tenant_id,requested_by_user_id,client_post_id,content_hash,\n              status,scheduled_for,linkedin_post_url,updated_at)", self.sql)
-        self.assertIn("GRANT UPDATE (updated_at) ON public.linkedin_publish_queue", self.sql)
+        self.assertNotIn("GRANT UPDATE ON public.linkedin_publish_queue", self.sql)
         self.assertIn("TO kappa_oauth_capability_owner", self.sql)
         self.assertIn("GRANT USAGE,SELECT ON SEQUENCE", self.sql)
 
