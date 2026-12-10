@@ -1085,7 +1085,6 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                  "https://www.linkedin.com/feed/update/",
                  "URL must include the actual post path identifier"),
             )
-        self.conn.rollback()
         state=self.conn.execute(sql.SQL(
             "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(queue_id,)).fetchone()
@@ -1106,8 +1105,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                     (self.session_hash,self.tenant,queue_id,"urn:li:share:dot-segment",
                      invalid_url,"Dot path segments are not valid post identifiers"),
                 )
-            self.conn.rollback()
-            state=self.conn.execute(sql.SQL(
+                state=self.conn.execute(sql.SQL(
                 "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
