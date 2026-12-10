@@ -165,6 +165,11 @@ GRANT INSERT (tenant_id,requested_by_user_id,client_post_id,content_hash,
               post_number,title,content,scheduled_for,status)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 GRANT UPDATE (updated_at) ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+-- The NOLOGIN capability owner executes the complete INSERT ... ON CONFLICT
+-- statement. Column grants alone are insufficient for PostgreSQL's conflict
+-- privilege checks; runtime executors remain explicitly revoked above.
+GRANT SELECT,INSERT,UPDATE ON TABLE public.linkedin_publish_queue
+    TO kappa_oauth_capability_owner;
 GRANT USAGE,SELECT ON SEQUENCE public.linkedin_publish_queue_id_seq
     TO kappa_oauth_capability_owner;
 
