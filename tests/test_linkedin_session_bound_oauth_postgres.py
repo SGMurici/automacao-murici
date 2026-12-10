@@ -20,6 +20,8 @@ DISPATCH_INTENT_MIGRATION = ROOT / "migrations" / "0053_linkedin_dispatch_intent
 RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
 LEASE_RECOVERY_MIGRATION = ROOT / "migrations" / "0055_linkedin_pre_dispatch_lease_recovery.sql"
 UNCERTAIN_INTENT_MIGRATION = ROOT / "migrations" / "0056_linkedin_uncertain_requires_dispatch_intent.sql"
+APPROVAL_MIGRATION = ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql"
+WORKER_APPROVAL_MIGRATION = ROOT / "migrations" / "0058_linkedin_worker_requires_server_approval.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -225,6 +227,42 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         uncertain_intent_migration = uncertain_intent_migration.replace("public.", f'"{cls.schema_name}".')
         uncertain_intent_migration = uncertain_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(uncertain_intent_migration, prepare=False)
+        approval_migration = APPROVAL_MIGRATION.read_text(encoding="utf-8")
+        approval_migration = approval_migration.replace("public.", f'"{cls.schema_name}".')
+        approval_migration = approval_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(approval_migration, prepare=False)
+        worker_approval_migration = WORKER_APPROVAL_MIGRATION.read_text(encoding="utf-8")
+        worker_approval_migration = worker_approval_migration.replace("public.", f'"{cls.schema_name}".')
+        worker_approval_migration = worker_approval_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(worker_approval_migration, prepare=False)
+        # Existing worker tests insert queue rows directly. This fixture trigger
+        # marks those rows as synthetic, already-approved test data. Individual
+        # legacy/bypass tests set the explicit skip flag to preserve NULL tickets.
+        cls.conn.execute(sql.SQL("""
+            CREATE FUNCTION {}.test_auto_approve_linkedin_queue_row()
+            RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $fn$
+            DECLARE v_hash char(64);
+            BEGIN
+                IF NEW.tenant_id IS NOT NULL AND NEW.requested_by_user_id IS NOT NULL
+                   AND NEW.approval_id IS NULL
+                   AND pg_catalog.current_setting('kappa.test_legacy_approval',true) IS DISTINCT FROM 'on'
+                THEN
+                    IF NEW.client_post_id IS NULL THEN NEW.client_post_id := pg_catalog.gen_random_uuid(); END IF;
+                    IF NEW.content_hash IS NULL THEN NEW.content_hash := pg_catalog.repeat(pg_catalog.md5(NEW.id::text),2); END IF;
+                    INSERT INTO {}.linkedin_publication_approvals(
+                        tenant_id,user_id,client_post_id,content_hash,expires_at,consumed_at
+                    ) VALUES (
+                        NEW.tenant_id,NEW.requested_by_user_id,NEW.client_post_id,NEW.content_hash,
+                        pg_catalog.clock_timestamp()+INTERVAL '15 minutes',pg_catalog.clock_timestamp()
+                    ) RETURNING approval_id INTO NEW.approval_id;
+                END IF;
+                RETURN NEW;
+            END;
+            $fn$;
+            CREATE TRIGGER test_auto_approve_linkedin_queue_row
+            BEFORE INSERT ON {}.linkedin_publish_queue
+            FOR EACH ROW EXECUTE FUNCTION {}.test_auto_approve_linkedin_queue_row();
+        """).format(s,s,s,s))
         cls.conn.commit()
 
     @classmethod
@@ -683,6 +721,32 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (uuid.uuid4(),120),
         )
         self.assertIsNone(claim_after_revoke)
+
+    def test_legacy_tenant_queue_row_without_approval_is_never_claimed(self):
+        s = self.schema
+        self.conn.execute("SELECT pg_catalog.set_config('kappa.test_legacy_approval','on',true)")
+        queue_id = self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Legacy unapproved row','Text without approval',
+                    NOW()-INTERVAL '1 minute','agendado',0)
+            RETURNING id
+        """).format(s), (self.tenant,self.user)).fetchone()[0]
+        self.conn.execute("SELECT pg_catalog.set_config('kappa.test_legacy_approval','off',true)")
+        self.conn.commit()
+        approval_id = self.conn.execute(sql.SQL(
+            "SELECT approval_id FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s), (queue_id,)).fetchone()[0]
+        self.assertIsNone(approval_id)
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(claimed)
+        status = self.conn.execute(sql.SQL(
+            "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s), (queue_id,)).fetchone()[0]
+        self.assertEqual(status,"agendado")
 
     def test_worker_claims_same_tenant_owner_and_finalizes_with_lease(self):
         s=self.schema

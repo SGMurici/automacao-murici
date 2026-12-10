@@ -273,3 +273,12 @@ These migrations are a forward-only implementation sequence for the customer-own
 - `0056_linkedin_uncertain_requires_dispatch_intent.sql`: the worker uncertainty capability can quarantine a live lease only when `dispatch_intent_at` is already durable, leaving pre-dispatch failures eligible for safe lease recovery.
 
 The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgres.py` applies 0050–0056 in order. Run the complete backend regression workflow on PostgreSQL 16 and 18.7 before considering the Draft PR for review. Do not glob-apply these files or infer that a source migration is already installed on any Neon branch.
+
+
+## LinkedIn server-side editorial approval gate (Draft ? 10/12/2026)
+
+- `0057_linkedin_server_side_editorial_approval.sql` adds an opaque, short-lived approval ticket bound to the authenticated session principal, tenant, stable client post ID and server-computed canonical content/schedule hash. Queue insertion requires the ticket and consumes it atomically with the insert; the previous eight-argument queue capability is revoked.
+- `0058_linkedin_worker_requires_server_approval.sql` replaces the worker claim capability so it can claim only rows whose consumed ticket still matches user, tenant, post ID and content hash and has not been revoked. Legacy tenant rows with no ticket remain non-dispatchable.
+- The API issues tickets only through the explicit authenticated approval endpoint. The Android client persists the returned ticket in encrypted local storage, sends it only when scheduling the exact approved version, and clears it when the post is edited/re-submitted for review.
+- PostgreSQL integration harnesses cover ticket absence, payload mismatch, cross-member replay, expiration, idempotent replay, concurrency and legacy-row blocking. The disposable PostgreSQL tests require `TEST_DATABASE_URL`; the session-bound worker harness also requires `KAPPA_LINKEDIN_PG_TESTS=1`.
+- These migrations are Draft and have not been applied to any shared database. Do not run them on production or homologation until PostgreSQL 16/18.7 CI passes on the exact candidate SHA and the role/ACL review is complete.
