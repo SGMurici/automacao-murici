@@ -82,7 +82,7 @@ BEGIN
                   FROM pg_catalog.pg_class c
                   CROSS JOIN LATERAL pg_catalog.aclexplode(
                       COALESCE(c.relacl, pg_catalog.acldefault(
-                          CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END,
+                          CASE WHEN c.relkind = 'S' THEN 'S'::"char" ELSE 'r'::"char" END,
                           c.relowner
                       ))
                   ) acl
@@ -93,7 +93,7 @@ BEGIN
                 SELECT 1
                   FROM pg_catalog.pg_namespace n
                   CROSS JOIN LATERAL pg_catalog.aclexplode(
-                      COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
+                      COALESCE(n.nspacl, pg_catalog.acldefault('n'::"char", n.nspowner))
                   ) acl
                  WHERE n.nspowner = actual.oid OR acl.grantee = actual.oid
            )
@@ -101,7 +101,7 @@ BEGIN
                 SELECT 1
                   FROM pg_catalog.pg_proc p
                   CROSS JOIN LATERAL pg_catalog.aclexplode(
-                      COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))
+                      COALESCE(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))
                   ) acl
                  WHERE p.proowner = actual.oid
                     OR (acl.grantee = actual.oid AND acl.privilege_type = 'EXECUTE')
