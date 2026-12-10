@@ -73,7 +73,7 @@ class GlobalAdministratorDeletionTests(unittest.TestCase):
             )
         ]
         conn = FakeConnection(
-            one_rows=[("user-1", "processing"), ("deletion_pending",), (False,), ("revoked", revoked_at)],
+            one_rows=[("user-1", "processing"), ("deletion_pending",), (False, False), ("revoked", revoked_at)],
             all_rows=[external_steps, [], []],
         )
         self.assertTrue(account_deletion_core.process_primary_database_deletion(conn, "request-1"))
@@ -92,7 +92,7 @@ class GlobalAdministratorDeletionTests(unittest.TestCase):
             )
         ]
         conn = FakeConnection(
-            one_rows=[("user-1", "processing"), ("deletion_pending",), (False,), ("suspended", None)],
+            one_rows=[("user-1", "processing"), ("deletion_pending",), (False, False), ("suspended", None)],
             all_rows=[external_steps, [], []],
         )
         with self.assertRaises(account_deletion_core.GlobalAdministratorMustBeRevoked):
