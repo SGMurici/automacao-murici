@@ -164,7 +164,6 @@ GRANT SELECT (id,tenant_id,requested_by_user_id,client_post_id,content_hash,
 GRANT INSERT (tenant_id,requested_by_user_id,client_post_id,content_hash,
               post_number,title,content,scheduled_for,status)
     ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
-GRANT UPDATE (updated_at) ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
 GRANT USAGE,SELECT ON SEQUENCE public.linkedin_publish_queue_id_seq
     TO kappa_oauth_capability_owner;
 
