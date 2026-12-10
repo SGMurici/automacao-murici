@@ -118,3 +118,44 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
+    def test_run_once_calls_process_one_exactly_once(self):
+        with patch.object(worker, "process_one", return_value={"status": "idle"}) as process:
+            result = worker.run_once(
+                lambda: None,
+                token_encryption_key="test-key",
+                linkedin_api_version="202608",
+            )
+        self.assertEqual(result, {"status": "idle"})
+        process.assert_called_once_with(
+            process.call_args.args[0],
+            token_encryption_key="test-key",
+            linkedin_api_version="202608",
+        )
+
+    @patch.dict("os.environ", {
+        "TOKEN_ENCRYPTION_KEY": "test-key",
+        "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
+        "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
+        "LINKEDIN_API_VERSION": "202608",
+    }, clear=True)
+    @patch.object(worker, "run_once", return_value={"status": "idle"})
+    @patch.object(worker, "run_forever")
+    def test_main_once_selects_single_cycle_and_never_starts_forever(self, run_forever, run_once):
+        result = worker.main(["--once"])
+        self.assertEqual(result, {"status": "idle"})
+        run_once.assert_called_once()
+        run_forever.assert_not_called()
+
+    @patch.dict("os.environ", {
+        "TOKEN_ENCRYPTION_KEY": "test-key",
+        "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
+        "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
+        "LINKEDIN_API_VERSION": "202608",
+    }, clear=True)
+    @patch.object(worker, "run_forever")
+    def test_main_without_once_preserves_continuous_worker_mode(self, run_forever):
+        worker.main([])
+        run_forever.assert_called_once()
