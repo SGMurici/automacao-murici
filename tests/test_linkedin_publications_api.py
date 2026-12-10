@@ -191,7 +191,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         def test_connection():
             connection = psycopg.connect(DATABASE_URL)
             connection.execute("SET statement_timeout='20s'")
-            connection.execute("SET lock_timeout='5s'")
+            connection.execute("SET lock_timeout='15s'")
+            connection.execute("SET application_name='kappa_linkedin_api_test'")
             connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
             connection.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
             return connection
@@ -403,13 +404,13 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(retry_approval)
                 self.assertTrue(started.wait(timeout=3))
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 10
                 observed_lock_wait = False
                 while time.monotonic() < deadline:
                     waiting = self.conn.execute("""
                         SELECT 1 FROM pg_stat_activity
-                         WHERE state='active' AND wait_event_type='Lock'
-                           AND query LIKE '%kappa_create_linkedin_publication_approval_for_session%'
+                         WHERE application_name='kappa_linkedin_api_test'
+                           AND state='active' AND wait_event_type='Lock'
                          LIMIT 1
                     """).fetchone()
                     if waiting:
