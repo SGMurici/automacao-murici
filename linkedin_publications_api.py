@@ -21,6 +21,16 @@ def create_linkedin_publications_blueprint(
     get_db_connection, parse_scheduled_for, safe_error_response, capability_schema="public"
 ):
     bp = Blueprint("linkedin_publications", __name__)
+
+    @bp.after_request
+    def _set_publication_response_security_headers(response):
+        # Queue contents, schedule metadata and reconciliation outcomes are
+        # tenant-private; browsers and intermediary caches must not retain them.
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     capability_schema_sql = psql.Identifier(capability_schema)
 
     def _bearer_token():

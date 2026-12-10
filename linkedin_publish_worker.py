@@ -296,11 +296,28 @@ def _verify_worker_connection(conn, expected_login):
     conn.execute("SET ROLE kappa_linkedin_publish_worker_executor")
     row = conn.execute(
         """SELECT session_user::text,current_user::text,
-                  login.rolcanlogin,login.rolsuper,login.rolcreatedb,
-                  login.rolcreaterole,login.rolreplication,login.rolbypassrls,
-                  executor.rolcanlogin,executor.rolsuper,executor.rolcreatedb,
-                  executor.rolcreaterole,executor.rolreplication,executor.rolbypassrls,
-                  membership.inherit_option,membership.set_option,membership.admin_option
+                  login.rolcanlogin,login.rolinherit,login.rolsuper,
+                  login.rolcreatedb,login.rolcreaterole,login.rolreplication,
+                  login.rolbypassrls,executor.rolcanlogin,executor.rolinherit,
+                  executor.rolsuper,executor.rolcreatedb,executor.rolcreaterole,
+                  executor.rolreplication,executor.rolbypassrls,
+                  membership.inherit_option,membership.set_option,membership.admin_option,
+                  EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members AS extra
+                       WHERE extra.member=login.oid AND extra.roleid<>executor.oid
+                  ),
+                  EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members AS granted
+                       WHERE granted.roleid=login.oid
+                  ),
+                  EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members AS extra
+                       WHERE extra.member=executor.oid
+                  ),
+                  EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_auth_members AS granted
+                       WHERE granted.roleid=executor.oid AND granted.member<>login.oid
+                  )
              FROM pg_catalog.pg_roles AS login
              JOIN pg_catalog.pg_roles AS executor
                ON executor.rolname='kappa_linkedin_publish_worker_executor'
@@ -314,18 +331,26 @@ def _verify_worker_connection(conn, expected_login):
         raise RuntimeError("LinkedIn worker database identity or direct role membership is invalid")
 
     (
-        session_login,current_role,login_can_login,login_super,login_createdb,
-        login_createrole,login_replication,login_bypassrls,executor_can_login,
-        executor_super,executor_createdb,executor_createrole,executor_replication,
-        executor_bypassrls,_inherit_option,set_option,admin_option,
+        session_login,current_role,login_can_login,login_inherit,login_super,
+        login_createdb,login_createrole,login_replication,login_bypassrls,
+        executor_can_login,executor_inherit,executor_super,executor_createdb,executor_createrole,
+        executor_replication,executor_bypassrls,_inherit_option,set_option,admin_option,
+        has_extra_memberships,has_members_of_login,executor_has_memberships,executor_has_members,
     ) = row
     if (
         session_login != expected_login
         or current_role != "kappa_linkedin_publish_worker_executor"
         or login_can_login is not True
+        or login_inherit is not False
         or any((login_super,login_createdb,login_createrole,login_replication,login_bypassrls))
+        or has_extra_memberships is not False
+        or has_members_of_login is not False
         or executor_can_login is not False
+        or executor_inherit is not False
         or any((executor_super,executor_createdb,executor_createrole,executor_replication,executor_bypassrls))
+        or executor_has_memberships is not False
+        or executor_has_members is not False
+        or _inherit_option is not False
         or set_option is not True
         or admin_option is not False
     ):

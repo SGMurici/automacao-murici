@@ -19,11 +19,63 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         response = self.client.post("/api/v1/linkedin/oauth/start")
         self.assertEqual(response.status_code, 401)
 
+    def test_start_returns_authorization_url_for_android_custom_tabs(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (True,)
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_bearer_and_tenant",
+                          return_value=("valid-session-token", "22222222-2222-4222-8222-222222222222")), \
+             patch.object(linkedin_oauth, "_required_config",
+                          return_value=("client-id", "client-secret",
+                                        "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback")), \
+             patch.object(linkedin_oauth, "_db_connection", return_value=connection), \
+             patch.object(linkedin_oauth.secrets, "token_urlsafe", return_value="S" * 48):
+            response = self.client.post("/api/v1/linkedin/oauth/start")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "authorization_required")
+        self.assertEqual(payload["purpose"], "linkedin_publish")
+        self.assertEqual(
+            set(payload["scopes"]),
+            {"openid", "profile", "email", "w_member_social"},
+        )
+        parsed = urllib.parse.urlsplit(payload["authorization_url"])
+        self.assertEqual(parsed.scheme, "https")
+        self.assertEqual(parsed.netloc, "www.linkedin.com")
+        params = urllib.parse.parse_qs(parsed.query, strict_parsing=True)
+        self.assertEqual(
+            params["redirect_uri"],
+            ["https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback"],
+        )
+        self.assertEqual(params["state"], ["S" * 48])
+        self.assertNotIn("client-secret", response.get_data(as_text=True))
+
     def test_callback_rejects_invalid_state_before_provider_exchange(self):
         with patch.object(linkedin_oauth, "_post_form") as provider:
             response = self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code")
         self.assertEqual(response.status_code, 400)
         provider.assert_not_called()
+
+    def test_all_oauth_responses_have_private_browser_security_headers(self):
+        responses = (
+            self.client.post("/api/v1/linkedin/oauth/start"),
+            self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code"),
+            self.client.post("/api/v1/linkedin/oauth/complete", json={}),
+            self.client.get("/api/v1/linkedin/oauth/status"),
+            self.client.post("/api/v1/linkedin/oauth/revoke", json={}),
+        )
+        for response in responses:
+            with self.subTest(path=response.request.path):
+                self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(response.headers.get("Pragma"), "no-cache")
+                self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+                self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(
+                    response.headers.get("Content-Security-Policy"),
+                    "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                )
 
     def test_callback_error_responses_set_no_referrer_policy(self):
         responses = (
@@ -32,20 +84,28 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         )
         for response in responses:
             self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
-        denied = self.client.get(
-            "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&error=access_denied"
+
+    def test_callback_denial_returns_fragment_only_app_link_without_ticket(self):
+        state = "S" * 48
+        response = self.client.get(
+            "/api/v1/linkedin/oauth/callback?state=" + state + "&error=access_denied"
         )
-        self.assertEqual(denied.status_code, 302)
-        self.assertEqual(denied.headers.get("Cache-Control"), "no-store")
-        self.assertEqual(
-            urllib.parse.parse_qs(denied.headers["Location"].split("#", 1)[1]),
-            {"provider": ["linkedin"], "purpose": ["linkedin_publish"], "result": ["denied"]},
-        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        location = response.headers["Location"]
+        self.assertEqual(location.split("#", 1)[0], linkedin_oauth.APP_LINK_RETURN_URI)
+        self.assertNotIn("?", location)
+        values = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
+        self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["purpose"], ["linkedin_publish"])
+        self.assertEqual(values["result"], ["denied"])
+        self.assertNotIn("ticket", values)
+        self.assertNotIn("access_denied", location)
 
     @patch.dict(os.environ, {
         "LINKEDIN_CLIENT_ID": "client-id",
         "LINKEDIN_CLIENT_SECRET": "client-secret",
-        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback",
     }, clear=False)
     def test_callback_success_response_sets_no_referrer_policy(self):
         connections = []
@@ -66,14 +126,80 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
         self.assertEqual(response.headers.get("Cache-Control"), "no-store")
         location = response.headers["Location"]
-        self.assertEqual(location.split("#", 1)[0], linkedin_oauth.APP_LINK_RETURN_URL)
+        self.assertTrue(location.startswith(linkedin_oauth.APP_LINK_RETURN_URI + "#"))
         self.assertNotIn("?", location)
-        fragment = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
-        self.assertEqual(fragment["provider"], ["linkedin"])
-        self.assertEqual(fragment["purpose"], ["linkedin_publish"])
-        self.assertEqual(fragment["result"], ["connected"])
-        self.assertEqual(fragment["ticket"], ["a" * 64])
+        self.assertNotIn("valid-code", location)
+        self.assertNotIn("opaque-token", location)
+        values = urllib.parse.parse_qs(location.split("#", 1)[1], strict_parsing=True)
+        self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["purpose"], ["linkedin_publish"])
+        self.assertEqual(values["result"], ["connected"])
+        self.assertEqual(values["ticket"], ["a" * 64])
+        fragment = location.split("#", 1)[1]
+        values = urllib.parse.parse_qs(fragment, strict_parsing=True)
+        self.assertEqual(values["provider"], ["linkedin"])
+        self.assertEqual(values["result"], ["connected"])
+        self.assertEqual(values["ticket"], ["a" * 64])
+        completion_cursor = connections[1].cursor.return_value.__enter__.return_value
+        completion_cursor.execute.assert_called_once()
+        sql_statement, sql_parameters = completion_cursor.execute.call_args.args
+        self.assertIn("kappa_complete_linkedin_oauth_for_state", sql_statement)
+        self.assertEqual(sql_parameters[-1], linkedin_oauth.TICKET_TTL_SECONDS)
+        self.assertEqual(linkedin_oauth.TICKET_TTL_SECONDS, 180)
+        self.assertNotIn("access_token", response.get_data(as_text=True))
 
+
+    def test_asset_links_requires_valid_public_certificate_fingerprints(self):
+        with patch.dict(os.environ, {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": ""}, clear=False):
+            response = self.client.get("/.well-known/assetlinks.json")
+            self.assertEqual(response.status_code, 503)
+        fingerprint = "e0843e83efca2b32af4a7a13b39a04d9d69357b62b09a421cac1901df5fb1929"
+        with patch.dict(os.environ, {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": fingerprint}, clear=False):
+            response = self.client.get("/.well-known/assetlinks.json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("Content-Type"), "application/json")
+        self.assertEqual(response.headers.get("Cache-Control"), "public, max-age=300")
+        self.assertIsNone(response.headers.get("Pragma"))
+        self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
+        payload = response.get_json()
+        self.assertEqual(payload[0]["target"]["package_name"], "com.murici.careerintelligence")
+        self.assertEqual(
+            payload[0]["target"]["sha256_cert_fingerprints"],
+            [":".join(fingerprint[i:i + 2].upper() for i in range(0, 64, 2))],
+        )
+
+    def test_asset_links_rejects_malformed_fingerprint(self):
+        with patch.dict(os.environ, {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": "not-a-fingerprint"}, clear=False):
+            response = self.client.get("/.well-known/assetlinks.json")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("not-a-fingerprint", response.get_data(as_text=True))
+
+    def test_asset_links_splits_multiple_fingerprints_on_whitespace(self):
+        first = "a" * 64
+        second = "b" * 64
+        with patch.dict(
+            os.environ,
+            {"ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": f"{first}  {second}"},
+            clear=False,
+        ):
+            response = self.client.get("/.well-known/assetlinks.json")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(
+            payload[0]["target"]["sha256_cert_fingerprints"],
+            [
+                ":".join(first[i:i + 2].upper() for i in range(0, 64, 2)),
+                ":".join(second[i:i + 2].upper() for i in range(0, 64, 2)),
+            ],
+        )
+
+    def test_app_link_fallback_does_not_render_or_reflect_ticket(self):
+        response = self.client.get("/kappa/linkedin/oauth/return#ticket=private-ticket")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("Content-Security-Policy"),
+                         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        self.assertNotIn("private-ticket", response.get_data(as_text=True))
+        self.assertNotIn("script", response.get_data(as_text=True).lower())
 
     def test_oauth_provider_json_responses_are_size_bounded(self):
         import io
@@ -149,7 +275,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
     @patch.dict(os.environ, {
         "LINKEDIN_CLIENT_ID": "client-id",
         "LINKEDIN_CLIENT_SECRET": "client-secret",
-        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://example.test/api/v1/linkedin/oauth/callback",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback",
     }, clear=False)
     @patch.object(linkedin_oauth, "_post_form")
     def test_introspection_accepts_exact_scope_set_and_optional_status(self, post_form):
@@ -182,6 +308,15 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         "LINKEDIN_CLIENT_SECRET": "client-secret",
         "LINKEDIN_CUSTOMER_REDIRECT_URI": "http://insecure.example/callback",
     }, clear=False)
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+        "LINKEDIN_CUSTOMER_REDIRECT_URI": "https://attacker.example/api/v1/linkedin/oauth/callback",
+    }, clear=False)
+    def test_customer_redirect_uri_must_match_canonical_host_and_path(self):
+        with self.assertRaisesRegex(RuntimeError, "canonical HTTPS callback"):
+            linkedin_oauth._required_config()
+
     def test_customer_redirect_uri_must_be_https(self):
         with self.assertRaises(RuntimeError):
             linkedin_oauth._required_config()

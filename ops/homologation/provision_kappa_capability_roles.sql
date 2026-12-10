@@ -22,7 +22,8 @@ DECLARE
         'kappa_otp_outbox_capability_owner',
         'kappa_otp_outbox_worker_executor',
         'kappa_oauth_capability_owner',
-        'kappa_api_oauth_executor'
+        'kappa_api_oauth_executor',
+        'kappa_linkedin_publish_worker_executor'
     ];
     role_record record;
 BEGIN
@@ -64,7 +65,7 @@ COMMENT ON ROLE kappa_event_gmail_integrations_executor IS
 COMMENT ON ROLE kappa_event_analytics_executor IS
     'KAPPA analytics consumer executor; NOLOGIN/NOINHERIT.';
 COMMENT ON ROLE kappa_event_lyla_assistant_executor IS
-    'KAPPA Lyla assistant consumer executor; NOLOGIN/NOINHERIT.';
+    'KAPPA Lyla assistant executor; NOLOGIN/NOINHERIT.';
 COMMENT ON ROLE kappa_otp_outbox_capability_owner IS
     'KAPPA OTP outbox capability owner; NOLOGIN/NOINHERIT.';
 COMMENT ON ROLE kappa_otp_outbox_worker_executor IS
@@ -73,6 +74,8 @@ COMMENT ON ROLE kappa_oauth_capability_owner IS
     'KAPPA OAuth capability owner; NOLOGIN/NOINHERIT.';
 COMMENT ON ROLE kappa_api_oauth_executor IS
     'KAPPA API OAuth executor; NOLOGIN/NOINHERIT. Runtime membership is a separate release gate.';
+COMMENT ON ROLE kappa_linkedin_publish_worker_executor IS
+    'KAPPA LinkedIn publication capability executor; NOLOGIN/NOINHERIT. Dedicated worker LOGIN membership is a separate release gate.';
 
 -- Read-only postcondition: all required capability roles must be NOLOGIN,
 -- NOINHERIT and non-admin. Memberships are intentionally not changed here.
@@ -90,6 +93,7 @@ SELECT rolname,rolcanlogin,rolinherit,rolsuper,rolcreatedb,
         'kappa_otp_outbox_capability_owner',
         'kappa_otp_outbox_worker_executor',
         'kappa_oauth_capability_owner',
-        'kappa_api_oauth_executor'
+        'kappa_api_oauth_executor',
+        'kappa_linkedin_publish_worker_executor'
  ])
  ORDER BY rolname;

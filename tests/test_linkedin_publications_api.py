@@ -1,6 +1,8 @@
 """Route-level PostgreSQL tests for the restricted LinkedIn publication API."""
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -80,6 +82,15 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 linkedin_post_id TEXT,last_error_code VARCHAR(80),error_message TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),linkedin_post_url TEXT
+            )""")
+            cur.execute("""CREATE TABLE external_connections (
+                id UUID PRIMARY KEY,
+                user_id UUID NOT NULL REFERENCES app_users(id),
+                tenant_id UUID NOT NULL,
+                provider VARCHAR(30) NOT NULL,
+                external_account_id VARCHAR(255) NOT NULL,
+                access_token_ciphertext BYTEA,
+                status VARCHAR(40) NOT NULL DEFAULT 'active'
             )""")
             cur.execute("""CREATE UNIQUE INDEX uq_test_linkedin_tenant_client_post
                 ON linkedin_publish_queue(tenant_id,client_post_id)
@@ -206,6 +217,32 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertFalse(second.get_json()["created"])
         self.assertEqual(first.get_json()["queue_id"], second.get_json()["queue_id"])
 
+    def test_concurrent_duplicate_requests_create_exactly_one_queue_row(self):
+        barrier = Barrier(2)
+
+        def submit():
+            with self.test_app.test_client() as client:
+                barrier.wait(timeout=5)
+                return client.post(
+                    "/api/v1/linkedin/publications",
+                    json=self.payload,
+                    headers=self.headers,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(submit)
+            second_future = pool.submit(submit)
+            responses = [first_future.result(timeout=15), second_future.result(timeout=15)]
+
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 201])
+        queue_ids = {response.get_json()["queue_id"] for response in responses}
+        self.assertEqual(len(queue_ids), 1)
+        row_count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publish_queue WHERE tenant_id=%s AND client_post_id=%s",
+            (self.tenant_id, self.client_post_id),
+        ).fetchone()[0]
+        self.assertEqual(row_count, 1)
+
     def test_changed_payload_and_cross_member_replay_return_conflict(self):
         first = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=self.headers)
         changed = dict(self.payload, content="Texto alterado para o mesmo identificador.")
@@ -231,6 +268,24 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         }
         replay = self.client.post("/api/v1/linkedin/publications", json=self.payload, headers=other_headers)
         self.assertEqual(replay.status_code, 409)
+
+    def test_create_rejects_body_tenant_different_from_authenticated_header(self):
+        payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=payload, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 403)
+        count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publish_queue"
+        ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_list_rejects_query_tenant_different_from_authenticated_header(self):
+        response = self.client.get(
+            "/api/v1/linkedin/publications?tenant_id=" + str(self.other_tenant_id),
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 403)
 
     def test_other_tenant_cannot_use_the_same_bearer_session(self):
         payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
@@ -286,6 +341,95 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(len(other_items), 1)
         self.assertEqual(other_items[0]["client_post_id"], str(other_client_post_id))
 
+    def test_post_number_uniqueness_is_tenant_scoped(self):
+        first_payload = dict(self.payload, post_number=73)
+        first = self.client.post(
+            "/api/v1/linkedin/publications", json=first_payload, headers=self.headers
+        )
+        self.assertEqual(first.status_code, 201)
+
+        same_tenant_different_post = dict(
+            first_payload, client_post_id=str(uuid.uuid4())
+        )
+        conflict = self.client.post(
+            "/api/v1/linkedin/publications",
+            json=same_tenant_different_post,
+            headers=self.headers,
+        )
+        self.assertEqual(conflict.status_code, 409)
+
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (self.user_id, self.other_tenant_id),
+        )
+        self.conn.commit()
+        other_tenant_payload = dict(
+            first_payload,
+            tenant_id=str(self.other_tenant_id),
+            client_post_id=str(uuid.uuid4()),
+        )
+        other_tenant_headers = dict(
+            self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)}
+        )
+        other_tenant = self.client.post(
+            "/api/v1/linkedin/publications",
+            json=other_tenant_payload,
+            headers=other_tenant_headers,
+        )
+        self.assertEqual(other_tenant.status_code, 201)
+        self.assertNotEqual(
+            first.get_json()["queue_id"], other_tenant.get_json()["queue_id"]
+        )
+
+    def test_concurrent_duplicate_post_number_has_one_winner_per_tenant(self):
+        barrier = Barrier(2)
+
+        def submit(client_post_id):
+            payload = dict(self.payload, client_post_id=client_post_id, post_number=91)
+            with self.test_app.test_client() as client:
+                barrier.wait(timeout=5)
+                return client.post(
+                    "/api/v1/linkedin/publications",
+                    json=payload,
+                    headers=self.headers,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(submit, str(uuid.uuid4()))
+            second_future = pool.submit(submit, str(uuid.uuid4()))
+            responses = [first_future.result(timeout=15), second_future.result(timeout=15)]
+
+        self.assertEqual(sorted(response.status_code for response in responses), [201, 409])
+        count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publish_queue WHERE tenant_id=%s AND post_number=91",
+            (self.tenant_id,),
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_same_client_post_id_is_independent_across_tenants(self):
+        first = self.client.post(
+            "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
+        )
+        self.assertEqual(first.status_code, 201)
+        self.conn.execute(
+            "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
+            (self.user_id, self.other_tenant_id),
+        )
+        self.conn.commit()
+        second_payload = dict(self.payload, tenant_id=str(self.other_tenant_id))
+        second_headers = dict(
+            self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)}
+        )
+        second = self.client.post(
+            "/api/v1/linkedin/publications",
+            json=second_payload,
+            headers=second_headers,
+        )
+        self.assertEqual(second.status_code, 201)
+        self.assertNotEqual(
+            first.get_json()["queue_id"], second.get_json()["queue_id"]
+        )
+
     def test_create_rejects_post_number_outside_postgresql_integer_range(self):
         for invalid_number in (0, -1, 2147483648, True, "7"):
             with self.subTest(post_number=invalid_number):
@@ -299,6 +443,18 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             "/api/v1/linkedin/publications", json=valid, headers=self.headers
         )
         self.assertEqual(response.status_code, 201)
+
+    def test_queue_and_reconciliation_responses_are_never_cacheable(self):
+        responses = (
+            self.client.post("/api/v1/linkedin/publications", json={}),
+            self.client.get("/api/v1/linkedin/publications"),
+            self.client.post("/api/v1/linkedin/publications/1/reconciliation", json={}),
+        )
+        for response in responses:
+            with self.subTest(path=response.request.path):
+                self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(response.headers.get("Pragma"), "no-cache")
+                self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
 
     def test_create_rejects_scheduled_for_without_explicit_timezone(self):
         payload = dict(
@@ -361,6 +517,43 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(replay.status_code,409)
 
+    def test_concurrent_reconciliation_resolves_once_and_writes_one_audit_row(self):
+        queue_id = self._insert_uncertain_publication()
+        self.conn.commit()
+        barrier = Barrier(2)
+        payload = {
+            "decision": "confirm_published",
+            "linkedin_post_id": "urn:li:share:concurrent-reconciliation",
+            "linkedin_post_url": "https://www.linkedin.com/feed/update/urn:li:share:concurrent-reconciliation",
+            "evidence_note": "Publicação confirmada em verificação concorrente",
+        }
+
+        def resolve():
+            with self.test_app.test_client() as client:
+                barrier.wait(timeout=5)
+                return client.post(
+                    f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+                    json=payload,
+                    headers=self.headers,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_future = pool.submit(resolve)
+            second_future = pool.submit(resolve)
+            responses = [first_future.result(timeout=15), second_future.result(timeout=15)]
+
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 409])
+        audit_count = self.conn.execute(
+            "SELECT count(*) FROM linkedin_publication_reconciliation_audit WHERE queue_id=%s",
+            (queue_id,),
+        ).fetchone()[0]
+        self.assertEqual(audit_count, 1)
+        status = self.conn.execute(
+            "SELECT status FROM linkedin_publish_queue WHERE id=%s",
+            (queue_id,),
+        ).fetchone()[0]
+        self.assertEqual(status, "publicado")
+
     def test_reconciliation_endpoint_closes_without_requeue(self):
         queue_id=self._insert_uncertain_publication()
         self.conn.commit()
@@ -400,6 +593,28 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 },headers=self.headers,
             )
             self.assertEqual(response.status_code,400,url)
+
+    def test_reconciliation_endpoint_rejects_insecure_or_credentialed_linkedin_urls(self):
+        queue_id = self._insert_uncertain_publication()
+        self.conn.commit()
+        for url in (
+            "http://linkedin.com/feed/update/urn:li:share:123",
+            "https://user@linkedin.com/feed/update/urn:li:share:123",
+            "https://user:password@linkedin.com/feed/update/urn:li:share:123",
+            "https://linkedin.com:444/feed/update/urn:li:share:123",
+        ):
+            with self.subTest(url=url):
+                response = self.client.post(
+                    f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+                    json={
+                        "decision": "confirm_published",
+                        "linkedin_post_id": "urn:li:share:123",
+                        "linkedin_post_url": url,
+                        "evidence_note": "URL deve usar origem segura e oficial",
+                    },
+                    headers=self.headers,
+                )
+                self.assertEqual(response.status_code, 400)
 
     def test_reconciliation_endpoint_rejects_non_linkedin_url(self):
         queue_id=self._insert_uncertain_publication()

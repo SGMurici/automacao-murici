@@ -13,7 +13,7 @@ SCRIPTS = (
     ROOT / "ops" / "homologation" / "provision_kappa_capability_roles.sql",
     ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql",
 )
-ROLE_NAMES = (
+CAPABILITY_ROLE_NAMES = (
     "kappa_event_capability_owner",
     "kappa_event_worker_executor",
     "kappa_event_push_notifications_executor",
@@ -25,12 +25,17 @@ ROLE_NAMES = (
     "kappa_otp_outbox_worker_executor",
     "kappa_oauth_capability_owner",
     "kappa_api_oauth_executor",
+    "kappa_linkedin_publish_worker_executor",
+)
+RUNTIME_ROLE_NAMES = (
     "kappa_web_runtime_login",
     "kappa_scheduler_runtime_login",
     "kappa_otp_worker_runtime_login",
     "kappa_analytics_runtime_login",
     "kappa_gmail_integrations_runtime_login",
+    "kappa_linkedin_publish_worker_runtime_login",
 )
+ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
@@ -68,9 +73,9 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "SELECT rolname,rolcanlogin,rolinherit,rolsuper,rolcreatedb,"
             "rolcreaterole,rolreplication,rolbypassrls "
             "FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
-            (list(ROLE_NAMES[:11]),),
+            (list(CAPABILITY_ROLE_NAMES),),
         ).fetchall()
-        self.assertEqual(len(rows), 11)
+        self.assertEqual(len(rows), len(CAPABILITY_ROLE_NAMES))
         for row in rows:
             with self.subTest(role=row[0]):
                 self.assertEqual(row[1:], (False, False, False, False, False, False, False))
@@ -82,14 +87,157 @@ class HomologationRoleScriptTests(unittest.TestCase):
             "EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid) "
             "FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_authid a ON a.oid=r.oid "
             "WHERE r.rolname = ANY(%s)",
-            (list(ROLE_NAMES[11:]),),
+            (list(RUNTIME_ROLE_NAMES),),
         ).fetchall()
-        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(rows), len(RUNTIME_ROLE_NAMES))
         for row in rows:
             with self.subTest(role=row[0]):
-                self.assertEqual(row[1:8], (True, True, False, False, False, False, False))
+                expected_inherit = row[0] != "kappa_linkedin_publish_worker_runtime_login"
+                self.assertEqual(
+                    row[1:8],
+                    (True, expected_inherit, False, False, False, False, False),
+                )
                 self.assertIsNone(row[8])
                 self.assertFalse(row[9])
+
+    def test_existing_linkedin_runtime_login_with_inherit_is_rejected(self):
+        self.conn.execute("SAVEPOINT unsafe_runtime_login")
+        self.conn.execute(
+            "ALTER ROLE kappa_linkedin_publish_worker_runtime_login INHERIT"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT unsafe_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT unsafe_runtime_login")
+
+    def test_existing_runtime_login_with_direct_table_grant_is_rejected(self):
+        self.conn.execute("SAVEPOINT direct_privilege_runtime_login")
+        self.conn.execute(
+            "CREATE TEMP TABLE runtime_login_guard_probe(id integer)"
+        )
+        self.conn.execute(
+            "GRANT SELECT ON TABLE pg_temp.runtime_login_guard_probe "
+            "TO kappa_linkedin_publish_worker_runtime_login"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT direct_privilege_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT direct_privilege_runtime_login")
+
+    def test_runtime_login_with_own_default_acl_is_rejected(self):
+        self.conn.execute("SAVEPOINT own_default_acl_runtime_login")
+        self.conn.execute(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE "
+            "kappa_linkedin_publish_worker_runtime_login "
+            "GRANT SELECT ON TABLES TO PUBLIC"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT own_default_acl_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT own_default_acl_runtime_login")
+
+    def test_runtime_login_as_default_acl_grantee_is_rejected(self):
+        self.conn.execute("SAVEPOINT default_acl_grantee_runtime_login")
+        self.conn.execute(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE CURRENT_USER "
+            "GRANT SELECT ON TABLES TO kappa_linkedin_publish_worker_runtime_login"
+        )
+        with self.assertRaisesRegex(
+            psycopg.Error, "violates the no-secret/no-membership/no-direct-grant contract"
+        ):
+            self.conn.execute(
+                (ROOT / "ops" / "homologation" / "provision_runtime_login_roles.sql")
+                .read_text(encoding="utf-8"),
+                prepare=False,
+            )
+        self.conn.execute("ROLLBACK TO SAVEPOINT default_acl_grantee_runtime_login")
+        self.conn.execute("RELEASE SAVEPOINT default_acl_grantee_runtime_login")
+
+    def test_linkedin_worker_membership_activation_is_explicit_and_non_inheriting(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_worker_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "GRANT kappa_linkedin_publish_worker_executor", activation
+        )
+        self.assertIn("WITH INHERIT FALSE, SET TRUE, ADMIN FALSE", activation)
+        self.assertIn("rolcanlogin AND NOT rolinherit", activation)
+        self.assertIn("NOT rolcanlogin AND NOT rolinherit", activation)
+        self.assertIn("pg_catalog.pg_auth_members", activation)
+        self.assertIn("executor_membership_extra", activation)
+        self.assertIn("executor_granted_to_other_role", activation)
+        self.assertIn("kappa_linkedin_publish_worker_runtime_login", activation)
+        self.assertNotIn("PASSWORD =", activation.upper())
+        self.assertNotIn("GRANT EXECUTE", activation.upper())
+        self.assertNotIn("GRANT SELECT", activation.upper())
+
+    def test_linkedin_worker_activation_rejects_unsafe_role_attributes_and_memberships(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_worker_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        cases = (
+            ("executor_inherit", "ALTER ROLE kappa_linkedin_publish_worker_executor INHERIT"),
+            ("login_inherit", "ALTER ROLE kappa_linkedin_publish_worker_runtime_login INHERIT"),
+            ("executor_member_extra", "GRANT kappa_event_worker_executor TO kappa_linkedin_publish_worker_executor"),
+            ("executor_granted_to_other", "GRANT kappa_linkedin_publish_worker_executor TO kappa_event_worker_executor"),
+            ("login_member_extra", "GRANT kappa_event_worker_executor TO kappa_linkedin_publish_worker_runtime_login"),
+            ("login_granted_to_other", "GRANT kappa_linkedin_publish_worker_runtime_login TO kappa_event_worker_executor"),
+            ("unsafe_expected_membership", "GRANT kappa_linkedin_publish_worker_executor TO kappa_linkedin_publish_worker_runtime_login WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"),
+        )
+        for name, mutation in cases:
+            with self.subTest(case=name):
+                savepoint = "unsafe_worker_" + name
+                self.conn.execute(sql.SQL("SAVEPOINT {}").format(sql.Identifier(savepoint)))
+                self.conn.execute(mutation)
+                with self.assertRaises(psycopg.Error):
+                    self.conn.execute(activation, prepare=False)
+                self.conn.execute(
+                    sql.SQL("ROLLBACK TO SAVEPOINT {}").format(sql.Identifier(savepoint))
+                )
+                self.conn.execute(
+                    sql.SQL("RELEASE SAVEPOINT {}").format(sql.Identifier(savepoint))
+                )
+
+    def test_linkedin_worker_activation_is_idempotent_for_exact_membership(self):
+        activation = (
+            ROOT / "ops" / "homologation"
+            / "activate_linkedin_worker_executor_membership.sql"
+        ).read_text(encoding="utf-8")
+        self.conn.execute(activation, prepare=False)
+        self.conn.execute(activation, prepare=False)
+        row = self.conn.execute(
+            "SELECT m.inherit_option,m.set_option,m.admin_option "
+            "FROM pg_catalog.pg_auth_members m "
+            "JOIN pg_catalog.pg_roles login ON login.oid=m.member "
+            "JOIN pg_catalog.pg_roles executor ON executor.oid=m.roleid "
+            "WHERE login.rolname='kappa_linkedin_publish_worker_runtime_login' "
+            "AND executor.rolname='kappa_linkedin_publish_worker_executor'"
+        ).fetchone()
+        self.assertEqual(row, (False, True, False))
+        self.conn.execute(
+            "REVOKE kappa_linkedin_publish_worker_executor "
+            "FROM kappa_linkedin_publish_worker_runtime_login"
+        )
 
     def test_role_scripts_do_not_grant_table_privileges_or_memberships(self):
         memberships = self.conn.execute(

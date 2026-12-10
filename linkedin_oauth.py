@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 from cryptography.fernet import Fernet
-from flask import Blueprint, jsonify, redirect, request
+from flask import Blueprint, Response, jsonify, redirect, request
 
 from linkedin_http import open_no_redirect
 
@@ -28,9 +28,70 @@ linkedin_oauth_bp = Blueprint("linkedin_oauth", __name__)
 @linkedin_oauth_bp.after_request
 def _set_oauth_response_security_headers(response):
     # OAuth callback query parameters contain short-lived authorization data.
-    # Prevent browsers from forwarding the callback URL as a Referer.
+    # Keep every OAuth response private to the current navigation and prevent
+    # browser referrer leakage, MIME sniffing, framing and external resource loads.
+    if request.endpoint == "linkedin_oauth.android_asset_links" and response.status_code == 200:
+        # Digital Asset Links is public, static verification metadata; allow a
+        # short cache while keeping every OAuth/navigation response private.
+        response.headers["Cache-Control"] = "public, max-age=300"
+        response.headers.pop("Pragma", None)
+    else:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     return response
+
+APP_LINK_HOST = "automacao-murici.onrender.com"
+APP_LINK_RETURN_URI = "https://automacao-murici.onrender.com/kappa/linkedin/oauth/return"
+ANDROID_APPLICATION_ID = "com.murici.careerintelligence"
+
+
+@linkedin_oauth_bp.get("/.well-known/assetlinks.json")
+def android_asset_links():
+    raw_fingerprints = os.environ.get("ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS", "")
+    fingerprints = []
+    for raw in re.split(r"[,;\s]+", raw_fingerprints.strip()):
+        if not raw:
+            continue
+        normalized = raw.upper().replace(":", "")
+        if not re.fullmatch(r"[0-9A-F]{64}", normalized):
+            return Response("Invalid App Link certificate configuration.", status=503,
+                            content_type="text/plain; charset=utf-8")
+        fingerprint = ":".join(normalized[index:index + 2] for index in range(0, 64, 2))
+        if fingerprint not in fingerprints:
+            fingerprints.append(fingerprint)
+    if not fingerprints:
+        return Response("App Link verification is not configured.", status=503,
+                        content_type="text/plain; charset=utf-8")
+    response = jsonify([{
+        "relation": ["delegate_permission/common.handle_all_urls"],
+        "target": {
+            "namespace": "android_app",
+            "package_name": ANDROID_APPLICATION_ID,
+            "sha256_cert_fingerprints": fingerprints,
+        },
+    }])
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return response
+
+
+@linkedin_oauth_bp.get("/kappa/linkedin/oauth/return")
+def linkedin_app_link_browser_fallback():
+    html = (
+        "<!doctype html><html lang='pt-BR'><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>Retorno ao KAPPA</title><body>"
+        "<main><h1>Retorno ao KAPPA</h1>"
+        "<p>Se o aplicativo não abriu, retorne ao KAPPA e reinicie a conexão LinkedIn.</p>"
+        "<p>Nenhuma credencial deve ser copiada ou compartilhada nesta página.</p>"
+        "</main></body></html>"
+    )
+    response = Response(html, content_type="text/html; charset=utf-8")
+    response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
 
 AUTH_URL = "https://www.linkedin.com/oauth/v2/authorization"
 TOKEN_URL = "https://www.linkedin.com/oauth/v2/accessToken"
@@ -39,13 +100,10 @@ USERINFO_URL = "https://api.linkedin.com/v2/userinfo"
 
 PUBLISHING_SCOPES = frozenset({"openid", "profile", "email", "w_member_social"})
 STATE_TTL_SECONDS = 600
-TICKET_TTL_SECONDS = 600
+TICKET_TTL_SECONDS = 180
 STATE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 TICKET_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MAX_PROVIDER_JSON_BYTES = 64 * 1024
-
-
-APP_LINK_RETURN_URL = "https://automacao-murici.onrender.com/kappa/linkedin/oauth/return"
 
 
 def _app_link_redirect(result, ticket=None):
@@ -58,9 +116,9 @@ def _app_link_redirect(result, ticket=None):
         if not TICKET_PATTERN.fullmatch(ticket):
             raise ValueError("Invalid LinkedIn completion ticket")
         values["ticket"] = ticket
-    response = redirect(APP_LINK_RETURN_URL + "#" + urllib.parse.urlencode(values), code=302)
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    # OAuth completion material is placed only in the URL fragment. Browsers
+    # do not send fragments to the server or in Referer headers.
+    return redirect(APP_LINK_RETURN_URI + "#" + urllib.parse.urlencode(values), code=302)
 
 
 def _error(message, status):
@@ -113,12 +171,20 @@ def _required_config():
     redirect_uri = os.environ.get("LINKEDIN_CUSTOMER_REDIRECT_URI")
     if not client_id or not client_secret or not redirect_uri:
         raise RuntimeError("Customer LinkedIn OAuth configuration unavailable")
-    parsed = urllib.parse.urlsplit(redirect_uri)
+    try:
+        parsed = urllib.parse.urlsplit(redirect_uri)
+        parsed_port = parsed.port
+    except ValueError:
+        raise RuntimeError("Customer LinkedIn redirect URI is invalid") from None
     if (
-        parsed.scheme != "https" or not parsed.netloc
-        or parsed.username or parsed.password or parsed.fragment
+        redirect_uri != "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback"
+        or parsed.scheme != "https"
+        or parsed.hostname != APP_LINK_HOST
+        or parsed.path != "/api/v1/linkedin/oauth/callback"
+        or parsed_port not in (None, 443)
+        or parsed.username or parsed.password or parsed.query or parsed.fragment
     ):
-        raise RuntimeError("Customer LinkedIn redirect URI must be HTTPS")
+        raise RuntimeError("Customer LinkedIn redirect URI must match the canonical HTTPS callback")
     return client_id, client_secret, redirect_uri
 
 
@@ -218,7 +284,12 @@ def linkedin_oauth_start():
             "state": state,
             "scope": " ".join(sorted(PUBLISHING_SCOPES)),
         }
-        response = redirect(AUTH_URL + "?" + urllib.parse.urlencode(params), code=302)
+        response = jsonify({
+            "status": "authorization_required",
+            "purpose": "linkedin_publish",
+            "authorization_url": AUTH_URL + "?" + urllib.parse.urlencode(params),
+            "scopes": sorted(PUBLISHING_SCOPES),
+        })
         response.headers["Cache-Control"] = "no-store"
         return response
     except Exception:

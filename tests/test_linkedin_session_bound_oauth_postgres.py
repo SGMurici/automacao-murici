@@ -48,6 +48,16 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             f"CREATE ROLE {cls.worker} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
             "NOINHERIT NOREPLICATION NOBYPASSRLS"
         )
+        cls.worker_login = "kappa_linkedin_publish_worker_runtime_login"
+        cls.conn.execute(
+            f"CREATE ROLE {cls.worker_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "NOREPLICATION NOBYPASSRLS"
+        )
+        cls.conn.execute(
+            sql.SQL("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE").format(
+                sql.Identifier(cls.worker), sql.Identifier(cls.worker_login)
+            )
+        )
         cls.conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
         cls.conn.execute(
             sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
@@ -221,6 +231,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
     def tearDownClass(cls):
         try:
             cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(cls.schema))
+            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.worker_login)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.worker)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.executor)))
             cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.owner)))
@@ -290,6 +301,26 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 ).fetchone()[0]
                 self.assertFalse(direct_access, f"worker unexpectedly has direct {privilege} on {table}")
 
+        self.assertTrue(self.conn.execute(
+            "SELECT has_schema_privilege(%s,%s,'USAGE')",
+            (self.worker,self.schema_name),
+        ).fetchone()[0])
+        self.assertFalse(self.conn.execute(
+            "SELECT has_schema_privilege(%s,%s,'CREATE')",
+            (self.worker,self.schema_name),
+        ).fetchone()[0], "worker must not create objects in the application schema")
+        sequence_access = self.conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class seq
+                JOIN pg_catalog.pg_namespace ns ON ns.oid=seq.relnamespace
+                WHERE ns.nspname=%s AND seq.relkind='S'
+                  AND (has_sequence_privilege(%s,seq.oid,'USAGE')
+                       OR has_sequence_privilege(%s,seq.oid,'SELECT')
+                       OR has_sequence_privilege(%s,seq.oid,'UPDATE'))
+            )
+        """,(self.schema_name,self.worker,self.worker,self.worker)).fetchone()[0]
+        self.assertFalse(sequence_access,"worker must not access sequences directly")
+
         worker_functions = (
             ("kappa_claim_linkedin_publication_for_worker", "uuid,integer"),
             ("kappa_read_linkedin_token_for_publication", "bigint,uuid"),
@@ -350,6 +381,93 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             "SELECT pg_has_role(%s,%s,'MEMBER')",
             (self.executor,self.owner),
         ).fetchone()[0], "API executor must not inherit or assume capability-owner role")
+
+    def test_runtime_login_membership_is_set_only_and_has_no_direct_capabilities(self):
+        membership = self.conn.execute("""
+            SELECT m.inherit_option,m.set_option,m.admin_option
+              FROM pg_catalog.pg_auth_members m
+              JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+              JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+             WHERE member_role.rolname=%s AND granted_role.rolname=%s
+        """,(self.worker_login,self.worker)).fetchone()
+        self.assertEqual(membership,(False,True,False))
+
+        login_flags = self.conn.execute("""
+            SELECT rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,
+                   rolreplication,rolbypassrls
+              FROM pg_catalog.pg_roles WHERE rolname=%s
+        """,(self.worker_login,)).fetchone()
+        self.assertEqual(login_flags,(True,False,False,False,False,False,False))
+        extra_memberships = self.conn.execute("""
+            SELECT count(*) FROM pg_catalog.pg_auth_members
+             WHERE member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=%s)
+               AND roleid<>(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=%s)
+        """,(self.worker_login,self.worker)).fetchone()[0]
+        self.assertEqual(extra_memberships,0)
+        memberships_granted_by_login = self.conn.execute("""
+            SELECT count(*) FROM pg_catalog.pg_auth_members
+             WHERE roleid=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=%s)
+        """,(self.worker_login,)).fetchone()[0]
+        self.assertEqual(memberships_granted_by_login,0)
+
+        self.assertFalse(self.conn.execute(
+            "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+            (self.worker_login,f"{self.schema_name}.kappa_claim_linkedin_publication_for_worker(uuid,integer)"),
+        ).fetchone()[0], "LOGIN must not inherit executor function privileges")
+
+        worker_functions = (
+            ("kappa_claim_linkedin_publication_for_worker", "uuid,integer"),
+            ("kappa_read_linkedin_token_for_publication", "bigint,uuid"),
+            ("kappa_finalize_linkedin_publication_success", "bigint,uuid,text,text"),
+            ("kappa_mark_linkedin_publication_uncertain", "bigint,uuid,text"),
+            ("kappa_retry_linkedin_publication", "bigint,uuid,text,integer"),
+            ("kappa_fail_linkedin_publication", "bigint,uuid,text"),
+            ("kappa_mark_linkedin_reauthorization_required_for_publication", "bigint,uuid"),
+            ("kappa_recover_expired_linkedin_publication_leases", ""),
+        )
+        for name, signature in worker_functions:
+            function_name = f"{self.schema_name}.{name}({signature})"
+            self.assertFalse(
+                self.conn.execute(
+                    "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                    (self.worker_login, function_name),
+                ).fetchone()[0],
+                f"LOGIN must not directly or implicitly execute {name}",
+            )
+        for table in ("linkedin_publish_queue","external_connections"):
+            for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
+                self.assertFalse(self.conn.execute(
+                    "SELECT has_table_privilege(%s,%s,%s)",
+                    (self.worker_login,f"{self.schema_name}.{table}",privilege),
+                ).fetchone()[0], f"LOGIN unexpectedly has direct {privilege} on {table}")
+
+        self.assertFalse(self.conn.execute(
+            "SELECT has_schema_privilege(%s,%s,'CREATE')",
+            (self.worker_login,self.schema_name),
+        ).fetchone()[0], "LOGIN must not create objects in the application schema")
+        login_sequence_access = self.conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class seq
+                JOIN pg_catalog.pg_namespace ns ON ns.oid=seq.relnamespace
+                WHERE ns.nspname=%s AND seq.relkind='S'
+                  AND (has_sequence_privilege(%s,seq.oid,'USAGE')
+                       OR has_sequence_privilege(%s,seq.oid,'SELECT')
+                       OR has_sequence_privilege(%s,seq.oid,'UPDATE'))
+            )
+        """,(self.schema_name,self.worker_login,self.worker_login,self.worker_login)).fetchone()[0]
+        self.assertFalse(login_sequence_access,"LOGIN must not access sequences directly")
+
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker_login)))
+        self.assertEqual(
+            self.conn.execute("SELECT current_user").fetchone()[0],
+            self.worker_login,
+        )
+        self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
+        self.assertEqual(
+            self.conn.execute("SELECT current_user").fetchone()[0],
+            self.worker,
+        )
+        self.conn.execute("RESET ROLE")
 
     def test_publication_api_capabilities_are_session_bound_and_idempotent(self):
         s = self.schema
@@ -539,6 +657,13 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         connection_id = consumed[0]
         self.assertIsNotNone(connection_id)
+        # Completion tickets are one-time capabilities. A retry/replay from
+        # the same authenticated session must not return the connection again.
+        with self.assertRaises(psycopg.Error):
+            self._as_executor(
+                sql.SQL("SELECT * FROM {}.kappa_consume_linkedin_oauth_ticket_for_session(%s,%s,%s)").format(s),
+                (self.session_hash,self.tenant,self.ticket_hash),
+            )
 
         status = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_read_linkedin_connection_status_for_session(%s,%s)").format(s),
@@ -612,6 +737,63 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,),
         ).fetchone()
         self.assertEqual(status,("publicado","urn:li:share:123"))
+
+    def test_concurrent_workers_claim_distinct_rows_with_skip_locked(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-skip-locked','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_ids=[]
+        for title in ("Concurrent worker A","Concurrent worker B"):
+            queue_id=self.conn.execute(sql.SQL("""
+                INSERT INTO {}.linkedin_publish_queue
+                    (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+                VALUES (%s,%s,%s,'Approved text content',NOW()-INTERVAL '1 minute',
+                        'agendado',0) RETURNING id
+            """).format(s),(self.tenant,self.user,title)).fetchone()[0]
+            queue_ids.append(queue_id)
+        self.conn.commit()
+
+        barrier=threading.Barrier(2)
+        claimed_ids=[]
+        failures=[]
+
+        def claim_one():
+            try:
+                with psycopg.connect(DATABASE_URL) as worker_conn:
+                    worker_conn.execute("SET statement_timeout='20s'")
+                    worker_conn.execute("SET ROLE " + self.worker)
+                    barrier.wait(timeout=10)
+                    row=worker_conn.execute(
+                        sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+                        (uuid.uuid4(),120),
+                    ).fetchone()
+                    worker_conn.commit()
+                    claimed_ids.append(row[0] if row else None)
+            except Exception as exc:
+                failures.append(repr(exc))
+
+        workers=[threading.Thread(target=claim_one) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=25)
+
+        self.assertFalse(any(worker.is_alive() for worker in workers), "worker claim thread timed out")
+        self.assertEqual(failures, [])
+        self.assertEqual(len(claimed_ids),2)
+        self.assertEqual(set(claimed_ids),set(queue_ids))
+        states=self.conn.execute(sql.SQL("""
+            SELECT id,status FROM {}.linkedin_publish_queue
+             WHERE id=ANY(%s) ORDER BY id
+        """).format(s),(queue_ids,)).fetchall()
+        self.assertEqual(states,[(queue_ids[0],"processando"),(queue_ids[1],"processando")])
 
     def test_concurrent_revocation_waits_for_committed_dispatch_intent(self):
         """A real second connection must wait on the connection-row lock held by token read."""
@@ -762,6 +944,19 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNotNone(state[0])
         self.assertEqual(state[1],"revoked")
         self.assertIsNone(state[2])
+        # Revocation after the durable dispatch boundary must not permit a
+        # second token read; the worker may only finish the already-authorized
+        # in-flight attempt and reconcile/finalize its outcome.
+        token_after_revoke=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (claimed[0],lease),
+        )
+        self.assertIsNone(token_after_revoke)
+        late_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(late_claim)
 
     def test_revocation_after_claim_blocks_worker_token_read(self):
         s = self.schema
@@ -891,6 +1086,102 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,lease,"urn:li:share:late","https://www.linkedin.com/feed/update/urn:li:share:late"),
         )
         self.assertFalse(stale_finalize[0])
+        stale_token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNone(stale_token)
+        stale_retry=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"late_retry",30),
+        )
+        self.assertFalse(stale_retry[0])
+        stale_fail=self._as_worker(
+            sql.SQL("SELECT {}.kappa_fail_linkedin_publication(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_failure"),
+        )
+        self.assertFalse(stale_fail[0])
+        stale_uncertain=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_uncertain(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_uncertain"),
+        )
+        self.assertFalse(stale_uncertain[0])
+        final_state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,last_error_code
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(final_state,("agendado",0,"worker_interrupted_before_dispatch"))
+        # Simulate a later worker process after the recovery delay: the safe
+        # pre-dispatch item is claimable again and the refunded attempt is reused.
+        self.conn.execute(sql.SQL("""
+            UPDATE {}.linkedin_publish_queue SET scheduled_for=NOW()-INTERVAL '1 second'
+             WHERE id=%s
+        """).format(s),(queue_id,))
+        restarted_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertEqual(restarted_claim[0],queue_id)
+        self.assertEqual(restarted_claim[6],1)
+
+    def test_fifth_retryable_attempt_transitions_to_terminal_failure(self):
+        s=self.schema
+        connection_id=uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-subject-attempt-cap','Test account',
+                    ARRAY['email','openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id=self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Attempt cap','Approved text content',NOW()-INTERVAL '1 minute',
+                    'agendado',4) RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease=uuid.uuid4()
+        claimed=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertEqual(claimed[0],queue_id)
+        self.assertEqual(claimed[6],5)
+        retried=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"linkedin_rate_limited",30),
+        )
+        self.assertTrue(retried[0])
+        state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,last_error_code,lease_token,lease_expires_at
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(state,("falhou",5,"linkedin_rate_limited",None,None))
+        stale_retry=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"late_retry_after_terminal",30),
+        )
+        self.assertFalse(stale_retry[0])
+        stale_fail=self._as_worker(
+            sql.SQL("SELECT {}.kappa_fail_linkedin_publication(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_failure_after_terminal"),
+        )
+        self.assertFalse(stale_fail[0])
+        stale_finalize=self._as_worker(
+            sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"urn:li:share:late-terminal","https://www.linkedin.com/feed/update/urn:li:share:late-terminal"),
+        )
+        self.assertFalse(stale_finalize[0])
+        terminal_state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,last_error_code FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(terminal_state,("falhou",5,"linkedin_rate_limited"))
+        no_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(no_claim)
 
     def test_expired_post_dispatch_lease_becomes_uncertain_not_retryable(self):
         s=self.schema
@@ -944,6 +1235,38 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,lease,"urn:li:share:late","https://www.linkedin.com/feed/update/urn:li:share:late"),
         )
         self.assertFalse(stale_finalize[0])
+        stale_token=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNone(stale_token)
+        stale_retry=self._as_worker(
+            sql.SQL("SELECT {}.kappa_retry_linkedin_publication(%s,%s,%s,%s)").format(s),
+            (queue_id,lease,"late_retry_after_dispatch",30),
+        )
+        self.assertFalse(stale_retry[0])
+        stale_fail=self._as_worker(
+            sql.SQL("SELECT {}.kappa_fail_linkedin_publication(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_failure_after_dispatch"),
+        )
+        self.assertFalse(stale_fail[0])
+        stale_uncertain=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_uncertain(%s,%s,%s)").format(s),
+            (queue_id,lease,"late_uncertain_after_dispatch"),
+        )
+        self.assertFalse(stale_uncertain[0])
+        final_state=self.conn.execute(sql.SQL("""
+            SELECT status,attempts,reconciliation_required_at IS NOT NULL
+              FROM {}.linkedin_publish_queue WHERE id=%s
+        """).format(s),(queue_id,)).fetchone()
+        self.assertEqual(final_state,("incerto",1,True))
+        # A restarted worker must never reclaim a post whose dispatch outcome
+        # is ambiguous; only the reconciliation workflow may resolve it.
+        restarted_claim=self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (uuid.uuid4(),120),
+        )
+        self.assertIsNone(restarted_claim)
 
     def test_recent_authentication_is_required_to_start_oauth(self):
         s=self.schema
@@ -1109,6 +1432,32 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 "SELECT status FROM {}.linkedin_publish_queue WHERE id=%s"
             ).format(s),(queue_id,)).fetchone()
             self.assertEqual(state[0],"incerto")
+
+    def test_uncertain_reconciliation_rejects_untrusted_post_url_authorities_and_suffixes(self):
+        s=self.schema
+        invalid_urls=(
+            "https://linkedin.com.evil.example/feed/update/urn:li:share:x",
+            "https://www.linkedin.com.evil.example/feed/update/urn:li:share:x",
+            "https://www.linkedin.com:8443/feed/update/urn:li:share:x",
+            "https://user@www.linkedin.com/feed/update/urn:li:share:x",
+            "https://www.linkedin.com/feed/update/urn:li:share:x?redirect=https://evil.example",
+            "https://www.linkedin.com/feed/update/urn:li:share:x#fragment",
+            "https://www.linkedin.com/feed/update/urn:li:share:x trailing",
+        )
+        for invalid_url in invalid_urls:
+            queue_id=self._create_uncertain_queue_row()
+            with self.assertRaises(psycopg.Error):
+                self._as_executor(
+                    sql.SQL("""SELECT * FROM {}.kappa_resolve_linkedin_publication_uncertain_for_session(
+                        %s,%s,%s,'confirm_published',%s,%s,%s)""").format(s),
+                    (self.session_hash,self.tenant,queue_id,"urn:li:share:untrusted-url",
+                     invalid_url,"URL authority and path must be canonical LinkedIn post URL"),
+                )
+                state=self.conn.execute(sql.SQL(
+                "SELECT status,reconciliation_required_at FROM {}.linkedin_publish_queue WHERE id=%s"
+            ).format(s),(queue_id,)).fetchone()
+            self.assertEqual(state[0],"incerto")
+            self.assertIsNotNone(state[1])
 
     def test_uncertain_reconciliation_close_never_requeues(self):
         s=self.schema

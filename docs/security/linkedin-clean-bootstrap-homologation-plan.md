@@ -1,0 +1,48 @@
+# LinkedIn clean-bootstrap homologation plan
+
+Status: **design and preflight inventory only**. This document does not authorize applying migrations to Neon, production, or any shared database.
+
+## Why the current PostgreSQL harness is not a clean bootstrap
+
+`tests/test_linkedin_session_bound_oauth_postgres.py` creates an isolated schema, roles, membership, base identity tables, OAuth tables, external connections, and publication queue manually. It then applies migrations `0050` through `0056`. This is useful for capability behavior and SQL integration, but it does not prove that the complete migration dependency chain can create those objects from an empty database.
+
+The repository's CI runs this harness on PostgreSQL 16 and 18.7, alongside the other backend tests. Passing that harness must not be described as proof of full clean-install/bootstrap correctness.
+
+## LinkedIn dependency layers to validate
+
+| Layer | Required inputs / migration sources | Validation target |
+|---|---|---|
+| Identity and tenant foundation | `0001`, `0002`, `0003`, plus approved identity/tenant migrations | Users, sessions, tenants, active memberships, role/owner bootstrap |
+| Operational publication queue | `0015_operational_scheduler_analytics_schema.sql` and pre-existing editorial schema | Queue table, legacy/tenant partial indexes, analytics tables; verify `editorial_posts` prerequisite |
+| Tenant and OAuth relational model | `0017`–`0029` as individually approved, especially `0022`, `0023`, `0024`, `0028`, `0029` | Composite tenant/provider/user foreign keys and queue ownership |
+| Session-to-tenant resolver | `0038_google_gmail_session_bound_oauth_capability.sql` | Trusted session identity resolver required by LinkedIn `0050` and `0052`; verify role ownership and ACLs |
+| LinkedIn capabilities | `0050`–`0056`, strictly ordered | Session-bound OAuth, worker queue capabilities, API capabilities, dispatch-intent/revocation serialization, reconciliation, lease recovery and uncertain-state guard |
+| Worker principal activation | Role provisioning script plus `ops/homologation/activate_linkedin_worker_executor_membership.sql` | NOLOGIN executor, LOGIN runtime, exact SET-only membership, no direct grants |
+
+This is a dependency map, not a blanket instruction to replay all files. In particular, the repository's migration inventory records recovered legacy migrations with different execution provenance. Do not apply by glob. Do not apply `0035` until its caller-controlled-GUC identity flaw is resolved and separately approved. Do not replay migrations already present in a target ledger/catalog.
+
+## Required disposable clean-bootstrap test
+
+Create a separate PostgreSQL integration harness, isolated by a unique schema/database and disposable roles. It must not reuse the current hand-built LinkedIn fixtures as its bootstrap source.
+
+1. Start from an empty disposable PostgreSQL 16 database and repeat on 18.7.
+2. Provision only documented prerequisite roles through a versioned fixture/script. Assert role attributes before migration execution.
+3. Create or import the minimum editorial prerequisite schema required by `0015`; record its origin and schema contract.
+4. Apply an explicitly reviewed, ordered migration manifest. Every source must be named; no filesystem glob or blind replay.
+5. After each migration, validate required relations, constraints, indexes, function signatures, owners, SECURITY DEFINER/search_path properties, grants, PUBLIC revocations and sequence/table ACLs.
+6. Exercise OAuth start, callback completion, one-time ticket consumption/replay rejection, status and revocation through the session-bound capabilities.
+7. Exercise publication creation/list, tenant isolation, worker claim, token-read dispatch intent, provider-success finalization, ambiguous outcome, manual reconciliation and lease recovery.
+8. Assert the worker LOGIN cannot use capability functions before explicit `SET ROLE`, and has no direct table/sequence/schema access.
+9. Drop the disposable schema/database and roles even after a failed test; never point this harness at shared Neon or production.
+
+## Open blockers for a later approval checkpoint
+
+- Confirm the exact canonical editorial schema baseline needed by `0015`.
+- Resolve the authoritative, ordered execution manifest for legacy migrations `0016`–`0049`, reconciling source provenance with each environment's actual catalog and ledger.
+- Define role ownership/provisioning for a genuinely empty database without relying on an operator's ambient superuser membership.
+- Decide whether clean bootstrap should test the full application schema or a supported minimal deployment profile. The latter must be explicitly documented so it is not mistaken for a full install.
+- Do not run the worker membership activation script or provision runtime credentials as part of this test.
+
+## Release boundary
+
+The current LinkedIn integration remains a draft implementation. No migration has been applied to a shared database, no worker credential has been provisioned, no live LinkedIn account has been authorized, and no publication has been sent. A successful clean-bootstrap test is necessary but not sufficient for release; PR review, CI on the exact HEAD, OAuth App Link completion, controlled secrets and homologation approval remain separate gates.
