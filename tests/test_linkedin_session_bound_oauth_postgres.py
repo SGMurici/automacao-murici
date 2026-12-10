@@ -256,18 +256,28 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.conn.rollback()
 
     def _as_executor(self, query, params):
+        self.conn.execute("SAVEPOINT kappa_as_executor")
         self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.executor)))
         try:
             return self.conn.execute(query, params).fetchone()
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_as_executor")
+            raise
         finally:
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_as_executor")
 
     def _as_worker(self, query, params):
+        self.conn.execute("SAVEPOINT kappa_as_worker")
         self.conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(self.worker)))
         try:
             return self.conn.execute(query, params).fetchone()
+        except Exception:
+            self.conn.execute("ROLLBACK TO SAVEPOINT kappa_as_worker")
+            raise
         finally:
             self.conn.execute("RESET ROLE")
+            self.conn.execute("RELEASE SAVEPOINT kappa_as_worker")
 
     def test_runtime_roles_have_only_capability_execution_not_direct_table_access(self):
         s = self.schema
