@@ -158,6 +158,9 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             response = self.client.get("/.well-known/assetlinks.json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get("Content-Type"), "application/json")
+        self.assertEqual(response.headers.get("Cache-Control"), "public, max-age=300")
+        self.assertIsNone(response.headers.get("Pragma"))
+        self.assertEqual(response.headers.get("Referrer-Policy"), "no-referrer")
         payload = response.get_json()
         self.assertEqual(payload[0]["target"]["package_name"], "com.murici.careerintelligence")
         self.assertEqual(
