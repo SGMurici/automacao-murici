@@ -1626,6 +1626,9 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (lease,120),
         )
         self.assertIsNotNone(claimed)
+        # Publish the fixture and lease before the second connection attempts
+        # to update the account row; otherwise its UPDATE cannot see the user.
+        self.conn.commit()
         token=self._as_worker(
             sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
             (queue_id,lease),
