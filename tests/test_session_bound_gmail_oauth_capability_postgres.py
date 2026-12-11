@@ -37,276 +37,287 @@ MIGRATIONS = (
 class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+    def setUpClass(cls):
         cls.schema = "gmail_capability_" + uuid.uuid4().hex
         cls.conn = psycopg.connect(
             DATABASE_URL, application_name="kappa_gmail_oauth_capability_setup"
         )
-        # Keep role-catalog setup fail-fast in CI and expose lock contention.
-        cls.conn.execute("SET statement_timeout = '30s'")
-        cls.conn.execute("SET lock_timeout = '10s'")
-        cls.owner_role = "kappa_oauth_capability_owner"
-        cls.executor_role = "kappa_api_oauth_executor"
+        try:
+            # Keep role-catalog setup fail-fast in CI and expose lock contention.
+            cls.conn.execute("SET statement_timeout = '30s'")
+            cls.conn.execute("SET lock_timeout = '10s'")
+            cls.owner_role = "kappa_oauth_capability_owner"
+            cls.executor_role = "kappa_api_oauth_executor"
 
-        cls.conn.execute(
-            f"CREATE ROLE {cls.owner_role} NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            f"CREATE ROLE {cls.executor_role} NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            "CREATE ROLE kappa_event_worker_executor NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            "CREATE ROLE kappa_event_gmail_integrations_executor NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
-        )
-        cls.conn.execute(
-            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}").format(
-                sql.Identifier(cls.schema),
-                sql.Identifier(cls.owner_role),
-                sql.Identifier(cls.executor_role),
+            cls.conn.execute(
+                f"CREATE ROLE {cls.owner_role} NOLOGIN NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
             )
-        )
+            cls.conn.execute(
+                f"CREATE ROLE {cls.executor_role} NOLOGIN NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+            )
+            cls.conn.execute(
+                "CREATE ROLE kappa_event_worker_executor NOLOGIN NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+            )
+            cls.conn.execute(
+                "CREATE ROLE kappa_event_gmail_integrations_executor NOLOGIN NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+            )
+            cls.conn.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
+            )
+            cls.conn.execute(
+                sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}").format(
+                    sql.Identifier(cls.schema),
+                    sql.Identifier(cls.owner_role),
+                    sql.Identifier(cls.executor_role),
+                )
+            )
 
-        schema = sql.Identifier(cls.schema)
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.app_users (
-                id uuid PRIMARY KEY,
-                status text NOT NULL,
-                deleted_at timestamptz
-            )
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.auth_sessions (
-                token_hash char(64) PRIMARY KEY,
-                user_id uuid NOT NULL,
-                authenticated_at timestamptz NOT NULL,
-                expires_at timestamptz NOT NULL,
-                revoked_at timestamptz
-            )
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.tenants (
-                id uuid PRIMARY KEY
-            )
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.consent_events (
-                id uuid PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid REFERENCES {}.tenants(id) ON DELETE SET NULL,
-                purpose varchar(80) NOT NULL,
-                policy_version varchar(40) NOT NULL,
-                decision varchar(12) NOT NULL CHECK (decision IN ('granted','denied','revoked')),
-                source varchar(30) NOT NULL,
-                decided_at timestamptz NOT NULL DEFAULT NOW(),
-                metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb
-            )
-        """).format(schema, schema, schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.tenant_memberships (
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                role varchar(20) NOT NULL,
-                status text NOT NULL,
-                PRIMARY KEY (tenant_id, user_id)
-            )
-        """).format(schema, schema, schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.client_google_oauth_states (
-                state_hash char(64) PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                purpose varchar(24) NOT NULL CHECK (purpose IN ('gmail_read','gmail_send')),
-                pkce_verifier_ciphertext bytea,
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                expires_at timestamptz NOT NULL,
-                consumed_at timestamptz,
-                CONSTRAINT client_google_oauth_state_expiry CHECK (expires_at > created_at),
-                CONSTRAINT client_google_oauth_state_membership
-                    FOREIGN KEY (tenant_id,user_id)
-                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
-            )
-        """).format(schema, schema, schema, schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE INDEX idx_client_google_oauth_state_expiry
-                ON {}.client_google_oauth_states (expires_at)
-        """).format(schema))
+            schema = sql.Identifier(cls.schema)
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.app_users (
+                    id uuid PRIMARY KEY,
+                    status text NOT NULL,
+                    deleted_at timestamptz
+                )
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.auth_sessions (
+                    token_hash char(64) PRIMARY KEY,
+                    user_id uuid NOT NULL,
+                    authenticated_at timestamptz NOT NULL,
+                    expires_at timestamptz NOT NULL,
+                    revoked_at timestamptz
+                )
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.tenants (
+                    id uuid PRIMARY KEY
+                )
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.consent_events (
+                    id uuid PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    tenant_id uuid REFERENCES {}.tenants(id) ON DELETE SET NULL,
+                    purpose varchar(80) NOT NULL,
+                    policy_version varchar(40) NOT NULL,
+                    decision varchar(12) NOT NULL CHECK (decision IN ('granted','denied','revoked')),
+                    source varchar(30) NOT NULL,
+                    decided_at timestamptz NOT NULL DEFAULT NOW(),
+                    metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb
+                )
+            """).format(schema, schema, schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.tenant_memberships (
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    role varchar(20) NOT NULL,
+                    status text NOT NULL,
+                    PRIMARY KEY (tenant_id, user_id)
+                )
+            """).format(schema, schema, schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.client_google_oauth_states (
+                    state_hash char(64) PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    purpose varchar(24) NOT NULL CHECK (purpose IN ('gmail_read','gmail_send')),
+                    pkce_verifier_ciphertext bytea,
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    expires_at timestamptz NOT NULL,
+                    consumed_at timestamptz,
+                    CONSTRAINT client_google_oauth_state_expiry CHECK (expires_at > created_at),
+                    CONSTRAINT client_google_oauth_state_membership
+                        FOREIGN KEY (tenant_id,user_id)
+                        REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
+                )
+            """).format(schema, schema, schema, schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE INDEX idx_client_google_oauth_state_expiry
+                    ON {}.client_google_oauth_states (expires_at)
+            """).format(schema))
 
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.external_connections (
-                id uuid PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                provider varchar(30) NOT NULL,
-                external_account_id varchar(255) NOT NULL,
-                account_label varchar(160),
-                granted_scopes text[] NOT NULL DEFAULT ARRAY[]::text[],
-                access_token_ciphertext bytea,
-                refresh_token_ciphertext bytea,
-                token_expires_at timestamptz,
-                status varchar(40) NOT NULL DEFAULT 'active'
-                    CHECK (status IN ('active','expired','revoked','reauthorization_required')),
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                updated_at timestamptz NOT NULL DEFAULT NOW(),
-                revoked_at timestamptz,
-                connection_purpose varchar(24),
-                CONSTRAINT external_connections_connection_purpose_scope CHECK (
-                    (provider='google_gmail' AND connection_purpose IN ('gmail_read','gmail_send'))
-                    OR (provider<>'google_gmail' AND connection_purpose IS NULL)
-                ),
-                CONSTRAINT external_connections_owner_membership
-                    FOREIGN KEY (tenant_id,user_id)
-                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
-            )
-        """).format(schema, schema, schema, schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE UNIQUE INDEX uq_external_connections_gmail_purpose
-                ON {}.external_connections(tenant_id,provider,external_account_id,connection_purpose)
-                WHERE provider='google_gmail'
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE UNIQUE INDEX uq_external_connections_id_tenant_user_provider_purpose
-                ON {}.external_connections(id,tenant_id,user_id,provider,connection_purpose)
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.kappa_domain_events (
-                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-                tenant_id uuid NOT NULL,
-                event_type varchar(100) NOT NULL,
-                payload jsonb NOT NULL,
-                idempotency_key varchar(160) NOT NULL,
-                occurred_at timestamptz NOT NULL DEFAULT NOW(),
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                CONSTRAINT kappa_domain_events_idempotency_unique
-                    UNIQUE (tenant_id,idempotency_key)
-            )
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.kappa_event_deliveries (
-                id bigserial PRIMARY KEY,
-                event_id uuid NOT NULL REFERENCES {}.kappa_domain_events(id) ON DELETE CASCADE,
-                consumer_key varchar(40) NOT NULL,
-                status varchar(20) NOT NULL DEFAULT 'pending',
-                attempts integer NOT NULL DEFAULT 0,
-                available_at timestamptz NOT NULL DEFAULT NOW(),
-                lease_token uuid,
-                lease_expires_at timestamptz,
-                last_error_code varchar(60),
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                updated_at timestamptz NOT NULL DEFAULT NOW(),
-                delivered_at timestamptz,
-                CONSTRAINT kappa_event_deliveries_consumer_unique
-                    UNIQUE (event_id,consumer_key)
-            )
-        """).format(schema, schema))
-        cls.conn.execute(sql.SQL("""
-            GRANT USAGE ON SCHEMA {} TO kappa_event_worker_executor,
-                kappa_event_gmail_integrations_executor
-        """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.external_connections (
+                    id uuid PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    provider varchar(30) NOT NULL,
+                    external_account_id varchar(255) NOT NULL,
+                    account_label varchar(160),
+                    granted_scopes text[] NOT NULL DEFAULT ARRAY[]::text[],
+                    access_token_ciphertext bytea,
+                    refresh_token_ciphertext bytea,
+                    token_expires_at timestamptz,
+                    status varchar(40) NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active','expired','revoked','reauthorization_required')),
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    updated_at timestamptz NOT NULL DEFAULT NOW(),
+                    revoked_at timestamptz,
+                    connection_purpose varchar(24),
+                    CONSTRAINT external_connections_connection_purpose_scope CHECK (
+                        (provider='google_gmail' AND connection_purpose IN ('gmail_read','gmail_send'))
+                        OR (provider<>'google_gmail' AND connection_purpose IS NULL)
+                    ),
+                    CONSTRAINT external_connections_owner_membership
+                        FOREIGN KEY (tenant_id,user_id)
+                        REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
+                )
+            """).format(schema, schema, schema, schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE UNIQUE INDEX uq_external_connections_gmail_purpose
+                    ON {}.external_connections(tenant_id,provider,external_account_id,connection_purpose)
+                    WHERE provider='google_gmail'
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE UNIQUE INDEX uq_external_connections_id_tenant_user_provider_purpose
+                    ON {}.external_connections(id,tenant_id,user_id,provider,connection_purpose)
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.kappa_domain_events (
+                    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                    tenant_id uuid NOT NULL,
+                    event_type varchar(100) NOT NULL,
+                    payload jsonb NOT NULL,
+                    idempotency_key varchar(160) NOT NULL,
+                    occurred_at timestamptz NOT NULL DEFAULT NOW(),
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    CONSTRAINT kappa_domain_events_idempotency_unique
+                        UNIQUE (tenant_id,idempotency_key)
+                )
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.kappa_event_deliveries (
+                    id bigserial PRIMARY KEY,
+                    event_id uuid NOT NULL REFERENCES {}.kappa_domain_events(id) ON DELETE CASCADE,
+                    consumer_key varchar(40) NOT NULL,
+                    status varchar(20) NOT NULL DEFAULT 'pending',
+                    attempts integer NOT NULL DEFAULT 0,
+                    available_at timestamptz NOT NULL DEFAULT NOW(),
+                    lease_token uuid,
+                    lease_expires_at timestamptz,
+                    last_error_code varchar(60),
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    updated_at timestamptz NOT NULL DEFAULT NOW(),
+                    delivered_at timestamptz,
+                    CONSTRAINT kappa_event_deliveries_consumer_unique
+                        UNIQUE (event_id,consumer_key)
+                )
+            """).format(schema, schema))
+            cls.conn.execute(sql.SQL("""
+                GRANT USAGE ON SCHEMA {} TO kappa_event_worker_executor,
+                    kappa_event_gmail_integrations_executor
+            """).format(schema))
 
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.client_google_oauth_tickets (
-                ticket_hash char(64) PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                purpose varchar(24) NOT NULL CHECK (purpose IN ('gmail_read','gmail_send')),
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                expires_at timestamptz NOT NULL,
-                consumed_at timestamptz,
-                external_connection_id uuid,
-                external_provider varchar(30) NOT NULL DEFAULT 'google_gmail',
-                CONSTRAINT client_google_oauth_ticket_expiry CHECK (expires_at > created_at),
-                CONSTRAINT client_google_oauth_ticket_provider_check CHECK (external_provider='google_gmail'),
-                CONSTRAINT client_google_oauth_ticket_membership
-                    FOREIGN KEY (tenant_id,user_id)
-                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
-                CONSTRAINT client_google_oauth_ticket_connection_owner_provider_purpose_fk
-                    FOREIGN KEY (external_connection_id,tenant_id,user_id,external_provider,purpose)
-                    REFERENCES {}.external_connections(id,tenant_id,user_id,provider,connection_purpose)
-                    ON DELETE CASCADE
-            )
-        """).format(schema, schema, schema, schema, schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE INDEX idx_client_google_oauth_ticket_expiry
-                ON {}.client_google_oauth_tickets(expires_at)
-        """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.client_google_oauth_tickets (
+                    ticket_hash char(64) PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    purpose varchar(24) NOT NULL CHECK (purpose IN ('gmail_read','gmail_send')),
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    expires_at timestamptz NOT NULL,
+                    consumed_at timestamptz,
+                    external_connection_id uuid,
+                    external_provider varchar(30) NOT NULL DEFAULT 'google_gmail',
+                    CONSTRAINT client_google_oauth_ticket_expiry CHECK (expires_at > created_at),
+                    CONSTRAINT client_google_oauth_ticket_provider_check CHECK (external_provider='google_gmail'),
+                    CONSTRAINT client_google_oauth_ticket_membership
+                        FOREIGN KEY (tenant_id,user_id)
+                        REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
+                    CONSTRAINT client_google_oauth_ticket_connection_owner_provider_purpose_fk
+                        FOREIGN KEY (external_connection_id,tenant_id,user_id,external_provider,purpose)
+                        REFERENCES {}.external_connections(id,tenant_id,user_id,provider,connection_purpose)
+                        ON DELETE CASCADE
+                )
+            """).format(schema, schema, schema, schema, schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE INDEX idx_client_google_oauth_ticket_expiry
+                    ON {}.client_google_oauth_tickets(expires_at)
+            """).format(schema))
 
-        # Model the legacy GUC-based function so the migration must revoke it.
-        cls.conn.execute(sql.SQL("""
-            CREATE FUNCTION {}.kappa_create_google_oauth_state(
-                text, uuid, uuid, text, bytea, integer
-            ) RETURNS boolean LANGUAGE sql AS 'SELECT false'
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE FUNCTION {}.kappa_consume_google_oauth_ticket(
-                text, uuid, uuid
-            ) RETURNS TABLE(purpose varchar(24), external_connection_id uuid)
-            LANGUAGE sql AS 'SELECT NULL::varchar(24), NULL::uuid WHERE false'
-        """).format(schema))
-        cls.conn.execute(sql.SQL("""
-            CREATE FUNCTION {}.kappa_consume_google_oauth_state(text)
-            RETURNS TABLE(
-                user_id uuid, tenant_id uuid, purpose varchar(24),
-                pkce_verifier_ciphertext bytea
-            )
-            LANGUAGE sql AS
-                'SELECT NULL::uuid,NULL::uuid,NULL::varchar(24),NULL::bytea WHERE false'
-        """).format(schema))
-        cls.conn.execute(sql.SQL(
-            "GRANT EXECUTE ON FUNCTION {}.kappa_create_google_oauth_state(text,uuid,uuid,text,bytea,integer) TO {}"
-        ).format(schema, sql.Identifier(cls.executor_role)))
-        cls.conn.execute(sql.SQL(
-            "GRANT EXECUTE ON FUNCTION {}.kappa_consume_google_oauth_ticket(text,uuid,uuid) TO {}"
-        ).format(schema, sql.Identifier(cls.executor_role)))
-        cls.conn.execute(sql.SQL(
-            "GRANT EXECUTE ON FUNCTION {}.kappa_consume_google_oauth_state(text) TO {}"
-        ).format(schema, sql.Identifier(cls.executor_role)))
+            # Model the legacy GUC-based function so the migration must revoke it.
+            cls.conn.execute(sql.SQL("""
+                CREATE FUNCTION {}.kappa_create_google_oauth_state(
+                    text, uuid, uuid, text, bytea, integer
+                ) RETURNS boolean LANGUAGE sql AS 'SELECT false'
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE FUNCTION {}.kappa_consume_google_oauth_ticket(
+                    text, uuid, uuid
+                ) RETURNS TABLE(purpose varchar(24), external_connection_id uuid)
+                LANGUAGE sql AS 'SELECT NULL::varchar(24), NULL::uuid WHERE false'
+            """).format(schema))
+            cls.conn.execute(sql.SQL("""
+                CREATE FUNCTION {}.kappa_consume_google_oauth_state(text)
+                RETURNS TABLE(
+                    user_id uuid, tenant_id uuid, purpose varchar(24),
+                    pkce_verifier_ciphertext bytea
+                )
+                LANGUAGE sql AS
+                    'SELECT NULL::uuid,NULL::uuid,NULL::varchar(24),NULL::bytea WHERE false'
+            """).format(schema))
+            cls.conn.execute(sql.SQL(
+                "GRANT EXECUTE ON FUNCTION {}.kappa_create_google_oauth_state(text,uuid,uuid,text,bytea,integer) TO {}"
+            ).format(schema, sql.Identifier(cls.executor_role)))
+            cls.conn.execute(sql.SQL(
+                "GRANT EXECUTE ON FUNCTION {}.kappa_consume_google_oauth_ticket(text,uuid,uuid) TO {}"
+            ).format(schema, sql.Identifier(cls.executor_role)))
+            cls.conn.execute(sql.SQL(
+                "GRANT EXECUTE ON FUNCTION {}.kappa_consume_google_oauth_state(text) TO {}"
+            ).format(schema, sql.Identifier(cls.executor_role)))
 
-        for migration in MIGRATIONS:
-            source = migration.read_text(encoding="utf-8")
-            source = source.replace("public.", f'"{cls.schema}".')
-            source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
-            cls.conn.execute(source, prepare=False)
+            for migration in MIGRATIONS:
+                source = migration.read_text(encoding="utf-8")
+                source = source.replace("public.", f'"{cls.schema}".')
+                source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
+                cls.conn.execute(source, prepare=False)
 
-        cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login"
-        cls.gmail_runtime_password = "kappa-test-gmail-runtime-only"
-        cls.conn.execute(
-            sql.SQL(
-                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
-                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
-            ).format(
-                sql.Identifier(cls.gmail_runtime_role),
-                sql.Literal(cls.gmail_runtime_password),
+            cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login"
+            cls.gmail_runtime_password = "kappa-test-gmail-runtime-only"
+            cls.conn.execute(
+                sql.SQL(
+                    "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                    "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
+                ).format(
+                    sql.Identifier(cls.gmail_runtime_role),
+                    sql.Literal(cls.gmail_runtime_password),
+                )
             )
-        )
-        cls.conn.execute(
-            sql.SQL(
-                "GRANT kappa_event_gmail_integrations_executor TO {} "
-                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
-            ).format(sql.Identifier(cls.gmail_runtime_role))
-        )
-        # Neon grants its administrative owner role to LOGIN roles with
-        # ADMIN OPTION but without INHERIT/SET. The worker must allow only
-        # this exact platform-managed membership, not arbitrary members.
-        cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
-        cls.conn.execute(
-            sql.SQL(
-                "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
-            ).format(sql.Identifier(cls.gmail_runtime_role))
-        )
-        cls.conn.commit()
-        cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
-            DATABASE_URL,
-            user=cls.gmail_runtime_role,
-            password=cls.gmail_runtime_password,
-        )
+            cls.conn.execute(
+                sql.SQL(
+                    "GRANT kappa_event_gmail_integrations_executor TO {} "
+                    "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+                ).format(sql.Identifier(cls.gmail_runtime_role))
+            )
+            # Neon grants its administrative owner role to LOGIN roles with
+            # ADMIN OPTION but without INHERIT/SET. The worker must allow only
+            # this exact platform-managed membership, not arbitrary members.
+            cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
+            cls.conn.execute(
+                sql.SQL(
+                    "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
+                ).format(sql.Identifier(cls.gmail_runtime_role))
+            )
+            cls.conn.commit()
+            cls.gmail_runtime_conninfo = psycopg.conninfo.make_conninfo(
+                DATABASE_URL,
+                user=cls.gmail_runtime_role,
+                password=cls.gmail_runtime_password,
+            )
+
+        except BaseException:
+            try:
+                cls.conn.rollback()
+            except psycopg.Error:
+                pass
+            finally:
+                cls.conn.close()
+            raise
 
     @classmethod
     def tearDownClass(cls):
