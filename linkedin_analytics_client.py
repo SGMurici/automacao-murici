@@ -8,6 +8,7 @@ access and the member has granted r_member_postAnalytics.
 """
 import json
 import re
+from datetime import date
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,9 +51,9 @@ def _validate_request(access_token, api_version, metric_type, aggregation):
         raise ValueError("A valid LinkedIn access token is required")
     if not isinstance(api_version, str) or not API_VERSION_PATTERN.fullmatch(api_version):
         raise ValueError("LinkedIn API version must use YYYYMM with a valid month")
-    if metric_type not in TOTAL_METRICS:
+    if not isinstance(metric_type, str) or metric_type not in TOTAL_METRICS:
         raise ValueError("Unsupported LinkedIn member post metric")
-    if aggregation not in {"TOTAL", "DAILY"}:
+    if not isinstance(aggregation, str) or aggregation not in {"TOTAL", "DAILY"}:
         raise ValueError("Aggregation must be TOTAL or DAILY")
     if aggregation == "DAILY" and metric_type not in DAILY_METRICS:
         raise ValueError("Daily aggregation is not enabled for this metric")
@@ -73,8 +74,12 @@ def _date_range_parameter(date_range):
         year, month, day = value.get("year"), value.get("month"), value.get("day")
         if any(isinstance(v, bool) or not isinstance(v, int) for v in (year, month, day)):
             raise ValueError("date_range requires integer year, month and day")
-        if not 1 <= month <= 12 or not 1 <= day <= 31 or not 2000 <= year <= 2200:
+        if not 2000 <= year <= 2200:
             raise ValueError("date_range boundary is outside supported bounds")
+        try:
+            date(year, month, day)
+        except ValueError:
+            raise ValueError("date_range boundary is not a valid calendar date") from None
         parts.append(f"{edge}:(day:{day},month:{month},year:{year})")
     if not parts:
         return None
@@ -112,7 +117,8 @@ def _normalize_response(payload, expected_post_urn=None):
             raise LinkedInAnalyticsProviderError("LinkedIn returned an invalid analytics element")
         metric = _metric_type(element)
         count = element.get("count")
-        if metric not in TOTAL_METRICS or isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        if (metric not in TOTAL_METRICS or isinstance(count, bool)
+                or not isinstance(count, int) or not 0 <= count <= 9223372036854775807):
             raise LinkedInAnalyticsProviderError("LinkedIn returned an unsupported analytics value")
         target = _target_entity(element)
         if expected_post_urn is not None and target != expected_post_urn:
