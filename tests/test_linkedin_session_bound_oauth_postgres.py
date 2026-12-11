@@ -26,206 +26,217 @@ UNCERTAIN_INTENT_MIGRATION = ROOT / "migrations" / "0056_linkedin_uncertain_requ
 class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+    def setUpClass(cls):
         cls.schema_name = "linkedin_oauth_" + uuid.uuid4().hex
         cls.schema = sql.Identifier(cls.schema_name)
         cls.owner = "kappa_oauth_capability_owner"
         cls.executor = "kappa_api_oauth_executor"
-        cls.conn = psycopg.connect(DATABASE_URL)
-        # Keep the integration harness fail-fast if a DDL lock or SQL statement
-        # unexpectedly blocks in CI; this is a disposable test database only.
-        cls.conn.execute("SET statement_timeout = '20s'")
-        cls.conn.execute("SET lock_timeout = '5s'")
-        cls.conn.execute(
-            f"CREATE ROLE {cls.owner} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            f"CREATE ROLE {cls.executor} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.worker = "kappa_linkedin_publish_worker_executor"
-        cls.conn.execute(
-            f"CREATE ROLE {cls.worker} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.worker_login = "kappa_linkedin_publish_worker_runtime_login"
-        cls.conn.execute(
-            f"CREATE ROLE {cls.worker_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            sql.SQL("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE").format(
-                sql.Identifier(cls.worker), sql.Identifier(cls.worker_login)
+        cls.conn = psycopg.connect(DATABASE_URL, application_name="kappa_linkedin_oauth_harness")
+        try:
+            # Keep the integration harness fail-fast if a DDL lock or SQL statement
+            # unexpectedly blocks in CI; this is a disposable test database only.
+            cls.conn.execute("SET statement_timeout = '20s'")
+            cls.conn.execute("SET lock_timeout = '5s'")
+            cls.conn.execute(
+                f"CREATE ROLE {cls.owner} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                "NOINHERIT NOREPLICATION NOBYPASSRLS"
             )
-        )
-        cls.conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
-        cls.conn.execute(
-            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
-                cls.schema, sql.Identifier(cls.owner), sql.Identifier(cls.executor), sql.Identifier(cls.worker)
+            cls.conn.execute(
+                f"CREATE ROLE {cls.executor} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                "NOINHERIT NOREPLICATION NOBYPASSRLS"
             )
-        )
+            cls.worker = "kappa_linkedin_publish_worker_executor"
+            cls.conn.execute(
+                f"CREATE ROLE {cls.worker} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                "NOINHERIT NOREPLICATION NOBYPASSRLS"
+            )
+            cls.worker_login = "kappa_linkedin_publish_worker_runtime_login"
+            cls.conn.execute(
+                f"CREATE ROLE {cls.worker_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                "NOREPLICATION NOBYPASSRLS"
+            )
+            cls.conn.execute(
+                sql.SQL("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE").format(
+                    sql.Identifier(cls.worker), sql.Identifier(cls.worker_login)
+                )
+            )
+            cls.conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
+            cls.conn.execute(
+                sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
+                    cls.schema, sql.Identifier(cls.owner), sql.Identifier(cls.executor), sql.Identifier(cls.worker)
+                )
+            )
 
-        s = cls.schema
-        cls.conn.execute(sql.SQL("""
-            CREATE TABLE {}.app_users (
-                id uuid PRIMARY KEY, status text NOT NULL, deleted_at timestamptz
-            );
-            CREATE TABLE {}.tenants (id uuid PRIMARY KEY);
-            CREATE TABLE {}.tenant_memberships (
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                role varchar(20) NOT NULL, status text NOT NULL,
-                PRIMARY KEY (tenant_id,user_id)
-            );
-            CREATE TABLE {}.auth_sessions (
-                token_hash char(64) PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                authenticated_at timestamptz NOT NULL,
-                expires_at timestamptz NOT NULL, revoked_at timestamptz
-            );
-            CREATE TABLE {}.client_linkedin_oauth_states (
-                state_hash char(64) PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                expires_at timestamptz NOT NULL, consumed_at timestamptz,
-                CHECK (expires_at > created_at),
-                FOREIGN KEY (tenant_id,user_id)
-                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
-            );
-            CREATE TABLE {}.external_connections (
-                id uuid PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                provider varchar(30) NOT NULL,
-                external_account_id varchar(255) NOT NULL,
-                account_label varchar(160),
-                granted_scopes text[] NOT NULL DEFAULT ARRAY[]::text[],
-                access_token_ciphertext bytea,
-                refresh_token_ciphertext bytea,
-                token_expires_at timestamptz,
-                status varchar(40) NOT NULL DEFAULT 'active'
-                    CHECK (status IN ('active','expired','revoked','reauthorization_required')),
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                updated_at timestamptz NOT NULL DEFAULT NOW(),
-                revoked_at timestamptz, connection_purpose varchar(24),
-                FOREIGN KEY (tenant_id,user_id)
-                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
-                UNIQUE (id,tenant_id,user_id,provider)
-            );
-            CREATE UNIQUE INDEX linkedin_connection_identity_unique
-                ON {}.external_connections(tenant_id,provider,external_account_id)
-                WHERE provider <> 'google_gmail';
-            CREATE TABLE {}.linkedin_publish_queue (
-                id bigserial PRIMARY KEY,
-                tenant_id uuid,
-                client_post_id uuid,
-                content_hash char(64),
-                post_number integer,
-                external_connection_id uuid,
-                title text,
-                content text NOT NULL,
-                scheduled_for timestamptz NOT NULL,
-                status varchar(30) NOT NULL DEFAULT 'agendado',
-                attempts integer NOT NULL DEFAULT 0,
-                locked_at timestamptz,
-                reconciliation_required_at timestamptz,
-                published_at timestamptz,
-                linkedin_post_id text,
-                linkedin_post_url text,
-                error_message text,
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                updated_at timestamptz NOT NULL DEFAULT NOW()
-            );
-            CREATE UNIQUE INDEX linkedin_queue_client_post_unique
-                ON {}.linkedin_publish_queue(tenant_id,client_post_id)
-                WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL;
-            CREATE UNIQUE INDEX linkedin_queue_tenant_post_number_unique
-                ON {}.linkedin_publish_queue(tenant_id,post_number)
-                WHERE tenant_id IS NOT NULL AND post_number IS NOT NULL
-                  AND status IN ('aguardando_conexao','agendado','processando','publicado','incerto');
-            CREATE TABLE {}.client_linkedin_oauth_tickets (
-                ticket_hash char(64) PRIMARY KEY,
-                user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
-                tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
-                external_connection_id uuid NOT NULL,
-                created_at timestamptz NOT NULL DEFAULT NOW(),
-                expires_at timestamptz NOT NULL, consumed_at timestamptz,
-                external_provider varchar(30) NOT NULL DEFAULT 'linkedin'
-                    CHECK (external_provider='linkedin'),
-                CHECK (expires_at > created_at),
-                FOREIGN KEY (tenant_id,user_id)
-                    REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
-                FOREIGN KEY (external_connection_id,tenant_id,user_id,external_provider)
-                    REFERENCES {}.external_connections(id,tenant_id,user_id,provider)
-                    ON DELETE CASCADE
-            );
-        """).format(
-            s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
-        ))
+            s = cls.schema
+            cls.conn.execute(sql.SQL("""
+                CREATE TABLE {}.app_users (
+                    id uuid PRIMARY KEY, status text NOT NULL, deleted_at timestamptz
+                );
+                CREATE TABLE {}.tenants (id uuid PRIMARY KEY);
+                CREATE TABLE {}.tenant_memberships (
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    role varchar(20) NOT NULL, status text NOT NULL,
+                    PRIMARY KEY (tenant_id,user_id)
+                );
+                CREATE TABLE {}.auth_sessions (
+                    token_hash char(64) PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    authenticated_at timestamptz NOT NULL,
+                    expires_at timestamptz NOT NULL, revoked_at timestamptz
+                );
+                CREATE TABLE {}.client_linkedin_oauth_states (
+                    state_hash char(64) PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    expires_at timestamptz NOT NULL, consumed_at timestamptz,
+                    CHECK (expires_at > created_at),
+                    FOREIGN KEY (tenant_id,user_id)
+                        REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE
+                );
+                CREATE TABLE {}.external_connections (
+                    id uuid PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    provider varchar(30) NOT NULL,
+                    external_account_id varchar(255) NOT NULL,
+                    account_label varchar(160),
+                    granted_scopes text[] NOT NULL DEFAULT ARRAY[]::text[],
+                    access_token_ciphertext bytea,
+                    refresh_token_ciphertext bytea,
+                    token_expires_at timestamptz,
+                    status varchar(40) NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active','expired','revoked','reauthorization_required')),
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    updated_at timestamptz NOT NULL DEFAULT NOW(),
+                    revoked_at timestamptz, connection_purpose varchar(24),
+                    FOREIGN KEY (tenant_id,user_id)
+                        REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
+                    UNIQUE (id,tenant_id,user_id,provider)
+                );
+                CREATE UNIQUE INDEX linkedin_connection_identity_unique
+                    ON {}.external_connections(tenant_id,provider,external_account_id)
+                    WHERE provider <> 'google_gmail';
+                CREATE TABLE {}.linkedin_publish_queue (
+                    id bigserial PRIMARY KEY,
+                    tenant_id uuid,
+                    client_post_id uuid,
+                    content_hash char(64),
+                    post_number integer,
+                    external_connection_id uuid,
+                    title text,
+                    content text NOT NULL,
+                    scheduled_for timestamptz NOT NULL,
+                    status varchar(30) NOT NULL DEFAULT 'agendado',
+                    attempts integer NOT NULL DEFAULT 0,
+                    locked_at timestamptz,
+                    reconciliation_required_at timestamptz,
+                    published_at timestamptz,
+                    linkedin_post_id text,
+                    linkedin_post_url text,
+                    error_message text,
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    updated_at timestamptz NOT NULL DEFAULT NOW()
+                );
+                CREATE UNIQUE INDEX linkedin_queue_client_post_unique
+                    ON {}.linkedin_publish_queue(tenant_id,client_post_id)
+                    WHERE tenant_id IS NOT NULL AND client_post_id IS NOT NULL;
+                CREATE UNIQUE INDEX linkedin_queue_tenant_post_number_unique
+                    ON {}.linkedin_publish_queue(tenant_id,post_number)
+                    WHERE tenant_id IS NOT NULL AND post_number IS NOT NULL
+                      AND status IN ('aguardando_conexao','agendado','processando','publicado','incerto');
+                CREATE TABLE {}.client_linkedin_oauth_tickets (
+                    ticket_hash char(64) PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES {}.app_users(id) ON DELETE CASCADE,
+                    tenant_id uuid NOT NULL REFERENCES {}.tenants(id) ON DELETE CASCADE,
+                    external_connection_id uuid NOT NULL,
+                    created_at timestamptz NOT NULL DEFAULT NOW(),
+                    expires_at timestamptz NOT NULL, consumed_at timestamptz,
+                    external_provider varchar(30) NOT NULL DEFAULT 'linkedin'
+                        CHECK (external_provider='linkedin'),
+                    CHECK (expires_at > created_at),
+                    FOREIGN KEY (tenant_id,user_id)
+                        REFERENCES {}.tenant_memberships(tenant_id,user_id) ON DELETE CASCADE,
+                    FOREIGN KEY (external_connection_id,tenant_id,user_id,external_provider)
+                        REFERENCES {}.external_connections(id,tenant_id,user_id,provider)
+                        ON DELETE CASCADE
+                );
+            """).format(
+                s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s
+            ))
 
-        cls.conn.execute(sql.SQL("""
-            CREATE FUNCTION {}.kappa_resolve_session_tenant_context(
-                p_session_token_hash text,p_tenant_id uuid,p_require_recent_auth boolean DEFAULT false
-            ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
-            LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
-            BEGIN
-                IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{{64}}$'
-                   OR p_tenant_id IS NULL THEN RETURN; END IF;
-                RETURN QUERY
-                SELECT a.user_id,m.tenant_id,m.role
-                  FROM {}.auth_sessions a
-                  JOIN {}.app_users u ON u.id=a.user_id
-                  JOIN {}.tenant_memberships m ON m.user_id=a.user_id
-                 WHERE a.token_hash=p_session_token_hash::char(64)
-                   AND a.revoked_at IS NULL AND a.expires_at>pg_catalog.now()
-                   AND u.status='active' AND u.deleted_at IS NULL
-                   AND m.tenant_id=p_tenant_id AND m.status='active'
-                   AND (NOT p_require_recent_auth OR
-                        a.authenticated_at>=pg_catalog.now()-INTERVAL '15 minutes');
-            END;
-            $fn$;
-        """).format(s, s, s, s))
-        cls.conn.execute(sql.SQL("""
-            GRANT SELECT (token_hash,user_id,authenticated_at,expires_at,revoked_at)
-                ON {}.auth_sessions TO {};
-            GRANT SELECT (id,status,deleted_at) ON {}.app_users TO {};
-            GRANT SELECT (tenant_id,user_id,role,status) ON {}.tenant_memberships TO {};
-            ALTER FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean)
-                OWNER TO {};
-        """).format(
-            s, sql.Identifier(cls.owner), s, sql.Identifier(cls.owner),
-            s, sql.Identifier(cls.owner), s, sql.Identifier(cls.owner)
-        ))
-        migration = MIGRATION.read_text(encoding="utf-8")
-        migration = migration.replace("public.", f'"{cls.schema_name}".')
-        migration = migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
-        cls.conn.execute(migration, prepare=False)
-        worker_migration = WORKER_MIGRATION.read_text(encoding="utf-8")
-        worker_migration = worker_migration.replace("public.", f'"{cls.schema_name}".')
-        worker_migration = worker_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
-        cls.conn.execute(worker_migration, prepare=False)
-        api_migration = PUBLICATION_API_MIGRATION.read_text(encoding="utf-8")
-        api_migration = api_migration.replace("public.", f'"{cls.schema_name}".')
-        api_migration = api_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
-        cls.conn.execute(api_migration, prepare=False)
-        dispatch_intent_migration = DISPATCH_INTENT_MIGRATION.read_text(encoding="utf-8")
-        dispatch_intent_migration = dispatch_intent_migration.replace("public.", f'"{cls.schema_name}".')
-        dispatch_intent_migration = dispatch_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
-        cls.conn.execute(dispatch_intent_migration, prepare=False)
-        reconciliation_migration = RECONCILIATION_MIGRATION.read_text(encoding="utf-8")
-        reconciliation_migration = reconciliation_migration.replace("public.", f'"{cls.schema_name}".')
-        reconciliation_migration = reconciliation_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
-        cls.conn.execute(reconciliation_migration, prepare=False)
-        lease_recovery_migration = LEASE_RECOVERY_MIGRATION.read_text(encoding="utf-8")
-        lease_recovery_migration = lease_recovery_migration.replace("public.", f'"{cls.schema_name}".')
-        lease_recovery_migration = lease_recovery_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
-        cls.conn.execute(lease_recovery_migration, prepare=False)
-        uncertain_intent_migration = UNCERTAIN_INTENT_MIGRATION.read_text(encoding="utf-8")
-        uncertain_intent_migration = uncertain_intent_migration.replace("public.", f'"{cls.schema_name}".')
-        uncertain_intent_migration = uncertain_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
-        cls.conn.execute(uncertain_intent_migration, prepare=False)
-        cls.conn.commit()
+            cls.conn.execute(sql.SQL("""
+                CREATE FUNCTION {}.kappa_resolve_session_tenant_context(
+                    p_session_token_hash text,p_tenant_id uuid,p_require_recent_auth boolean DEFAULT false
+                ) RETURNS TABLE(user_id uuid,tenant_id uuid,actor_role varchar(20))
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+                BEGIN
+                    IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{{64}}$'
+                       OR p_tenant_id IS NULL THEN RETURN; END IF;
+                    RETURN QUERY
+                    SELECT a.user_id,m.tenant_id,m.role
+                      FROM {}.auth_sessions a
+                      JOIN {}.app_users u ON u.id=a.user_id
+                      JOIN {}.tenant_memberships m ON m.user_id=a.user_id
+                     WHERE a.token_hash=p_session_token_hash::char(64)
+                       AND a.revoked_at IS NULL AND a.expires_at>pg_catalog.now()
+                       AND u.status='active' AND u.deleted_at IS NULL
+                       AND m.tenant_id=p_tenant_id AND m.status='active'
+                       AND (NOT p_require_recent_auth OR
+                            a.authenticated_at>=pg_catalog.now()-INTERVAL '15 minutes');
+                END;
+                $fn$;
+            """).format(s, s, s, s))
+            cls.conn.execute(sql.SQL("""
+                GRANT SELECT (token_hash,user_id,authenticated_at,expires_at,revoked_at)
+                    ON {}.auth_sessions TO {};
+                GRANT SELECT (id,status,deleted_at) ON {}.app_users TO {};
+                GRANT SELECT (tenant_id,user_id,role,status) ON {}.tenant_memberships TO {};
+                ALTER FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean)
+                    OWNER TO {};
+            """).format(
+                s, sql.Identifier(cls.owner), s, sql.Identifier(cls.owner),
+                s, sql.Identifier(cls.owner), s, sql.Identifier(cls.owner)
+            ))
+            migration = MIGRATION.read_text(encoding="utf-8")
+            migration = migration.replace("public.", f'"{cls.schema_name}".')
+            migration = migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+            cls.conn.execute(migration, prepare=False)
+            worker_migration = WORKER_MIGRATION.read_text(encoding="utf-8")
+            worker_migration = worker_migration.replace("public.", f'"{cls.schema_name}".')
+            worker_migration = worker_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+            cls.conn.execute(worker_migration, prepare=False)
+            api_migration = PUBLICATION_API_MIGRATION.read_text(encoding="utf-8")
+            api_migration = api_migration.replace("public.", f'"{cls.schema_name}".')
+            api_migration = api_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+            cls.conn.execute(api_migration, prepare=False)
+            dispatch_intent_migration = DISPATCH_INTENT_MIGRATION.read_text(encoding="utf-8")
+            dispatch_intent_migration = dispatch_intent_migration.replace("public.", f'"{cls.schema_name}".')
+            dispatch_intent_migration = dispatch_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+            cls.conn.execute(dispatch_intent_migration, prepare=False)
+            reconciliation_migration = RECONCILIATION_MIGRATION.read_text(encoding="utf-8")
+            reconciliation_migration = reconciliation_migration.replace("public.", f'"{cls.schema_name}".')
+            reconciliation_migration = reconciliation_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+            cls.conn.execute(reconciliation_migration, prepare=False)
+            lease_recovery_migration = LEASE_RECOVERY_MIGRATION.read_text(encoding="utf-8")
+            lease_recovery_migration = lease_recovery_migration.replace("public.", f'"{cls.schema_name}".')
+            lease_recovery_migration = lease_recovery_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+            cls.conn.execute(lease_recovery_migration, prepare=False)
+            uncertain_intent_migration = UNCERTAIN_INTENT_MIGRATION.read_text(encoding="utf-8")
+            uncertain_intent_migration = uncertain_intent_migration.replace("public.", f'"{cls.schema_name}".')
+            uncertain_intent_migration = uncertain_intent_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+            cls.conn.execute(uncertain_intent_migration, prepare=False)
+            cls.conn.commit()
+
+        except BaseException:
+            try:
+                cls.conn.rollback()
+            except psycopg.Error:
+                pass
+            finally:
+                cls.conn.close()
+            raise
 
     @classmethod
     def tearDownClass(cls):
