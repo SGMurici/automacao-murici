@@ -35,6 +35,22 @@ class LinkedInAnalyticsClientTests(unittest.TestCase):
         self.assertEqual(request.get_header("X-restli-protocol-version"), "2.0.0")
         self.assertEqual(opener.call_args.kwargs["timeout"], 15)
 
+    def test_ugc_post_uses_ugc_restli_entity_kind(self):
+        payload = {"elements": [{
+            "metricType": "REACTION",
+            "count": 4,
+            "targetEntity": {"ugcPost": "urn:li:ugcPost:123456"},
+        }]}
+        with patch.object(analytics, "open_no_redirect", return_value=self._response(payload)) as opener:
+            result = analytics.get_member_post_metric(
+                "opaque-token", "202612", "urn:li:ugcPost:123456", "REACTION"
+            )
+        self.assertEqual(result[0]["count"], 4)
+        self.assertIn(
+            "entity=(ugc:urn%3Ali%3AugcPost%3A123456)",
+            opener.call_args.args[0].full_url,
+        )
+
     def test_aggregate_request_uses_me_finder(self):
         with patch.object(
             analytics, "open_no_redirect",
