@@ -11,6 +11,55 @@ A integração LinkedIn do KAPPA tem dois fluxos de primeira classe:
 
 A publicação não deve depender da autorização de analytics. A indisponibilidade ou falta de aprovação de analytics nunca pode bloquear o OAuth de publicação, a fila de posts ou o status da conta de publicação.
 
+## Auditoria do bloqueio atual e alternativa externa pesquisada (11/12/2026)
+
+### Bloqueios confirmados na implementação legada
+
+A implementação anterior **ainda bloqueia analytics automático** por quatro razões independentes:
+
+1. `LINKEDIN_ANALYTICS_AUTOMATIC_ENABLED` usa default `false`; com a configuração ausente, `POST /analytics/collect` retorna HTTP 410 sem consultar o LinkedIn.
+2. A rotina legada obtém token por `linkedin_token_from_database()` e percorre `editorial_posts` globais; não está ligada à conexão session-bound por cliente criada no OAuth novo.
+3. O OAuth session-bound valida igualdade exata com `PUBLISHING_SCOPES = {openid, profile, email, w_member_social}`. Adicionar `r_member_postAnalytics` ao mesmo consentimento faria o callback rejeitar o conjunto de scopes; ainda não há fluxo de consentimento separado para analytics.
+4. A migration legada 0015 cria snapshots e collection runs sem tenant/usuário/conexão. Ela não pode ser fonte de verdade de analytics multi-tenant.
+
+### Defeito identificado na primeira versão do novo cliente direto
+
+A primeira versão de `linkedin_analytics_client.py` usava `ugcPost` como tipo no filtro Rest.li. A documentação oficial exige `ugc` para URNs `urn:li:ugcPost` e `share` para URNs `urn:li:share`. Corrigido na branch desta PR e coberto por teste específico. Isso corrige o contrato de request, mas não substitui aprovação/consentimento OAuth nem habilita os endpoints/worker.
+
+### API alternativa encontrada: Ayrshare
+
+Ayrshare é a alternativa mais adequada encontrada para um SaaS multi-cliente porque oferece API de publicação e analytics, com perfil separado por cliente. Sua documentação confirma:
+- Analytics por post e por conta LinkedIn.
+- Consulta de analytics de publicações que não foram publicadas pela Ayrshare, usando o Social Post ID e `searchPlatformId=true`; o perfil LinkedIn conectado deve ser proprietário da publicação.
+- Analytics de perfil pessoal com seguidores e séries de crescimento; exemplos de post pessoal incluem impressões, alcance único, reações, comentários, compartilhamentos e métricas de vídeo.
+- `lastUpdated` e `nextUpdate` para controlar a frequência de atualização e evitar polling inútil.
+- Gestão de múltiplos clientes via User Profiles/Profile Keys.
+
+**Custo e risco financeiro:** a página pública exibe Launch a US$299/mês para até 10 perfis e Business a partir de US$599/mês para 30 perfis; a oferta multi-user informa início em US$499/mês com faturamento anual. Valores sujeitos a negociação/atualização. É custo recorrente alto para validar o produto em estágio inicial.
+
+**Limitações e validação obrigatória:** a cobertura de métricas pessoais e por post deve ser confirmada em sandbox com uma conta pessoal real do LinkedIn antes da contratação. A documentação mostra métricas extensas para membros, mas os dados e escopos efetivos dependem do perfil reautorizado e do acesso do provedor. Não presumir equivalência integral a todas as 11 métricas nativas em todos os tipos de publicação.
+
+### Outra opção avaliada: Metricool API
+
+Metricool oferece API para exportar métricas e programar/publicar posts, mas a API está disponível apenas em planos Advanced/Custom. A própria documentação de suporte informa que, em perfis pessoais do LinkedIn, métricas por post só ficam disponíveis para conteúdos publicados pelo Metricool. Isso acoplaria a publicação do KAPPA a outro fornecedor e não resolve bem o histórico de posts publicados diretamente pelo KAPPA.
+
+### Decisão técnica recomendada
+
+- **Não substituir imediatamente** a API oficial LinkedIn por uma API paga. Primeiro manter o adaptador nativo como provider primário, corrigido, com OAuth analytics separado e capability própria.
+- Projetar uma interface provider-agnostic para que Ayrshare possa ser ligado como provider alternativo sem reescrever o domínio de snapshots e analytics.
+- Fazer prova de conceito Ayrshare apenas após cotação/avaliação de custo e teste de escopo/retorno de métricas para perfil pessoal. Se aprovado, começar com piloto limitado; não tornar o custo obrigatório para todos os clientes.
+- Não usar scraping, automação de navegador ou APIs não oficiais para contornar permissões do LinkedIn.
+
+Fontes oficiais consultadas:
+- LinkedIn Member Post Statistics: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/members/post-statistics?view=li-lms-2026-09
+- LinkedIn Increasing Access: https://learn.microsoft.com/en-us/linkedin/marketing/increasing-access?view=li-lms-2026-05
+- Ayrshare Analytics overview: https://app.ayrshare.com/docs/apis/analytics/overview
+- Ayrshare Analytics by Social ID: https://app.ayrshare.com/docs/apis/analytics/social-by-id
+- Ayrshare Social Analytics: https://app.ayrshare.com/docs/apis/analytics/social
+- Ayrshare pricing: https://www.ayrshare.com/pricing/
+- Metricool API access: https://help.metricool.com/basic-guide-for-api-integration-r97af
+- Metricool LinkedIn analytics availability: https://help.metricool.com/your-metrics-in-metricool-full-guide-pcwam
+
 ## Limite real da API LinkedIn
 
 A API oficial `memberCreatorPostAnalytics` oferece consultas de um post (`q=entity`) e agregadas para o membro autenticado (`q=me`). A permissão necessária é `r_member_postAnalytics`, vinculada ao produto Community Management API. As métricas documentadas incluem impressões, membros alcançados, reações, comentários, compartilhamentos e, conforme o tipo de consulta, salvamentos, envios, cliques e conversões de seguidores/visitas ao perfil.
