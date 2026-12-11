@@ -42,20 +42,30 @@ ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 class HomologationRoleScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.conn = psycopg.connect(DATABASE_URL)
-        existing = cls.conn.execute(
-            "SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
-            (list(ROLE_NAMES),),
-        ).fetchall()
-        if existing:
-            cls.conn.close()
-            raise RuntimeError(
-                "Homologation role-script test requires a clean disposable PostgreSQL "
-                f"cluster; pre-existing roles: {[row[0] for row in existing]}"
-            )
-        for script in SCRIPTS:
-            cls.conn.execute(script.read_text(encoding="utf-8"), prepare=False)
-        cls.conn.commit()
+    def setUpClass(cls):
+        cls.conn = psycopg.connect(DATABASE_URL, application_name="kappa_homologation_role_script_test")
+        try:
+            existing = cls.conn.execute(
+                "SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY(%s)",
+                (list(ROLE_NAMES),),
+            ).fetchall()
+            if existing:
+                raise RuntimeError(
+                    "Homologation role-script test requires a clean disposable PostgreSQL "
+                    f"cluster; pre-existing roles: {[row[0] for row in existing]}"
+                )
+            for script in SCRIPTS:
+                cls.conn.execute(script.read_text(encoding="utf-8"), prepare=False)
+            cls.conn.commit()
+
+        except BaseException:
+            try:
+                cls.conn.rollback()
+            except psycopg.Error:
+                pass
+            finally:
+                cls.conn.close()
+            raise
 
     @classmethod
     def tearDownClass(cls):
