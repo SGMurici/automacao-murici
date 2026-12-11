@@ -168,7 +168,10 @@ def get_member_post_metric(access_token, api_version, post_urn, metric_type,
     if not isinstance(post_urn, str) or not POST_URN_PATTERN.fullmatch(post_urn):
         raise ValueError("post_urn must be a LinkedIn share or ugcPost URN")
     date_range_value = _date_range_parameter(date_range)
-    entity_kind, _identifier = post_urn.split(":", 3)[2:]
+    urn_kind = post_urn.split(":", 3)[2]
+    # LinkedIn Rest.li entity finder uses "ugc" (not "ugcPost") for
+    # urn:li:ugcPost identifiers; share URNs use "share".
+    entity_kind = "ugc" if urn_kind == "ugcPost" else "share"
     encoded_urn = urllib.parse.quote(post_urn, safe="")
     entity_value = f"({entity_kind}:{encoded_urn})"
     query = f"q=entity&entity={entity_value}&queryType={metric_type}&aggregation={aggregation}"
