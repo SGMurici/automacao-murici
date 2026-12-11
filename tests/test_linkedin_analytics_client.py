@@ -55,6 +55,12 @@ class LinkedInAnalyticsClientTests(unittest.TestCase):
                 )
         opener.assert_not_called()
 
+    def test_rejects_non_string_metric_and_aggregation(self):
+        with self.assertRaisesRegex(ValueError, "metric"):
+            analytics.get_member_aggregate_metric("token", "202612", ["REACTION"])
+        with self.assertRaisesRegex(ValueError, "Aggregation"):
+            analytics.get_member_aggregate_metric("token", "202612", "REACTION", aggregation=[])
+
     def test_rejects_invalid_post_urn_and_api_version(self):
         with self.assertRaisesRegex(ValueError, "URN"):
             analytics.get_member_post_metric("token", "202612", "urn:li:person:123", "REACTION")
@@ -100,6 +106,11 @@ class LinkedInAnalyticsClientTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "date_range"):
             analytics.get_member_aggregate_metric(
                 "opaque-token", "202612", "REACTION", date_range={"start": {"year": 2026}}
+            )
+        with self.assertRaisesRegex(ValueError, "calendar date"):
+            analytics.get_member_aggregate_metric(
+                "opaque-token", "202612", "REACTION",
+                date_range={"start": {"year": 2026, "month": 2, "day": 30}},
             )
 
     def test_provider_http_error_does_not_reflect_response_body(self):
