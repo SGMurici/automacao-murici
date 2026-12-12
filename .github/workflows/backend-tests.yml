@@ -1,6 +1,9 @@
 name: Backend regression tests
 
 on:
+  push:
+    branches:
+      - fix/linkedin-api-oauth-runtime-membership-2026-12-09
   pull_request:
     branches:
       - main
