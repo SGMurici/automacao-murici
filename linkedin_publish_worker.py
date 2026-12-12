@@ -384,6 +384,11 @@ def main(argv=None):
         action="store_true",
         help="process at most one eligible publication and exit (for scheduled jobs)",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify worker database identity and exit without claiming or publishing",
+    )
     args = parser.parse_args([] if argv is None else argv)
 
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
@@ -401,6 +406,15 @@ def main(argv=None):
         raise RuntimeError("LINKEDIN_API_VERSION is required and must use YYYYMM format")
 
     connection_factory = lambda: _worker_connection_factory(database_url, expected_login)
+    if args.check:
+        # Opening the verified connection validates LOGIN/NOINHERIT,
+        # membership options and the dedicated NOLOGIN executor role.
+        # No queue capability is invoked and no publication can be claimed.
+        with connection_factory():
+            pass
+        logger.info("LinkedIn worker database identity preflight passed")
+        return {"status": "ready"}
+
     if args.once:
         result = run_once(
             connection_factory,
