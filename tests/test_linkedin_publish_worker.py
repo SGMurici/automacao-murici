@@ -1,6 +1,7 @@
 import io
 import urllib.error
 import unittest
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import linkedin_publish_worker as worker
@@ -134,6 +135,27 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
             token_encryption_key="test-key",
             linkedin_api_version="202608",
         )
+
+    @patch.dict("os.environ", {
+        "TOKEN_ENCRYPTION_KEY": "test-key",
+        "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
+        "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
+        "LINKEDIN_API_VERSION": "202608",
+    }, clear=True)
+    def test_main_check_verifies_database_identity_without_claiming_or_publishing(self):
+        with patch.object(
+            worker, "_worker_connection_factory", return_value=nullcontext()
+        ) as connection_factory, patch.object(worker, "run_once") as run_once, patch.object(
+            worker, "run_forever"
+        ) as run_forever:
+            result = worker.main(["--check"])
+
+        self.assertEqual(result, {"status": "ready"})
+        connection_factory.assert_called_once_with(
+            "postgresql://worker.invalid/db", "linkedin_worker"
+        )
+        run_once.assert_not_called()
+        run_forever.assert_not_called()
 
     @patch.dict("os.environ", {
         "TOKEN_ENCRYPTION_KEY": "test-key",
