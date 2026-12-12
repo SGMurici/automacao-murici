@@ -1,6 +1,12 @@
 name: Backend regression tests
 
 on:
+  # Keep the nested worker branch independently verifiable even when its PR
+  # targets another feature branch. This is intentionally scoped to PR #65's
+  # current head branch; normal PR validation remains unchanged.
+  push:
+    branches:
+      - fix/linkedin-worker-executor-role-provisioning-2026-12-08
   pull_request:
     branches:
       - main
