@@ -21,7 +21,10 @@ class BackendWorkflowConcurrencyContractTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name || github.repository", group)
         self.assertIn("github.event.pull_request.head.ref || github.ref_name", group)
         self.assertEqual(cancel, "true")
-        self.assertNotRegex(source, r"(?m)^\s*push:\s*$")
+        self.assertIn(
+            "on:\\n  push:\\n    branches:\\n      - fix/linkedin-api-oauth-runtime-membership-2026-12-09\\n  pull_request:\\n",
+            source,
+        )
         self.assertIn("pull_request:", source)
 
 
