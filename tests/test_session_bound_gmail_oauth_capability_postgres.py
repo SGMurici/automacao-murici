@@ -37,7 +37,6 @@ MIGRATIONS = (
 class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-    def setUpClass(cls):
         cls.schema = "gmail_capability_" + uuid.uuid4().hex
         cls.conn = psycopg.connect(
             DATABASE_URL, application_name="kappa_gmail_oauth_capability_setup"
