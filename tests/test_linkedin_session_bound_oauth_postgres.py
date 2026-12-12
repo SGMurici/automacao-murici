@@ -26,7 +26,6 @@ UNCERTAIN_INTENT_MIGRATION = ROOT / "migrations" / "0056_linkedin_uncertain_requ
 class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-    def setUpClass(cls):
         cls.schema_name = "linkedin_oauth_" + uuid.uuid4().hex
         cls.schema = sql.Identifier(cls.schema_name)
         cls.owner = "kappa_oauth_capability_owner"
