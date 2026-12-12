@@ -38,6 +38,7 @@ def _set_oauth_response_security_headers(response):
     return response
 
 APP_LINK_HOST = "automacao-murici.onrender.com"
+CUSTOMER_REDIRECT_URI = "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback"
 APP_LINK_RETURN_URI = "https://automacao-murici.onrender.com/kappa/linkedin/oauth/return"
 ANDROID_APPLICATION_ID = "com.murici.careerintelligence"
 
@@ -162,16 +163,20 @@ def _fernet():
 def _required_config():
     client_id = os.environ.get("LINKEDIN_CLIENT_ID")
     client_secret = os.environ.get("LINKEDIN_CLIENT_SECRET")
-    redirect_uri = os.environ.get("LINKEDIN_CUSTOMER_REDIRECT_URI")
-    if not client_id or not client_secret or not redirect_uri:
-        raise RuntimeError("Customer LinkedIn OAuth configuration unavailable")
+    # The redirect URI is part of the registered LinkedIn application contract.
+    # Keep one canonical value in code so an otherwise valid legacy Render
+    # credential pair does not require a redundant environment variable.
+    # If an override is present, fail closed unless it is byte-for-byte canonical.
+    redirect_uri = os.environ.get("LINKEDIN_CUSTOMER_REDIRECT_URI", CUSTOMER_REDIRECT_URI)
+    if not client_id or not client_secret:
+        raise RuntimeError("Customer LinkedIn OAuth credentials unavailable")
     try:
         parsed = urllib.parse.urlsplit(redirect_uri)
         parsed_port = parsed.port
     except ValueError:
         raise RuntimeError("Customer LinkedIn redirect URI is invalid") from None
     if (
-        redirect_uri != "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback"
+        redirect_uri != CUSTOMER_REDIRECT_URI
         or parsed.scheme != "https"
         or parsed.hostname != APP_LINK_HOST
         or parsed.path != "/api/v1/linkedin/oauth/callback"
@@ -179,7 +184,7 @@ def _required_config():
         or parsed.username or parsed.password or parsed.query or parsed.fragment
     ):
         raise RuntimeError("Customer LinkedIn redirect URI must match the canonical HTTPS callback")
-    return client_id, client_secret, redirect_uri
+    return client_id, client_secret, CUSTOMER_REDIRECT_URI
 
 
 def _read_provider_json(response):

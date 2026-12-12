@@ -310,6 +310,20 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "canonical HTTPS callback"):
             linkedin_oauth._required_config()
 
+    @patch.dict(os.environ, {
+        "LINKEDIN_CLIENT_ID": "client-id",
+        "LINKEDIN_CLIENT_SECRET": "client-secret",
+    }, clear=True)
+    def test_customer_redirect_uri_defaults_to_canonical_without_extra_render_variable(self):
+        self.assertEqual(
+            linkedin_oauth._required_config(),
+            (
+                "client-id",
+                "client-secret",
+                "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback",
+            ),
+        )
+
     def test_customer_redirect_uri_must_be_https(self):
         with self.assertRaises(RuntimeError):
             linkedin_oauth._required_config()
