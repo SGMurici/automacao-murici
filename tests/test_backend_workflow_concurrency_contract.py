@@ -22,7 +22,7 @@ class BackendWorkflowConcurrencyContractTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.ref || github.ref_name", group)
         self.assertEqual(cancel, "true")
         self.assertIn(
-            "  push:\\n    branches:\\n      - fix/linkedin-worker-executor-role-provisioning-2026-12-08\\n",
+            "  push:\n    branches:\n      - fix/linkedin-worker-executor-role-provisioning-2026-12-08\n",
             source,
         )
         self.assertIn("pull_request:", source)
