@@ -42,7 +42,6 @@ ROLE_NAMES = CAPABILITY_ROLE_NAMES + RUNTIME_ROLE_NAMES
 class HomologationRoleScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-    def setUpClass(cls):
         cls.conn = psycopg.connect(DATABASE_URL, application_name="kappa_homologation_role_script_test")
         try:
             existing = cls.conn.execute(
