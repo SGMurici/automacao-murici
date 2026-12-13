@@ -93,7 +93,7 @@ TOKEN_URL = "https://www.linkedin.com/oauth/v2/accessToken"
 INTROSPECT_URL = "https://www.linkedin.com/oauth/v2/introspectToken"
 USERINFO_URL = "https://api.linkedin.com/v2/userinfo"
 
-PUBLISHING_SCOPES = frozenset({"openid", "profile", "w_member_social"})
+PUBLISHING_SCOPES = frozenset({"openid", "w_member_social"})
 STATE_TTL_SECONDS = 600
 TICKET_TTL_SECONDS = 600
 STATE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
