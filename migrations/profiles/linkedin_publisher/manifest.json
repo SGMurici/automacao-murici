@@ -23,7 +23,8 @@
     "migrations/0011_otp_email_transactional_outbox.sql",
     "migrations/0012_global_administrators.sql",
     "migrations/0013_otp_delivery_uncertainty.sql",
-    "migrations/0014_identity_hash_format_constraints.sql"
+    "migrations/0014_identity_hash_format_constraints.sql",
+    "migrations/0015_account_deletion_global_admin_capability.sql"
   ],
   "profile_foundation_migrations": [
     "migrations/profiles/linkedin_publisher/0001_foundation.sql",
@@ -67,6 +68,7 @@
     "Identity/outbox migrations are retained to preserve the existing Android OTP signup/login contract.",
     "The profile foundation recreates the provider-neutral session resolver and LinkedIn-only relational prerequisites without importing Gmail/Google tables.",
     "The capability migrations 0050-0061 are reused unchanged; any future incompatibility must be fixed with forward-only profile migrations, never by editing historical files.",
-    "The API identity executor receives narrowly scoped column grants for HTTP identity/OTP/consent/audit/account-request SQL; global-admin row locking is isolated behind a SECURITY DEFINER capability. Runtime LOGIN memberships remain out-of-band."
+    "The API identity executor receives narrowly scoped column grants for HTTP identity/OTP/consent/audit/account-request SQL; global-admin row locking is isolated behind a SECURITY DEFINER capability. Runtime LOGIN memberships remain out-of-band.",
+    "Migration 0015 adds a SECURITY DEFINER global-admin row-lock check for account deletion; the web identity executor can call it but never receives UPDATE on global_administrators."
   ]
 }
