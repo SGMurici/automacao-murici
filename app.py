@@ -27,7 +27,7 @@ import otp_email_outbox
 import account_deletion_core
 import global_admin_core
 from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_triage_items
-from linkedin_oauth import linkedin_oauth_bp
+from linkedin_oauth import CUSTOMER_REDIRECT_URI, linkedin_oauth_bp
 from linkedin_publications_api import create_linkedin_publications_blueprint
 
 
@@ -1361,6 +1361,13 @@ def readiness():
             "DATABASE_URL": DATABASE_URL,
             "LINKEDIN_CLIENT_ID": LINKEDIN_CLIENT_ID,
             "LINKEDIN_CLIENT_SECRET": LINKEDIN_CLIENT_SECRET,
+            "LINKEDIN_CUSTOMER_REDIRECT_URI_CANONICAL": (
+                "canonical"
+                if os.environ.get(
+                    "LINKEDIN_CUSTOMER_REDIRECT_URI", CUSTOMER_REDIRECT_URI
+                ) == CUSTOMER_REDIRECT_URI
+                else None
+            ),
             "TOKEN_ENCRYPTION_KEY": TOKEN_ENCRYPTION_KEY,
             "ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": os.environ.get(
                 "ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS"
