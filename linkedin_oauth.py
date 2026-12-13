@@ -362,7 +362,9 @@ def linkedin_oauth_callback():
             raise ValueError("Invalid LinkedIn token response")
 
         granted_scopes = _introspect_and_validate(access_token, client_id, client_secret)
-        external_account_id, account_label = _get_userinfo(access_token)
+        provider_subject, account_label = _get_userinfo(access_token)
+        # Persist only a one-way pseudonymous identifier, never the raw OIDC sub.
+        external_account_id = hashlib.sha256(provider_subject.encode("utf-8")).hexdigest()
         encrypted_access_token = _fernet().encrypt(access_token.encode("utf-8"))
         ticket = secrets.token_hex(32)
         ticket_hash = _sha256_hex(ticket)
