@@ -42,7 +42,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
             "requested_by_user_id": self.user_id,
             "external_connection_id": self.connection_id,
             "external_account_id": "member-123",
-            "granted_scopes": ["email", "openid", "profile", "w_member_social"],
+            "granted_scopes": ["openid", "w_member_social"],
             "access_token_ciphertext": cipher.encrypt(b"opaque-token"),
             "token_expires_at": datetime.now(timezone.utc) + timedelta(hours=1),
         }
