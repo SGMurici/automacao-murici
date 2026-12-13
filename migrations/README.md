@@ -308,10 +308,19 @@ It deliberately does not create `editorial_posts`, analytics tables/snapshots, G
 
 ### Validation
 
-`tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates only temporary NOLOGIN capability roles and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7.
+`tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates temporary NOLOGIN capability roles, a disposable LOGIN test principal, and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. The harness also executes the API membership activation script and performs positive/negative SQL operations as the web LOGIN. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7. CI #1883 passed 641 tests on PostgreSQL 16 and 641 on PostgreSQL 18.7 on HEAD `6eaad374e0aeffad6e26e2ef113b1b1e21eccb78`.
 
-This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The HTTP route/profile switch is included in this PR, but the LinkedIn-only runtime is not yet deployable until API role grants, OTP delivery, App Links, and LinkedIn terms gates are cleared. Runtime LOGIN credentials, memberships, and secrets remain a separate controlled provisioning step.
+This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The HTTP route/profile switch and draft API identity grants are included and CI-validated, but the LinkedIn-only runtime is not yet deployable until OTP delivery, Android App Links, LinkedIn terms, independent security review, and runtime credential/membership provisioning are cleared. No production LOGIN, membership, or secret has been provisioned.
 
+
+
+### API identity role and account-deletion capability
+
+- `0062_account_deletion_global_admin_capability.sql` creates `kappa_is_global_admin_revoked_for_account_deletion(uuid)` as SECURITY DEFINER with fixed `pg_catalog` search path. Its NOLOGIN owner alone receives the UPDATE-column privilege needed for `SELECT ... FOR UPDATE` on `global_administrators`; PUBLIC execution is revoked.
+- `0002_api_identity_runtime_grants.sql` grants column-scoped privileges to `kappa_api_identity_executor` for the Android identity/session, OTP, consent/audit, and account-deletion request/status routes. It does not grant access to LinkedIn queue, OAuth state/ticket, external-connection, or token tables. Outbox payloads are INSERT-only; identity ciphertext is INSERT-only; audit/consent are INSERT-only; global-admin rows are SELECT-only.
+- Concurrent signup cleanup now tombstones the losing pending user rather than requiring DELETE on `app_users`.
+- `activate_linkedin_api_oauth_executor_membership.sql` grants the web LOGIN exactly two NOLOGIN memberships: `kappa_api_oauth_executor` and `kappa_api_identity_executor`, with INHERIT/SET enabled and ADMIN disabled. The LOGIN receives no direct table/column/sequence ACLs. The identity capability owner is never granted to a runtime login.
+- The clean-bootstrap harness validates the dual membership, identity/OTP/audit/account-request DML, global-admin check/lock behavior, and denial of ciphertext reads, outbox reads, LinkedIn table access, global-admin UPDATE, and DDL.
 
 ### HTTP deployment profile gate
 
