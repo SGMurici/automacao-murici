@@ -319,3 +319,5 @@ The same Draft PR now adds `KAPPA_DEPLOYMENT_PROFILE` to `app.py`:
 Important naming correction: `linkedin_oauth_bp` is the customer-owned tenant-scoped OAuth flow and must remain enabled. The legacy single-account browser endpoints are direct routes in `app.py` (`/linkedin/login`, `/linkedin/callback`, `/linkedin/publish`).
 
 `tests/test_deployment_profile_routes.py` runs isolated subprocess imports to prove both the reduced route surface and unchanged default full profile. The route gate is not a substitute for the deployment's independent worker preflight or role/secret provisioning.
+
+The publisher readiness check also rejects any `LINKEDIN_CUSTOMER_REDIRECT_URI` override that differs byte-for-byte from the canonical callback URI declared by `linkedin_oauth.py`.
