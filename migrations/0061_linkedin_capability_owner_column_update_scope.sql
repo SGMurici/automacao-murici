@@ -5,6 +5,26 @@
 REVOKE UPDATE ON TABLE public.linkedin_publish_queue
     FROM kappa_oauth_capability_owner;
 
+-- REVOKE of the table-level grant also clears prior column ACL entries.
+-- Re-establish only the union of columns used by the audited capabilities.
+GRANT UPDATE (
+    status,
+    external_connection_id,
+    attempts,
+    locked_at,
+    reconciliation_required_at,
+    published_at,
+    linkedin_post_id,
+    linkedin_post_url,
+    error_message,
+    updated_at,
+    lease_token,
+    lease_expires_at,
+    scheduled_for,
+    last_error_code,
+    dispatch_intent_at
+) ON public.linkedin_publish_queue TO kappa_oauth_capability_owner;
+
 DO $kappa$
 DECLARE
     v_column text;
