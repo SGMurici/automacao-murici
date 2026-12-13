@@ -120,6 +120,10 @@ class BufferGraphQLClientTests(unittest.TestCase):
 
     @patch("buffer_api_client.open_no_redirect")
     def test_create_post_uses_automatic_scheduling_for_linkedin(self, open_request):
+        due_at = datetime.now(timezone.utc) + timedelta(days=7)
+        expected_due = due_at.astimezone(timezone.utc).replace(
+            microsecond=(due_at.microsecond // 1000) * 1000
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         open_request.side_effect = [
             _Response({"data": {"channels": [
                 {"id": "linkedin-channel", "name": "Profile", "service": "linkedin", "type": "profile"}
@@ -127,12 +131,11 @@ class BufferGraphQLClientTests(unittest.TestCase):
             _Response({"data": {"createPost": {"post": {
                 "id": "post-123",
                 "text": "Approved LinkedIn post",
-                "dueAt": "2026-12-20T12:00:00.000Z",
+                "dueAt": expected_due,
                 "status": "scheduled",
                 "channelId": "linkedin-channel",
             }}}}),
         ]
-        due_at = datetime.now(timezone.utc) + timedelta(days=7)
         receipt = self.client.create_linkedin_text_post(
             organization_id="org-1",
             channel_id="linkedin-channel",
