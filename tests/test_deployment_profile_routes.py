@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_profile(profile):
+def run_profile(profile, redirect_uri=None):
     env = os.environ.copy()
     env.pop("GOOGLE_CLIENT_ID", None)
     env.pop("GOOGLE_CLIENT_SECRET", None)
@@ -20,6 +20,10 @@ def run_profile(profile):
         env.pop("KAPPA_DEPLOYMENT_PROFILE", None)
     else:
         env["KAPPA_DEPLOYMENT_PROFILE"] = profile
+    if redirect_uri is None:
+        env.pop("LINKEDIN_CUSTOMER_REDIRECT_URI", None)
+    else:
+        env["LINKEDIN_CUSTOMER_REDIRECT_URI"] = redirect_uri
 
     script = r'''
 import json
@@ -104,6 +108,14 @@ class DeploymentProfileRouteTests(unittest.TestCase):
             result["readiness_payload"]["features"]["google_oauth_configured"],
             False,
         )
+
+    def test_publisher_readiness_rejects_noncanonical_customer_redirect_override(self):
+        result = run_profile(
+            "linkedin_publisher",
+            redirect_uri="https://example.invalid/linkedin/callback",
+        )
+        missing = set(result["readiness_payload"]["missing_settings"])
+        self.assertIn("LINKEDIN_CUSTOMER_REDIRECT_URI_CANONICAL", missing)
 
     def test_full_profile_preserves_existing_google_and_legacy_route_registration(self):
         result = run_profile(None)
