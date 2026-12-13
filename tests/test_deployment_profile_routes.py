@@ -84,6 +84,7 @@ class DeploymentProfileRouteTests(unittest.TestCase):
 
         self.assertEqual(result["profile"], "linkedin_publisher")
         self.assertIn("/api/v1/auth/signup/request", routes)
+        self.assertIn("/api/v1/consents/sync", routes)
         self.assertIn("/api/v1/me", routes)
         self.assertIn("/api/v1/linkedin/oauth/start", routes)
         self.assertIn("/api/v1/linkedin/oauth/callback", routes)
