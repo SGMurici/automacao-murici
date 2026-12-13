@@ -1804,6 +1804,67 @@ def bearer_session_token():
     return token
 
 
+@app.post("/api/v1/consents/sync")
+def api_sync_consent_events():
+    """Synchronize append-only Android consent decisions for the active tenant."""
+    token = bearer_session_token()
+    if not token:
+        return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
+    try:
+        tenant_id = str(uuid.UUID(request.headers.get("X-Tenant-ID", "")))
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
+    if not request.is_json:
+        return jsonify({"status": "erro", "mensagem": "Envie os consentimentos em JSON."}), 400
+
+    data = request.get_json(silent=True)
+    events = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(events, list) or not 1 <= len(events) <= 6:
+        return jsonify({"status": "erro", "mensagem": "Envie de um a seis eventos de consentimento."}), 400
+
+    session_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    try:
+        with get_db_connection() as conn:
+            user_id = identity_core.validate_session(conn, token)
+            if not user_id:
+                return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
+            if not authorization_core.active_tenant_role(conn, user_id, tenant_id):
+                return jsonify({"status": "erro", "mensagem": "Tenant sem vínculo ativo para esta sessão."}), 403
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT public.kappa_sync_consent_events_for_session(
+                           %s,%s,%s::jsonb
+                       )""",
+                    (session_hash, tenant_id, json.dumps(events, separators=(",", ":"))),
+                )
+                processed = int(cur.fetchone()[0])
+            authorization_core.record_audit_event(
+                conn,
+                action="consent.sync",
+                result="success",
+                actor_user_id=user_id,
+                tenant_id=tenant_id,
+                metadata={"event_count": processed},
+            )
+            conn.commit()
+
+        response = jsonify({"status": "ok", "synced_events": processed})
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return response
+    except psycopg.Error as error:
+        if error.sqlstate == "22023":
+            return jsonify({"status": "erro", "mensagem": "Evento de consentimento inválido ou versão desatualizada."}), 400
+        if error.sqlstate == "28000":
+            return jsonify({"status": "erro", "mensagem": "Sessão ou vínculo de tenant inválido."}), 401
+        app.logger.exception("Falha ao sincronizar decisões de consentimento")
+        return safe_error_response("Não foi possível sincronizar as decisões de consentimento.", 503)
+    except Exception:
+        app.logger.exception("Falha ao sincronizar decisões de consentimento")
+        return safe_error_response("Não foi possível sincronizar as decisões de consentimento.", 503)
+
+
 @app.get("/api/v1/me")
 def api_current_user():
     """Retorna somente o usuário autenticado e seus tenants ativos."""
