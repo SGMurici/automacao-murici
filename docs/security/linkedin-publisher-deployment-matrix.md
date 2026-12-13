@@ -131,8 +131,8 @@ Android package declared in the backend:
 `com.murici.careerintelligence`
 
 Cross-repository verification on 13 Dec 2026:
-- Android PR #39 (`feat/android-linkedin-app-link-handoff-2026-12-09`) is OPEN/DRAFT, HEAD `d3c0c8ad726883f529f721054d475c80f775b2a9`.
-- Android CI run #470 (ID `48660469014`) failed on that exact HEAD; the connected GitHub job-log endpoint did not return the logs, so the failure cause is not asserted here. The Android App Link handoff is not yet CI-green and must be repaired/revalidated before cross-repo release.
+- Android PR #39 (`feat/android-linkedin-app-link-handoff-2026-12-09`) is OPEN/DRAFT, current HEAD `4752898b7a899d209d3d594ce808d349919a38f5`.
+- Android CI run #692 failed in both jobs in about two seconds with `runner_id=0`, empty runner name, and zero steps. No runner was allocated; no Gradle/emulator command executed. Repeated runs #470, #681–#684, #691–#692 show the same pattern. The last Android CI that actually ran and passed is #462 on older SHA `dd74813f4041343c145b1de0e1490004c12d604c`; it does not validate the current App Link branch.
 - Its `AndroidManifest.xml` contains an `autoVerify=true` HTTPS intent filter for the exact host/path above. Only `LinkedInOAuthReturnActivity` is exported; `MainActivity` remains `exported=false`.
 - Android PR documentation records a debug signing fingerprint candidate: `e0843e83efca2b32af4a7a13b39a04d9d69357b62b09a421cac1901df5fb1929`. Re-verify it against the APK actually installed on the Redmi 10 before setting Render configuration. The release signing fingerprint is still pending.
 - Android API base URL has no default; `KAPPA_API_BASE_URL` must be explicitly supplied by Gradle property or environment. Do not assume the Render URL is automatically used by the APK.
