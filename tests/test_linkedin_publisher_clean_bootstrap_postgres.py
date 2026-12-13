@@ -441,10 +441,10 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
 
         denied_statements = (
             ("SELECT identity_value_ciphertext FROM user_identities WHERE user_id=%s", (user_id,)),
-            ("SELECT payload_ciphertext FROM otp_email_outbox"),
-            ("SELECT * FROM external_connections"),
-            ("SELECT * FROM linkedin_publish_queue"),
-            ("CREATE TABLE api_runtime_forbidden(id integer)"),
+            ("SELECT payload_ciphertext FROM otp_email_outbox", ()),
+            ("SELECT * FROM external_connections", ()),
+            ("SELECT * FROM linkedin_publish_queue", ()),
+            ("CREATE TABLE api_runtime_forbidden(id integer)", ()),
         )
         for statement, params in denied_statements:
             with self.subTest(statement=statement):
