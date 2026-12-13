@@ -322,3 +322,8 @@ The earlier `ON DELETE CASCADE` references in migrations 0051 and 0057 are inten
 ### One-time OAuth denial callback — 13/12/2026
 
 A provider `access_denied` callback now consumes the pending OAuth state through migration `0060_linkedin_oauth_denial_state_consumption.sql`. The SECURITY DEFINER capability is owned by the NOLOGIN OAuth capability owner, pins `search_path=pg_catalog`, and is executable only by the API OAuth executor. It atomically updates only a matching, unconsumed, unexpired state. The callback redirects to the app's denied result only after a successful consume; expired/unknown/replayed states return 403, and capability failures fail closed. No connection or completion ticket is created. Adapter and disposable PostgreSQL tests cover consume-once and replay rejection. This migration remains Draft pending exact-HEAD PostgreSQL 16/18.7 CI and is not approved for shared database application.
+
+
+### Capability-owner queue UPDATE scope — 13/12/2026
+
+Migration `0061_linkedin_capability_owner_column_update_scope.sql` removes the table-wide UPDATE grant introduced by the editorial-approval migration 0057. The capability owner retains column-level UPDATE only for fields used by the worker lease, dispatch-intent, retry/recovery, success/failure, and reconciliation SECURITY DEFINER functions. The PostgreSQL harness asserts both sides of the contract: required operational columns remain writable, while identity/content/approval columns and table-wide UPDATE are denied. This is a forward-only correction; do not edit or re-run historical migrations on an already-migrated database.
