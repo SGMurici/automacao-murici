@@ -843,8 +843,9 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
 
         completed = self._as_executor(
             sql.SQL("SELECT {}.kappa_complete_linkedin_oauth_for_state(%s,%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
-            (self.state_hash,self.ticket_hash,uuid.uuid4(),"linkedin-subject-123",
-             "LinkedIn account",["openid","w_member_social"],b"encrypted-access-token",
+            (self.state_hash,self.ticket_hash,uuid.uuid4(),
+             hashlib.sha256(b"linkedin-subject-123").hexdigest(),
+             "LinkedIn member",["openid","w_member_social"],b"encrypted-access-token",
              None if False else __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
                  + __import__("datetime").timedelta(hours=1),600),
         )
