@@ -48,18 +48,11 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                     "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
                 ).format(sql.Identifier(role))
             )
-        cls.admin.execute(
-            sql.SQL(
-                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
-                "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
-            ).format(sql.Identifier(API_RUNTIME_LOGIN))
-        )
-        cls.admin.execute(
-            sql.SQL(
-                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
-                "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
-            ).format(sql.Identifier(OTP_RUNTIME_LOGIN))
-        )
+        runtime_login_source = (
+            ROOT / "ops" / "homologation" /
+            "provision_linkedin_publisher_runtime_logins.sql"
+        ).read_text(encoding="utf-8")
+        cls.admin.execute(runtime_login_source, prepare=False)
 
         cls.admin.execute(
             sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema_name))
