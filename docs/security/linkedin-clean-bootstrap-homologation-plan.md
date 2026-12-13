@@ -4,7 +4,7 @@ Status: **design and preflight inventory only**. This document does not authoriz
 
 ## Why the current PostgreSQL harness is not a clean bootstrap
 
-`tests/test_linkedin_session_bound_oauth_postgres.py` creates an isolated schema, roles, membership, base identity tables, OAuth tables, external connections, and publication queue manually. It then applies migrations `0050` through `0056`. This is useful for capability behavior and SQL integration, but it does not prove that the complete migration dependency chain can create those objects from an empty database.
+`tests/test_linkedin_session_bound_oauth_postgres.py` creates an isolated schema, roles, membership, base identity tables, OAuth tables, external connections, and publication queue manually. It then applies migrations `0050` through `0060` against those manually assembled prerequisites. This is useful for capability behavior and SQL integration, but it does not prove that the complete migration dependency chain can create those objects from an empty database. The later migrations are covered by this focused harness; the unresolved bootstrap question is the ordered foundation and editorial-schema provenance before `0050`.
 
 The repository's CI runs this harness on PostgreSQL 16 and 18.7, alongside the other backend tests. Passing that harness must not be described as proof of full clean-install/bootstrap correctness.
 
