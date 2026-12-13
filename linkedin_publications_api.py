@@ -323,7 +323,10 @@ def create_linkedin_publications_blueprint(
                 if parsed_url.path.startswith(path_prefix)
                 else ""
             )
-            decoded_path_id = unquote(raw_path_id, errors="strict") if raw_path_id else ""
+            try:
+                decoded_path_id = unquote(raw_path_id, errors="strict") if raw_path_id else ""
+            except UnicodeDecodeError:
+                return jsonify({"status": "erro", "mensagem": "Identificador codificado da publicação inválido."}), 400
             if (
                 parsed_url.scheme != "https"
                 or parsed_url.hostname not in ("linkedin.com", "www.linkedin.com")
@@ -333,8 +336,8 @@ def create_linkedin_publications_blueprint(
                 or decoded_path_id in (".", "..")
                 or "/" in decoded_path_id
                 or "\\" in decoded_path_id
-                or parsed_url.query
-                or parsed_url.fragment
+                or "?" in post_url
+                or "#" in post_url
                 or parsed_url.username or parsed_url.password
                 or parsed_port not in (None, 443)
             ):
