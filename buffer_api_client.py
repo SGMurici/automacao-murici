@@ -52,7 +52,10 @@ class BufferChannel:
     id: str
     name: str
     service: str
-    channel_type: str | None = None
+    channel_type: str
+    is_disconnected: bool
+    is_locked: bool
+    is_queue_paused: bool
 
 
 @dataclass(frozen=True)
@@ -344,7 +347,7 @@ class BufferClient:
         org = json.dumps(organization_id, ensure_ascii=False)
         result = self.graphql(
             "query { channels(input: { organizationId: " + org + " }) "
-            "{ id name service type } }"
+            "{ id name service type isDisconnected isLocked isQueuePaused } }"
         )
         channels = result.get("channels")
         if not isinstance(channels, list) or len(channels) > 500:
@@ -357,9 +360,20 @@ class BufferClient:
             name = _bounded_text(item.get("name"), 256)
             service = _bounded_text(item.get("service"), 64).lower()
             channel_type = item.get("type")
-            if channel_type is not None and (not isinstance(channel_type, str) or len(channel_type) > 64):
+            is_disconnected = item.get("isDisconnected")
+            is_locked = item.get("isLocked")
+            is_queue_paused = item.get("isQueuePaused")
+            if (
+                not isinstance(channel_type, str) or len(channel_type) > 64
+                or not isinstance(is_disconnected, bool)
+                or not isinstance(is_locked, bool)
+                or not isinstance(is_queue_paused, bool)
+            ):
                 raise BufferProviderError("buffer_channels_invalid")
-            output.append(BufferChannel(channel_id, name, service, channel_type))
+            output.append(BufferChannel(
+                channel_id, name, service, channel_type,
+                is_disconnected, is_locked, is_queue_paused,
+            ))
         return output
 
     def create_linkedin_text_post(
@@ -379,6 +393,9 @@ class BufferClient:
             selected_channel is None
             or selected_channel.service != "linkedin"
             or selected_channel.channel_type != "profile"
+            or selected_channel.is_disconnected
+            or selected_channel.is_locked
+            or selected_channel.is_queue_paused
         ):
             raise ValueError("selected Buffer channel is not a verified personal LinkedIn profile")
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 3000:
