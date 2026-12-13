@@ -306,3 +306,16 @@ It deliberately does not create `editorial_posts`, analytics tables/snapshots, G
 `tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates only temporary NOLOGIN capability roles and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7.
 
 This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The current HTTP route/profile switch is not included in this PR, so the LinkedIn-only runtime is not yet deployable. Runtime LOGIN credentials, memberships, and secrets remain a separate controlled provisioning step.
+
+
+### HTTP deployment profile gate
+
+The same Draft PR now adds `KAPPA_DEPLOYMENT_PROFILE` to `app.py`:
+- `full` (default) preserves existing Gmail, tenant LinkedIn OAuth, legacy single-account LinkedIn, scheduler and analytics route registration.
+- `linkedin_publisher` preserves Android identity/session routes, tenant-scoped `linkedin_oauth_bp` (including App Links), and tenant-scoped `linkedin_publications`; it does not register the Gmail OAuth blueprint.
+- A request guard returns 404 before handler execution for legacy Google/Drive, Gmail triage, single-account LinkedIn, scheduler, analytics and debug/test routes.
+- Profile readiness excludes Google/Gmail and `PUBLISH_SECRET`, and instead requires LinkedIn OAuth settings, token encryption, Android App Links fingerprint configuration, and the existing identity/auth readiness gate.
+
+Important naming correction: `linkedin_oauth_bp` is the customer-owned tenant-scoped OAuth flow and must remain enabled. The legacy single-account browser endpoints are direct routes in `app.py` (`/linkedin/login`, `/linkedin/callback`, `/linkedin/publish`).
+
+`tests/test_deployment_profile_routes.py` runs isolated subprocess imports to prove both the reduced route surface and unchanged default full profile. The route gate is not a substitute for the deployment's independent worker preflight or role/secret provisioning.
