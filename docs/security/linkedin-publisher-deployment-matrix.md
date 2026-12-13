@@ -35,7 +35,7 @@ Set `KAPPA_DEPLOYMENT_PROFILE=linkedin_publisher` only after the database, auth,
 | `FLASK_SECRET_KEY` | Flask session/signing key; keep secret and stable across deploys. |
 | `DATABASE_URL` | API database connection. Must use a dedicated, least-privilege web identity, not a superuser/owner connection. The exact identity/OTP privilege contract still needs a final live negative-privilege test. |
 
-**API database privilege contract — implemented as a draft in PR #73, awaiting CI and independent review:**
+**API database privilege contract — implemented and CI-validated in PR #73; independent review and runtime provisioning remain gated:**
 
 The HTTP identity/account code performs direct SQL. PR #73 now separates these privileges:
 - `kappa_api_oauth_executor`: only the LinkedIn OAuth/publication SECURITY DEFINER functions.
@@ -57,7 +57,7 @@ Current route-to-table dependency map:
 | `/api/v1/admin/session` | `global_administrators`, `app_users`, `auth_sessions`, `audit_events` | SELECT only on admin grants; append-only audit INSERT. |
 | Account deletion request/status | `app_users`, `account_deletion_requests`, `account_deletion_steps`, `auth_sessions` | Column-scoped SELECT/INSERT/UPDATE; global-admin row lock is through SECURITY DEFINER capability. |
 
-The deletion purge worker has a wider footprint and is not included in the web API role. The clean-bootstrap PostgreSQL harness now simulates the web LOGIN, both membership edges, positive identity/OTP/audit/account-request operations, and negative access to ciphertext, outbox reads, LinkedIn tables, global-admin UPDATE, and DDL. CI must pass before this contract is called validated. No production login, membership, or database grant has been provisioned.
+The deletion purge worker has a wider footprint and is not included in the web API role. The clean-bootstrap PostgreSQL harness simulates the web LOGIN, both membership edges, positive identity/OTP/audit/account-request operations, and negative access to ciphertext, outbox reads, LinkedIn tables, global-admin UPDATE, and DDL. CI #1883 passed 641 tests on PostgreSQL 16 and 641 on PostgreSQL 18.7 on HEAD `6eaad374e0aeffad6e26e2ef113b1b1e21eccb78`. This validates the contract in disposable isolated schemas; no production login, membership, or database grant has been provisioned.
 
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Customer-owned LinkedIn OAuth application credentials. |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt LinkedIn tokens. Must be byte-for-byte identical in the API and LinkedIn worker, and independent from identity/outbox keys and peppers. |
