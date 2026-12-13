@@ -274,6 +274,17 @@ The scope reduction and SHA-256 pseudonymization minimize the data KAPPA receive
 
 Before any real OAuth connection, obtain written confirmation from LinkedIn that (1) the OIDC `sub` returned by UserInfo qualifies as a permitted Member Token, and (2) retaining a SHA-256-derived value of that identifier is within the section 4.2 exception. Until then, treat persistence of the hash as experimental and do not connect real accounts. This storage question is separate from section 3.1(26), which blocks automated posting absent written authorization or a controlling agreement.
 
+### P0 implementation mismatch — do not enable the API worker
+
+The callback currently stores SHA-256(OIDC `sub`) in `external_account_id`, but `linkedin_publish_worker._provider_publish()` uses `external_account_id` directly as the suffix of `urn:li:person:{...}`. LinkedIn requires its provider-issued Person identifier; the SHA-256 digest is not a valid substitute. The PostgreSQL/worker unit suite does not exercise this end-to-end provider contract (worker unit fixtures use synthetic IDs such as `member-123`).
+
+Before any worker activation, choose and validate one of these designs:
+1. Store the raw OIDC `sub` only if LinkedIn confirms in writing that it qualifies as a storable Member Token under §4.2; then use it as the Person URN suffix.
+2. Persist no provider identifier and add a lease-bound, read-only UserInfo preflight before the durable dispatch-intent boundary; only after a successful preflight should the worker revalidate the connection and mark dispatch intent.
+3. Prefer the no-API manual-share fallback for the initial release; it does not require an OAuth subject or LinkedIn token.
+
+The API OAuth and automatic-publishing flags remain default false. Do not treat the green PostgreSQL CI as proof of a successful live LinkedIn publication contract.
+
 
 ## 13. No-API manual share fallback — product alternative
 
