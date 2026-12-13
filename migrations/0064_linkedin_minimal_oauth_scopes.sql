@@ -23,6 +23,7 @@ BEGIN
        OR pg_catalog.length(p_account_label) NOT BETWEEN 1 AND 160
        OR p_granted_scopes IS NULL
        OR NOT ('w_member_social'=ANY(p_granted_scopes))
+       OR p_granted_scopes <> ARRAY['openid','w_member_social']::text[]
        OR NOT (p_granted_scopes <@ ARRAY['openid','w_member_social']::text[])
        OR pg_catalog.cardinality(p_granted_scopes) <>
           (SELECT pg_catalog.count(DISTINCT scope)::integer
