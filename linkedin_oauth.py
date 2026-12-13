@@ -297,7 +297,22 @@ def linkedin_oauth_callback():
     if not STATE_PATTERN.fullmatch(state):
         return _error("Estado OAuth ausente ou inválido.", 400)
     if request.args.get("error"):
-        return _app_link_redirect("denied")
+        # A provider denial is still a callback: atomically consume its state
+        # so it cannot be replayed or reused for a later authorization response.
+        try:
+            with _db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT public.kappa_consume_linkedin_oauth_state_denial(%s)",
+                        (_sha256_hex(state),),
+                    )
+                    state_consumed = bool(cur.fetchone()[0])
+                conn.commit()
+            if not state_consumed:
+                return _error("Estado OAuth expirado, consumido ou inválido.", 403)
+            return _app_link_redirect("denied")
+        except Exception:
+            return _error("Não foi possível encerrar a tentativa OAuth com segurança.", 502)
     if not code or len(code) > 4096:
         return _error("Código de autorização LinkedIn ausente ou inválido.", 400)
 
