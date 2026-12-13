@@ -13,6 +13,7 @@ DECLARE
     v_login_oid oid;
     v_executor_oid oid;
     v_identity_executor_oid oid;
+    v_identity_owner_oid oid;
     v_login_can_login boolean;
     v_login_inherit boolean;
     v_login_super boolean;
@@ -103,6 +104,18 @@ BEGIN
         RAISE EXCEPTION 'kappa_api_identity_executor is missing or violates the NOLOGIN/NOINHERIT non-admin contract';
     END IF;
 
+    SELECT oid INTO v_identity_owner_oid
+      FROM pg_catalog.pg_roles
+     WHERE rolname='kappa_identity_capability_owner';
+    IF v_identity_owner_oid IS NULL OR EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+         WHERE oid=v_identity_owner_oid
+           AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb
+                OR rolcreaterole OR rolreplication OR rolbypassrls)
+    ) THEN
+        RAISE EXCEPTION 'kappa_identity_capability_owner is missing or unsafe';
+    END IF;
+
     SELECT inherit_option,set_option,admin_option
       INTO v_membership
       FROM pg_catalog.pg_auth_members
@@ -142,15 +155,47 @@ BEGIN
     -- must be its only member; neither role may participate in any other
     -- membership chain. This prevents accidental privilege inheritance.
     IF EXISTS (
-        SELECT 1 FROM pg_catalog.pg_auth_members AS m
+        SELECT 1
+          FROM pg_catalog.pg_auth_members AS m
+          LEFT JOIN pg_catalog.pg_roles AS member_role ON member_role.oid=m.member
+          LEFT JOIN pg_catalog.pg_roles AS grantor_role ON grantor_role.oid=m.grantor
          WHERE (m.member=v_login_oid
                 AND m.roleid NOT IN (v_executor_oid,v_identity_executor_oid))
             OR (m.roleid=v_login_oid)
             OR (m.member IN (v_executor_oid,v_identity_executor_oid))
-            OR (m.roleid IN (v_executor_oid,v_identity_executor_oid)
-                AND m.member<>v_login_oid)
+            OR (
+                m.roleid IN (v_executor_oid,v_identity_executor_oid)
+                AND m.member<>v_login_oid
+                AND NOT (
+                    member_role.rolname='neondb_owner'
+                    AND grantor_role.rolname='cloud_admin'
+                    AND m.admin_option
+                    AND NOT m.inherit_option
+                    AND NOT m.set_option
+                )
+            )
     ) THEN
         RAISE EXCEPTION 'Web runtime or API executor has an unexpected role membership';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_auth_members AS m
+          LEFT JOIN pg_catalog.pg_roles AS member_role ON member_role.oid=m.member
+          LEFT JOIN pg_catalog.pg_roles AS grantor_role ON grantor_role.oid=m.grantor
+         WHERE m.member=v_identity_owner_oid
+            OR (
+                m.roleid=v_identity_owner_oid
+                AND NOT (
+                    member_role.rolname='neondb_owner'
+                    AND grantor_role.rolname='cloud_admin'
+                    AND m.admin_option
+                    AND NOT m.inherit_option
+                    AND NOT m.set_option
+                )
+            )
+    ) THEN
+        RAISE EXCEPTION 'Identity capability owner has an unexpected role membership';
     END IF;
 
     IF NOT pg_catalog.has_schema_privilege(
