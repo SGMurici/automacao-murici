@@ -11,11 +11,55 @@ import linkedin_oauth
 
 
 class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self._oauth_flag_patcher = patch.dict(
+            os.environ, {"LINKEDIN_OAUTH_CONNECTIONS_ENABLED": "true"}, clear=False
+        )
+        self._oauth_flag_patcher.start()
+        self.addCleanup(self._oauth_flag_patcher.stop)
+
     @classmethod
     def setUpClass(cls):
         app = Flask(__name__)
         app.register_blueprint(linkedin_oauth.linkedin_oauth_bp)
         cls.client = app.test_client()
+
+    def test_linkedin_oauth_connections_default_to_disabled(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(linkedin_oauth._linkedin_oauth_connections_enabled())
+
+    def test_start_stays_disabled_without_touching_session_or_database(self):
+        with patch.dict(os.environ, {"LINKEDIN_OAUTH_CONNECTIONS_ENABLED": "false"}, clear=False), \
+             patch.object(linkedin_oauth, "_bearer_and_tenant") as auth, \
+             patch.object(linkedin_oauth, "_db_connection") as db:
+            response = self.client.post("/api/v1/linkedin/oauth/start")
+
+        self.assertEqual(response.status_code, 403)
+        auth.assert_not_called()
+        db.assert_not_called()
+
+    def test_disabled_callback_consumes_state_without_provider_exchange(self):
+        state = "S" * 48
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (True,)
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.dict(os.environ, {"LINKEDIN_OAUTH_CONNECTIONS_ENABLED": "false"}, clear=False), \
+             patch.object(linkedin_oauth, "_db_connection", return_value=connection), \
+             patch.object(linkedin_oauth, "_post_form") as provider:
+            response = self.client.get(
+                "/api/v1/linkedin/oauth/callback?state=" + state + "&code=authorization-code"
+            )
+
+        self.assertEqual(response.status_code, 403)
+        cursor.execute.assert_called_once()
+        self.assertIn(
+            "kappa_consume_linkedin_oauth_state_denial",
+            cursor.execute.call_args.args[0],
+        )
+        connection.commit.assert_called_once()
+        provider.assert_not_called()
 
     def test_start_requires_bearer_session_and_tenant(self):
         response = self.client.post("/api/v1/linkedin/oauth/start")
