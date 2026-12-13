@@ -128,10 +128,23 @@ BEGIN
     END IF;
 
     IF EXISTS (
-        SELECT 1 FROM pg_catalog.pg_auth_members m
-         WHERE m.member=v_owner_oid OR m.roleid=v_owner_oid
+        SELECT 1
+          FROM pg_catalog.pg_auth_members m
+          JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+          JOIN pg_catalog.pg_roles grantor_role ON grantor_role.oid=m.grantor
+         WHERE m.member=v_owner_oid
+            OR (
+                m.roleid=v_owner_oid
+                AND NOT (
+                    member_role.rolname='neondb_owner'
+                    AND grantor_role.rolname='cloud_admin'
+                    AND m.admin_option
+                    AND NOT m.inherit_option
+                    AND NOT m.set_option
+                )
+            )
     ) THEN
-        RAISE EXCEPTION 'OTP outbox capability owner must not have runtime or inherited memberships';
+        RAISE EXCEPTION 'OTP outbox capability owner has an unexpected role membership';
     END IF;
 
     -- The LOGIN receives no direct relation, column, or sequence ACL entries.
@@ -156,10 +169,12 @@ BEGIN
         RAISE EXCEPTION 'OTP worker LOGIN has direct table/column/sequence ACL entries';
     END IF;
 
-    IF pg_catalog.has_schema_privilege(
+    IF NOT pg_catalog.has_schema_privilege(
+           'kappa_otp_worker_runtime_login','public','USAGE')
+       OR pg_catalog.has_schema_privilege(
            'kappa_otp_worker_runtime_login','public','CREATE')
     THEN
-        RAISE EXCEPTION 'OTP worker LOGIN must not CREATE in public schema';
+        RAISE EXCEPTION 'OTP worker LOGIN requires USAGE and must not CREATE in public schema';
     END IF;
 
     -- The executor is function-only: no direct access to OTP payload/challenge
@@ -181,10 +196,30 @@ BEGIN
                'kappa_otp_outbox_worker_executor',v_function_name,'UPDATE')
            OR pg_catalog.has_table_privilege(
                'kappa_otp_outbox_worker_executor',v_function_name,'DELETE')
+           OR EXISTS (
+               SELECT 1
+                 FROM pg_catalog.pg_attribute a
+                 JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                 CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+                WHERE c.oid=pg_catalog.to_regclass(v_function_name)
+                  AND a.attacl IS NOT NULL
+                  AND a.attnum>0 AND NOT a.attisdropped
+                  AND acl.grantee=v_executor_oid
+           )
         THEN
-            RAISE EXCEPTION 'OTP executor has direct table privileges on %',v_function_name;
+            RAISE EXCEPTION 'OTP executor has direct table/column privileges on %',v_function_name;
         END IF;
     END LOOP;
+
+    IF pg_catalog.has_sequence_privilege(
+           'kappa_otp_outbox_worker_executor','public.otp_email_outbox_id_seq','USAGE')
+       OR pg_catalog.has_sequence_privilege(
+           'kappa_otp_outbox_worker_executor','public.otp_email_outbox_id_seq','SELECT')
+       OR pg_catalog.has_sequence_privilege(
+           'kappa_otp_outbox_worker_executor','public.otp_email_outbox_id_seq','UPDATE')
+    THEN
+        RAISE EXCEPTION 'OTP executor must not have direct sequence privileges';
+    END IF;
 
     FOREACH v_function_name IN ARRAY ARRAY[
         'public.kappa_otp_outbox_expire_due()',
@@ -207,9 +242,13 @@ BEGIN
         IF EXISTS (
             SELECT 1
               FROM pg_catalog.pg_proc p
-              CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl
+              CROSS JOIN LATERAL pg_catalog.aclexplode(
+                  COALESCE(
+                      p.proacl,
+                      pg_catalog.acldefault('f'::pg_catalog."char",p.proowner)
+                  )
+              ) acl
              WHERE p.oid=v_function
-               AND p.proacl IS NOT NULL
                AND acl.grantee IN (0,v_login_oid)
                AND acl.privilege_type='EXECUTE'
         ) THEN
