@@ -175,8 +175,10 @@ def _token_request(
     try:
         with open_no_redirect(req, timeout=timeout) as response:
             status = getattr(response, "status", 200)
+            if status in (408, 500, 502, 503, 504):
+                raise BufferProviderError("buffer_token_outcome_unknown", ambiguous=True)
             if status != 200:
-                raise BufferProviderError("buffer_token_http_error", retryable=status >= 500)
+                raise BufferProviderError("buffer_token_http_error", retryable=status == 429)
             data = _read_json_response(response, limit=MAX_TOKEN_BYTES)
     except urllib.error.HTTPError as error:
         if error.code in (408, 500, 502, 503, 504):
@@ -293,6 +295,8 @@ class BufferClient:
                     raise BufferProviderError(
                         "buffer_server_error", retryable=not mutation, ambiguous=mutation
                     )
+                if status in (401, 403):
+                    raise BufferProviderError("buffer_authorization_rejected")
                 if status not in (200, 201):
                     raise BufferProviderError("buffer_http_rejected")
                 data = _read_json_response(response)
@@ -427,7 +431,7 @@ class BufferClient:
                 raise BufferProviderError("buffer_create_post_rejected")
             raise BufferProviderError("buffer_create_post_invalid")
         post_id = _bounded_text(post.get("id"), 512)
-        returned_text = post.get("text", text.strip())
+        returned_text = post.get("text")
         if not isinstance(returned_text, str) or returned_text != text.strip():
             raise BufferProviderError("buffer_create_post_content_mismatch", ambiguous=True)
         returned_due = post.get("dueAt")
@@ -445,7 +449,7 @@ class BufferClient:
             raise BufferProviderError("buffer_create_post_due_time_invalid", ambiguous=True) from None
         if parsed_due.tzinfo is None or parsed_due.astimezone(timezone.utc) != scheduled_utc:
             raise BufferProviderError("buffer_create_post_due_time_mismatch", ambiguous=True)
-        if returned_status not in ("scheduled", "sent"):
+        if returned_status != "scheduled":
             raise BufferProviderError("buffer_create_post_status_unexpected", ambiguous=True)
         return BufferPostReceipt(post_id, returned_text, returned_due, returned_status, returned_channel)
 
