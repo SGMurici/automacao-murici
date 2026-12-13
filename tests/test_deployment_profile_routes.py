@@ -108,6 +108,14 @@ class DeploymentProfileRouteTests(unittest.TestCase):
             result["readiness_payload"]["features"]["google_oauth_configured"],
             False,
         )
+        self.assertEqual(
+            result["readiness_payload"]["features"]["scheduled_dispatch_enabled"],
+            False,
+        )
+        self.assertEqual(
+            result["readiness_payload"]["features"]["scheduled_dispatch_authorization_required"],
+            True,
+        )
 
     def test_publisher_readiness_rejects_noncanonical_customer_redirect_override(self):
         result = run_profile(
