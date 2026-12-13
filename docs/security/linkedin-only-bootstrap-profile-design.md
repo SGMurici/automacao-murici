@@ -201,3 +201,15 @@ The exact executable manifest still requires route/startup and worker contract t
 ## CI evidence — PR #72 documentation revision
 
 GitHub Actions Backend regression tests Run #1812 (`49048816587`) completed with SUCCESS on the exact documentation HEAD `4e0fd4dec14fea645e381acaee017b7f62da3d4a`. Both PostgreSQL 16 and PostgreSQL 18.7 jobs completed successfully, including application compilation and backend regression/PostgreSQL integration tests. This validates the existing suite on that SHA, not the LinkedIn-only clean bootstrap.
+
+
+## Relational migration dependencies — 0017, 0024 and 0029
+
+A targeted pass through the relational migrations established additional exact contracts for the new foundation:
+
+- `0017_scope_connection_purpose_to_gmail.sql` makes `external_connections.connection_purpose` nullable for non-Gmail providers and creates the partial unique index `uq_external_connections_non_gmail` on `(tenant_id, provider, external_account_id)` where `provider <> 'google_gmail'`. The LinkedIn OAuth callback in 0050 uses that exact conflict target. A LinkedIn-only foundation must supply a compatible partial unique index and the `connection_purpose` column with LinkedIn constrained to NULL; it must not import Gmail-specific purpose rows or create a fake Gmail schema.
+- `0024_linkedin_tenant_publication_result.sql` adds `linkedin_publish_queue.external_connection_id` and `linkedin_post_url`, plus the tenant due index. Both are part of the publication result/provenance contract used by the later worker/API capabilities.
+- `0029_linkedin_queue_snapshot_tenant_fks.sql` adds the composite queue-to-connection tenant FK and the unique `(id, tenant_id)` indexes. Its analytics-snapshot FK changes are analytics-only and need not be part of the publisher profile, but the queue-side composite FK and supporting indexes must be reproduced in the new foundation.
+- `0027_linkedin_analytics_composite_tenant_fks.sql` is tied to LinkedIn analytics connection/ticket tables and is not a direct prerequisite for text publication. Do not include its analytics-only tables in the reduced profile.
+
+The new foundation therefore needs to reproduce the logical contracts of 0017's non-Gmail uniqueness, 0024's publication provenance columns, and 0029's queue tenant-bound connection relationship without applying those mixed-purpose migrations wholesale. Existing versioned migrations remain untouched. This is a design finding only; no DDL has been written or applied.
