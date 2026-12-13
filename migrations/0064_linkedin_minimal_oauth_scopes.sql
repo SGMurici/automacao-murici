@@ -23,7 +23,7 @@ BEGIN
        OR pg_catalog.length(p_account_label) NOT BETWEEN 1 AND 160
        OR p_granted_scopes IS NULL
        OR NOT ('w_member_social'=ANY(p_granted_scopes))
-       OR NOT (p_granted_scopes <@ ARRAY['openid','profile','w_member_social']::text[])
+       OR NOT (p_granted_scopes <@ ARRAY['openid','w_member_social']::text[])
        OR pg_catalog.cardinality(p_granted_scopes) <>
           (SELECT pg_catalog.count(DISTINCT scope)::integer
              FROM pg_catalog.unnest(p_granted_scopes) AS scopes(scope))
@@ -135,7 +135,7 @@ BEGIN
        AND c.provider='linkedin'
        AND c.connection_purpose IS NULL
        AND c.status='active'
-       AND c.granted_scopes=ARRAY['openid','profile','w_member_social']::text[]
+       AND c.granted_scopes=ARRAY['openid','w_member_social']::text[]
        AND c.access_token_ciphertext IS NOT NULL
      FOR UPDATE OF c;
 
@@ -169,7 +169,7 @@ BEGIN
        AND c.provider='linkedin'
        AND c.connection_purpose IS NULL
        AND c.status='active'
-       AND c.granted_scopes=ARRAY['openid','profile','w_member_social']::text[]
+       AND c.granted_scopes=ARRAY['openid','w_member_social']::text[]
        AND c.access_token_ciphertext IS NOT NULL;
 END;
 $$;
