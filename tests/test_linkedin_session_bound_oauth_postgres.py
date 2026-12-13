@@ -927,7 +927,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-revoked-approval','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
@@ -971,7 +971,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-expired-approval','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
@@ -1001,7 +1001,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         self.conn.execute(sql.SQL("""
@@ -1045,7 +1045,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-skip-locked','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_ids=[]
@@ -1103,7 +1103,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-concurrent','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s), (connection_id,self.user,self.tenant,b"ciphertext"))
         self.conn.execute(sql.SQL("""
@@ -1202,7 +1202,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-intent','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s), (connection_id,self.user,self.tenant,b"ciphertext"))
         self.conn.execute(sql.SQL("""
@@ -1265,7 +1265,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-revoke-race','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s), (connection_id,self.user,self.tenant,b"ciphertext"))
         self.conn.execute(sql.SQL("""
@@ -1344,7 +1344,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-pre-dispatch','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
@@ -1431,7 +1431,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-attempt-cap','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
@@ -1490,7 +1490,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-post-dispatch','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
@@ -1623,7 +1623,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','member-subject-future','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         self.conn.execute(sql.SQL("""
@@ -1647,7 +1647,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','deletion-pending-member','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
@@ -1691,7 +1691,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','deletion-race-member','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
@@ -1730,7 +1730,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 (id,user_id,tenant_id,provider,external_account_id,account_label,
                  granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
             VALUES (%s,%s,%s,'linkedin','deletion-serialization-member','Test account',
-                    ARRAY['openid','profile','w_member_social']::text[],
+                    ARRAY['openid','w_member_social']::text[],
                     %s,NOW()+INTERVAL '1 hour','active',NULL)
         """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
         queue_id=self.conn.execute(sql.SQL("""
