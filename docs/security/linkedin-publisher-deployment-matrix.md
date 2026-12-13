@@ -237,3 +237,19 @@ Before any real member account is connected, verify the implementation against t
 - Section 7.1: maintain documented security safeguards, vulnerability response, and incident handling; the terms require prompt written reporting within 24 hours for incidents that could reasonably affect LinkedIn Content, LinkedIn, or its members.
 
 These are release acceptance criteria. They should be checked against the actual Android consent screens, backend account-deletion behavior, audit trail, and incident-response procedure—not assumed from OAuth scopes alone.
+
+
+## 10. Android consent-center synchronization — integration contract
+
+The Android client synchronizes pending consent-center decisions through `POST /api/v1/consents/sync`. This endpoint was absent in the backend before this change; without it, `KappaConsentRepository.syncPending()` would fail before LinkedIn OAuth start.
+
+The publisher profile now includes generic consent compatibility migrations `0020` (privacy notice acknowledgement) and `0045` (append-only ledger), plus profile-forward migration `0063_android_consent_sync_capabilities.sql`.
+
+- The API requires Bearer authentication and `X-Tenant-ID`, validates active session and membership, accepts batches of 1–6 known consent events, and returns no-store.
+- Event UUID is the ledger primary key. Retries are idempotent; reuse of an event UUID with different user/tenant/decision/payload is rejected.
+- Client decision timestamps are retained to preserve order when older offline batches arrive after newer decisions. Future timestamps beyond 30 seconds are rejected.
+- The capability checks current policy versions and document/decision compatibility. The web runtime has no SELECT privilege on the consent ledger; the SECURITY DEFINER owner performs reads and inserts.
+- LinkedIn OAuth start now requires the latest server-recorded `linkedin-publish` decision to be affirmative for the authenticated user and active tenant. A local-only checkbox cannot bypass this backend gate.
+- CI clean-bootstrap coverage verifies acknowledgement support, append-only trigger, idempotent replay, cross-tenant denial, ordering, and revocation behavior.
+
+The Android LinkedIn consent copy now enumerates the requested scopes and the account identifier/name/email handling, states that the email is not persisted, explains encrypted token retention and revocation/deletion paths, and explicitly says that this version does not publish or schedule posts.
