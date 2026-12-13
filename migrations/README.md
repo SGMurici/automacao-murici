@@ -293,10 +293,13 @@ The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgre
 
 The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, the LinkedIn-only foundation migration, and the existing LinkedIn capability migrations 0050–0061.
 
-The profile applies the identity baseline through `0014_identity_hash_format_constraints.sql`, then the following ordered foundation migrations:
-1. `profiles/linkedin_publisher/0001_foundation.sql` — LinkedIn-only connection/OAuth/queue schema.
-2. `0062_account_deletion_global_admin_capability.sql` — narrow SECURITY DEFINER row-lock capability for global-admin account-deletion checks.
-3. `profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql` — column-scoped direct SQL privileges for the HTTP identity/OTP/consent/audit/account-request routes.
+The profile manifest applies this ordered sequence:
+1. Identity baseline through `0014_identity_hash_format_constraints.sql`.
+2. OTP worker capabilities `0032_otp_outbox_worker_capabilities.sql` and `0036_otp_consumed_challenge_outbox_cleanup.sql`.
+3. `profiles/linkedin_publisher/0001_foundation.sql` — LinkedIn-only connection/OAuth/queue schema.
+4. `0062_account_deletion_global_admin_capability.sql` — narrow SECURITY DEFINER row-lock capability for global-admin account-deletion checks.
+5. `profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql` — column-scoped direct SQL privileges for the HTTP identity/OTP/consent/audit/account-request routes.
+6. LinkedIn capability migrations `0050`–`0061`.
 
 The `0001_foundation.sql` migration creates only:
 - the LinkedIn-compatible `external_connections.connection_purpose` constraint and non-Gmail uniqueness contract;
@@ -308,11 +311,16 @@ It deliberately does not create `editorial_posts`, analytics tables/snapshots, G
 
 ### Validation
 
-`tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates temporary NOLOGIN capability roles, a disposable LOGIN test principal, and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. The harness also executes the API membership activation script and performs positive/negative SQL operations as the web LOGIN. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7. CI #1883 passed 641 tests on PostgreSQL 16 and 641 on PostgreSQL 18.7 on HEAD `6eaad374e0aeffad6e26e2ef113b1b1e21eccb78`.
+`tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates temporary NOLOGIN capability roles, a disposable LOGIN test principal, and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. The harness executes both the API and OTP membership activation scripts, then performs positive/negative SQL operations as the web and OTP worker LOGINs. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7. CI #1883 passed 641 tests on PostgreSQL 16 and 641 on PostgreSQL 18.7 on HEAD `6eaad374e0aeffad6e26e2ef113b1b1e21eccb78`.
 
 This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The HTTP route/profile switch and draft API identity grants are included and CI-validated, but the LinkedIn-only runtime is not yet deployable until OTP delivery, Android App Links, LinkedIn terms, independent security review, and runtime credential/membership provisioning are cleared. No production LOGIN, membership, or secret has been provisioned.
 
 
+
+
+### OTP delivery capability roles
+
+The profile includes `kappa_otp_outbox_capability_owner` and `kappa_otp_outbox_worker_executor` as separate NOLOGIN/NOINHERIT roles. Migration 0032 creates the six OTP outbox SECURITY DEFINER functions; migration 0036 applies the consumed-challenge cleanup correction. The worker executor receives function EXECUTE only, not direct table or sequence privileges. The runtime login `kappa_otp_worker_runtime_login` is activated separately through `ops/homologation/activate_otp_outbox_worker_executor_membership.sql`, with INHERIT=true, SET=false, ADMIN=false. The profile does not use the combined Gmail/OTP membership script.
 
 ### API identity role and account-deletion capability
 
