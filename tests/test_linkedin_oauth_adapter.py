@@ -283,7 +283,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             "11111111-1111-4111-8111-111111111111",
             "provider-stable-member-id",
             "Murici",
-            ["openid", "profile", "w_member_social"],
+            ["openid", "w_member_social"],
             "active",
             None,
             None,
