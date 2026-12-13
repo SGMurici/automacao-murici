@@ -342,7 +342,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         post_form.return_value = {
             "active": True,
             "status": "active",
-            "scope": "openid,profile,w_member_social,rw_organization_admin",
+            "scope": "openid,w_member_social,rw_organization_admin",
         }
         with self.assertRaises(ValueError):
             linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
