@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 import psycopg
+import global_admin_core
 from psycopg import sql
 
 
@@ -408,6 +409,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             (user_id,),
         )
         self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.assertTrue(global_admin_core.is_active_global_admin(self.conn, user_id))
         self.assertFalse(
             self.conn.execute(
                 "SELECT kappa_is_global_admin_revoked_for_account_deletion(%s)",
@@ -429,6 +431,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             (user_id,),
         )
         self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.assertFalse(global_admin_core.is_active_global_admin(self.conn, user_id))
         self.assertTrue(
             self.conn.execute(
                 "SELECT kappa_is_global_admin_revoked_for_account_deletion(%s)",
