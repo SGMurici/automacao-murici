@@ -92,6 +92,7 @@ The worker is a separate process; it must not share the API's database login.
 | `LINKEDIN_WORKER_EXPECTED_LOGIN` | Must equal the actual PostgreSQL `session_user`, recommended role name `kappa_linkedin_publish_worker_runtime_login`. |
 | `TOKEN_ENCRYPTION_KEY` | Exact same key value as the API service. |
 | `LINKEDIN_API_VERSION` | Required in publishing mode; format `YYYYMM`. Candidate version from the current API-version review: `202611`; confirm active support before activation. |
+| `LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED` | Must remain unset/false while LinkedIn's terms gate is unresolved. The worker refuses `--once` and continuous publishing unless explicitly set true after written authorization and a separate release approval. `--check` remains available without this flag. |
 | `LOG_LEVEL` | Optional operational logging level. Never log DSNs, OAuth tokens, or decrypted payloads. |
 
 The runtime LOGIN must be non-admin, `NOINHERIT`, and have exactly one direct membership in `kappa_linkedin_publish_worker_executor` with `INHERIT FALSE`, `SET TRUE`, `ADMIN FALSE`. It must not own objects, have other memberships, or receive direct table/sequence/function grants. The worker validates this contract on every connection before touching the queue.
