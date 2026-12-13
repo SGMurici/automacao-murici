@@ -6,22 +6,29 @@
 
 DO $kappa$
 DECLARE
+    item text;
     role_row record;
 BEGIN
-    SELECT rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,
-           rolreplication,rolbypassrls
-      INTO role_row
-      FROM pg_catalog.pg_roles
-     WHERE rolname='kappa_identity_capability_owner';
+    FOREACH item IN ARRAY ARRAY[
+        'kappa_identity_capability_owner',
+        'kappa_api_identity_executor',
+        'kappa_api_oauth_executor'
+    ] LOOP
+        SELECT rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,
+               rolreplication,rolbypassrls
+          INTO role_row
+          FROM pg_catalog.pg_roles
+         WHERE rolname=item;
 
-    IF NOT FOUND
-       OR role_row.rolcanlogin IS DISTINCT FROM false
-       OR role_row.rolinherit IS DISTINCT FROM false
-       OR role_row.rolsuper OR role_row.rolcreatedb OR role_row.rolcreaterole
-       OR role_row.rolreplication OR role_row.rolbypassrls
-    THEN
-        RAISE EXCEPTION 'Identity capability owner is missing or unsafe for consent sync';
-    END IF;
+        IF NOT FOUND
+           OR role_row.rolcanlogin IS DISTINCT FROM false
+           OR role_row.rolinherit IS DISTINCT FROM false
+           OR role_row.rolsuper OR role_row.rolcreatedb OR role_row.rolcreaterole
+           OR role_row.rolreplication OR role_row.rolbypassrls
+        THEN
+            RAISE EXCEPTION 'Consent capability role % is missing or unsafe',item;
+        END IF;
+    END LOOP;
 END;
 $kappa$;
 
