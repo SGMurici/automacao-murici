@@ -52,6 +52,7 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kappa_test
       KAPPA_TEST_ALLOW_PUBLIC_MIGRATIONS: "1"
       KAPPA_LINKEDIN_PG_TESTS: "1"
+      KAPPA_LINKEDIN_CLEAN_BOOTSTRAP: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
