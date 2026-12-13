@@ -269,3 +269,16 @@ Do not apply this change to an existing shared environment without a separate mi
 The scope reduction and SHA-256 pseudonymization minimize the data KAPPA receives, but pseudonymization is not automatically a legal basis for retention. LinkedIn API Terms section 4.1 prohibits storing Content or information expressed by Content, including hashed/transformed data, except where an express exception applies. Section 4.2 permits storage of Member Tokens and OAuth Access Tokens.
 
 Before any real OAuth connection, obtain written confirmation from LinkedIn that (1) the OIDC `sub` returned by UserInfo qualifies as a permitted Member Token, and (2) retaining a SHA-256-derived value of that identifier is within the section 4.2 exception. Until then, treat persistence of the hash as experimental and do not connect real accounts. This storage question is separate from section 3.1(26), which blocks automated posting absent written authorization or a controlling agreement.
+
+
+## 13. No-API manual share fallback — product alternative
+
+If LinkedIn does not authorize API-based automated publishing, the lowest-risk product fallback is to keep KAPPA as the drafting, calendar, approval, and reminder workspace, but hand the final post to the member for publication inside LinkedIn:
+
+1. The member reviews and approves the final text in KAPPA.
+2. KAPPA shows a prominent notice that the text is pre-filled/AI-assisted and can be edited before sharing.
+3. Android launches the native `ACTION_SEND` text share chooser; the member selects LinkedIn (if installed), reviews the text in LinkedIn, edits if needed, and presses LinkedIn's own publish control.
+4. KAPPA does not call the LinkedIn publishing API, does not automate the LinkedIn UI, does not store a LinkedIn access token, and does not mark the post as published merely because the share chooser returned.
+5. The member manually confirms publication in KAPPA or pastes the resulting LinkedIn URL if they want the calendar record reconciled.
+
+This is a product alternative, not yet implemented or approved. It avoids the API worker/dispatch legal gate, but the UX must satisfy the pre-filled-content disclosure/editability requirement in section 3.1(4), and the exact share-target behavior must be tested on Android. If adopted, implement it in a separate Android PR after CI runners are restored; keep the API worker disabled.
