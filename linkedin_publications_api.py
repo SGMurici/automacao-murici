@@ -7,7 +7,7 @@ connection-scoped tenant worker is implemented and validated.
 import hashlib
 import json
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from datetime import datetime, timezone
 
@@ -317,20 +317,28 @@ def create_linkedin_publications_blueprint(
                 parsed_port = parsed_url.port
             except ValueError:
                 return jsonify({"status": "erro", "mensagem": "URL da publicação inválida."}), 400
+            path_prefix = "/feed/update/"
+            raw_path_id = (
+                parsed_url.path[len(path_prefix):]
+                if parsed_url.path.startswith(path_prefix)
+                else ""
+            )
+            decoded_path_id = unquote(raw_path_id, errors="strict") if raw_path_id else ""
             if (
                 parsed_url.scheme != "https"
                 or parsed_url.hostname not in ("linkedin.com", "www.linkedin.com")
-                or not any(
-                    parsed_url.path.startswith(prefix)
-                    and parsed_url.path[len(prefix):]
-                    and not parsed_url.path[len(prefix):].startswith("/")
-                    and parsed_url.path[len(prefix):].split("/", 1)[0] not in (".", "..")
-                    for prefix in ("/feed/update/", "/posts/")
-                )
+                or not raw_path_id
+                or "/" in raw_path_id
+                or decoded_path_id != post_id
+                or decoded_path_id in (".", "..")
+                or "/" in decoded_path_id
+                or "\\" in decoded_path_id
+                or parsed_url.query
+                or parsed_url.fragment
                 or parsed_url.username or parsed_url.password
                 or parsed_port not in (None, 443)
             ):
-                return jsonify({"status": "erro", "mensagem": "A URL deve pertencer ao domínio oficial do LinkedIn."}), 400
+                return jsonify({"status": "erro", "mensagem": "A URL deve ser canônica e corresponder ao identificador do post no LinkedIn."}), 400
         elif post_id is not None or post_url is not None:
             return jsonify({"status": "erro", "mensagem": "O encerramento sem publicação não aceita identificador ou URL de post."}), 400
 
