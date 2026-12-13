@@ -69,7 +69,14 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             )
             for relative_path in ordered_paths:
                 source = (ROOT / relative_path).read_text(encoding="utf-8")
-                if relative_path in cls.manifest["identity_migrations"]:
+                if relative_path.endswith("0062_account_deletion_global_admin_capability.sql"):
+                    isolated_source = source.replace(
+                        "public.", f'"{cls.schema_name}".'
+                    ).replace(
+                        "SCHEMA public", f'SCHEMA "{cls.schema_name}"'
+                    )
+                    cls.conn.execute(isolated_source, prepare=False)
+                elif relative_path in cls.manifest["identity_migrations"]:
                     for statement in source.split(";"):
                         if statement.strip():
                             cls.conn.execute(statement, prepare=False)
