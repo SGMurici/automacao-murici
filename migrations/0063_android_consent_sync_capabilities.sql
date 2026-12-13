@@ -106,8 +106,15 @@ BEGIN
 
     FOR v_item IN SELECT value FROM pg_catalog.jsonb_array_elements(p_events)
     LOOP
-        IF pg_catalog.jsonb_typeof(v_item) IS DISTINCT FROM 'object' THEN
-            RAISE EXCEPTION 'Consent event must be an object'
+        IF pg_catalog.jsonb_typeof(v_item) IS DISTINCT FROM 'object'
+           OR (v_item - ARRAY['event_id','document_id','version','decision','decided_at']) <> '{}'::jsonb
+           OR pg_catalog.jsonb_typeof(v_item->'event_id') IS DISTINCT FROM 'string'
+           OR pg_catalog.jsonb_typeof(v_item->'document_id') IS DISTINCT FROM 'string'
+           OR pg_catalog.jsonb_typeof(v_item->'version') IS DISTINCT FROM 'string'
+           OR pg_catalog.jsonb_typeof(v_item->'decision') IS DISTINCT FROM 'string'
+           OR pg_catalog.jsonb_typeof(v_item->'decided_at') IS DISTINCT FROM 'number'
+        THEN
+            RAISE EXCEPTION 'Consent event has an invalid shape'
                 USING ERRCODE='22023';
         END IF;
 
