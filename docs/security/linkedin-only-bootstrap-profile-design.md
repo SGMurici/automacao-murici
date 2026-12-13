@@ -99,6 +99,28 @@ A LinkedIn-only profile must not run the legacy scheduler, legacy unscoped enque
 
 Before implementation, verify the required Bearer-session issuance/login routes remain available to the Android app, or keep identity/authentication on the existing API and route only LinkedIn-specific endpoints through the dedicated publisher entrypoint. Also test module startup with Google/Gmail credentials absent. Do not simply point the current Render web service at a new entrypoint: that would remove unrelated KAPPA routes unless routing is deliberately preserved.
 
+
+## HTTP runtime and readiness profile — follow-up inspection
+
+A second runtime pass found that a separate HTTP service is not yet justified:
+
+- `app.py` registers `gmail_oauth_bp`, but `gmail_oauth.py` validates Google client ID/secret/redirect URI inside request-time configuration helpers. The inspected module has no import-time Google credential failure. The Gmail workflow module also showed no import-time environment validation in the inspected source.
+- The existing identity endpoints live in `app.py`: signup/login OTP request and verify, `/api/v1/me`, session rotation and logout. A standalone LinkedIn-only app would need to preserve or proxy these routes, otherwise the Android client could lose the session-issuance path.
+- The current `/readiness` endpoint unconditionally includes `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in its required settings. Thus a LinkedIn-only configuration can start the process but will fail the current readiness check without Google credentials.
+- The auth-route readiness gate is separate and requires `AUTH_ROUTES_ENABLED`, independent identity/OTP/rate-limit peppers, a valid identity encryption key distinct from the token key and peppers, outbox key validation, terms/privacy policy versions, and trusted proxy configuration. SMTP is documented in the code as belonging to the isolated delivery worker, not the HTTP API.
+- The legacy scheduler and analytics functions are defined in the same module and remain routable. Their use must be explicitly disabled in a reduced profile; relying on them to fail later due to missing schema is not an acceptable deployment boundary.
+
+### Updated runtime recommendation
+
+Prefer keeping the existing Flask application and its identity/session endpoints, but add a tested deployment-profile switch (for example, `KAPPA_DEPLOYMENT_PROFILE=linkedin_publisher`) that:
+1. makes `/readiness` validate only the configuration required by the selected profile, while retaining the independent auth-route readiness checks;
+2. disables Google/Gmail and legacy single-account LinkedIn routes when their providers are not configured;
+3. disables the legacy unscoped scheduler/enqueue and analytics endpoints for the LinkedIn-only profile;
+4. leaves the tenant-scoped LinkedIn OAuth/publication endpoints and existing identity/session endpoints enabled;
+5. keeps the dedicated `linkedin_publish_worker.py` process separate and subject to its own database-login, role-membership, encryption-key and API-version preflight.
+
+This avoids a second web service and preserves the Android login/session contract, reducing infrastructure cost and route duplication. Do not implement the profile switch until endpoint-level feature gates and route tests prove that no legacy endpoint can dispatch tenant rows or require the editorial/analytics schema. The full KAPPA profile remains the default and unchanged.
+
 ## Required implementation work before calling this profile supported
 
 1. Produce a machine-readable, ordered migration manifest for the LinkedIn-only profile. Every migration must be named; no glob application.
