@@ -26,7 +26,8 @@
     "migrations/0014_identity_hash_format_constraints.sql"
   ],
   "profile_foundation_migrations": [
-    "migrations/profiles/linkedin_publisher/0001_foundation.sql"
+    "migrations/profiles/linkedin_publisher/0001_foundation.sql",
+    "migrations/profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql"
   ],
   "linkedin_capability_migrations": [
     "migrations/0050_linkedin_session_bound_oauth_capabilities.sql",
@@ -45,7 +46,9 @@
   "required_nologin_roles": [
     "kappa_oauth_capability_owner",
     "kappa_api_oauth_executor",
-    "kappa_linkedin_publish_worker_executor"
+    "kappa_linkedin_publish_worker_executor",
+    "kappa_api_identity_executor",
+    "kappa_identity_capability_owner"
   ],
   "deliberately_excluded_objects": [
     "editorial_posts",
@@ -63,6 +66,7 @@
     "Migration 0001 is retained for identity hash-schema compatibility; legacy browser OAuth routes must still be disabled by the HTTP profile switch.",
     "Identity/outbox migrations are retained to preserve the existing Android OTP signup/login contract.",
     "The profile foundation recreates the provider-neutral session resolver and LinkedIn-only relational prerequisites without importing Gmail/Google tables.",
-    "The capability migrations 0050-0061 are reused unchanged; any future incompatibility must be fixed with forward-only profile migrations, never by editing historical files."
+    "The capability migrations 0050-0061 are reused unchanged; any future incompatibility must be fixed with forward-only profile migrations, never by editing historical files.",
+    "The API identity executor receives narrowly scoped column grants for HTTP identity/OTP/consent/audit/account-request SQL; global-admin row locking is isolated behind a SECURITY DEFINER capability. Runtime LOGIN memberships remain out-of-band."
   ]
 }
