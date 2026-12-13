@@ -287,3 +287,22 @@ The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgre
 - The API issues tickets only through the explicit authenticated approval endpoint. The Android client persists the returned ticket in encrypted local storage, sends it only when scheduling the exact approved version, and clears it when the post is edited/re-submitted for review.
 - PostgreSQL integration harnesses cover ticket absence, payload mismatch, cross-member replay, expiration, idempotent replay, concurrency and legacy-row blocking. The disposable PostgreSQL tests require `TEST_DATABASE_URL`; the session-bound worker harness also requires `KAPPA_LINKEDIN_PG_TESTS=1`.
 - These migrations are Draft and have not been applied to any shared database. Do not run them on production or homologation until PostgreSQL 16/18.7 CI passes on the exact candidate SHA and the role/ACL review is complete.
+
+
+## Experimental LinkedIn publisher clean-bootstrap profile
+
+The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, the LinkedIn-only foundation migration, and the existing LinkedIn capability migrations 0050–0061.
+
+The foundation migration at `profiles/linkedin_publisher/0001_foundation.sql` creates only:
+- the LinkedIn-compatible `external_connections.connection_purpose` constraint and non-Gmail uniqueness contract;
+- tenant/user-bound LinkedIn OAuth state and one-time tickets;
+- the tenant-scoped publication queue and composite queue-to-connection tenant FK;
+- the provider-neutral session/tenant resolver with a fixed `pg_catalog` search path and explicit column grants.
+
+It deliberately does not create `editorial_posts`, analytics tables/snapshots, Google/Microsoft OAuth state or ticket tables, or the legacy global scheduler schema.
+
+### Validation
+
+`tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates only temporary NOLOGIN capability roles and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7.
+
+This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The current HTTP route/profile switch is not included in this PR, so the LinkedIn-only runtime is not yet deployable. Runtime LOGIN credentials, memberships, and secrets remain a separate controlled provisioning step.
