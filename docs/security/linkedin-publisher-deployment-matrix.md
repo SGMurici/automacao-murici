@@ -92,7 +92,11 @@ Disable (404 before handler execution):
 - global legacy scheduler/enqueue/recovery;
 - analytics and debug/test endpoints.
 
-The `linkedin_oauth_bp` is the customer-owned tenant-scoped OAuth flow and must remain enabled. It is not the legacy single-account integration.
+The `linkedin_oauth_bp` remains registered for the customer-owned tenant-scoped flow, App Link return, connection status, and revocation; it is not the legacy single-account integration. New account connections are separately fail-closed:
+- `LINKEDIN_OAUTH_CONNECTIONS_ENABLED` defaults to `false`. Keep it unset/false until LinkedIn confirms in writing that the OIDC `sub` and its retained SHA-256 pseudonym are permitted under API Terms sections 4.1–4.2.
+- When disabled, OAuth start returns 403 before session/database access. A syntactically valid in-flight callback consumes its OAuth state without exchanging the provider code or storing a token.
+- Status and revocation remain available so an existing connection can still be inspected or removed.
+- This is independent of `LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED`, which separately gates scheduled/background dispatch and remains false pending written authorization under section 3.1(26).
 
 ## 3. LinkedIn publication worker
 
