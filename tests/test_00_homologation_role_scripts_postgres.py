@@ -226,7 +226,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute(activation, prepare=False)
             membership = self.conn.execute(
                 """
-                SELECT m.inherit_option,m.set_option,m.admin_option
+                SELECT granted_role.rolname,m.inherit_option,m.set_option,m.admin_option
                   FROM pg_catalog.pg_auth_members m
                   JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
                   JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
@@ -259,7 +259,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute(activation, prepare=False)
             membership = self.conn.execute(
                 """
-                SELECT m.inherit_option,m.set_option,m.admin_option
+                SELECT granted_role.rolname,m.inherit_option,m.set_option,m.admin_option
                   FROM pg_catalog.pg_auth_members m
                   JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
                   JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
