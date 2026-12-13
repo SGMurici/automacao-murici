@@ -41,7 +41,7 @@ Current route-to-table dependency map (not yet a grant script):
 
 | HTTP function | Directly touched tables | Operations observed |
 |---|---|---|
-| OTP signup/login request | `app_users`, `user_identities`, `otp_request_limits`, `otp_challenges`, `otp_email_outbox` | SELECT/INSERT/UPDATE; a race cleanup can DELETE the newly inserted pending `app_users` row. |
+| OTP signup/login request | `app_users`, `user_identities`, `otp_request_limits`, `otp_challenges`, `otp_email_outbox` | SELECT/INSERT/UPDATE; a losing concurrent signup now tombstones its new `app_users` row as `deleted`, avoiding broad DELETE privilege. |
 | OTP signup/login verify | `otp_challenges`, `app_users`, `user_identities`, `tenants`, `tenant_memberships`, `auth_sessions`, `consent_events`, `audit_events` | SELECT/INSERT/UPDATE; consent and audit rows are append-only INSERTs. |
 | `/api/v1/me`, session rotation/logout | `auth_sessions`, `app_users`, `tenant_memberships` | SELECT/INSERT/UPDATE. |
 | `/api/v1/admin/session` | `global_administrators`, `app_users`, `auth_sessions`, `audit_events` | SELECT plus append-only audit INSERT. |
