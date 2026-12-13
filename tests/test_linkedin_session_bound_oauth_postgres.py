@@ -835,6 +835,12 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (self.session_hash,self.tenant,self.state_hash,300),
         )
         self.assertTrue(started[0])
+        before_connections = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.external_connections").format(s)
+        ).fetchone()[0]
+        before_tickets = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.client_linkedin_oauth_tickets").format(s)
+        ).fetchone()[0]
 
         with self.assertRaises(psycopg.Error):
             self._as_executor(
@@ -859,11 +865,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNone(state[0])
         self.assertEqual(
             self.conn.execute(sql.SQL("SELECT count(*) FROM {}.external_connections").format(s)).fetchone()[0],
-            0,
+            before_connections,
         )
         self.assertEqual(
             self.conn.execute(sql.SQL("SELECT count(*) FROM {}.client_linkedin_oauth_tickets").format(s)).fetchone()[0],
-            0,
+            before_tickets,
         )
 
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
