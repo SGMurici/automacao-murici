@@ -1,4 +1,5 @@
 """One-shot OTP email outbox worker. No scheduler is installed by this module."""
+import argparse
 import json
 import os
 import sys
@@ -206,12 +207,35 @@ def run_once(connection_factory, batch_size=1):
     return stats
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Worker transacional de e-mail OTP.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="valida banco, identidade, chave de payload e SMTP sem reivindicar ou enviar e-mails",
+    )
+    mode.add_argument(
+        "--once",
+        action="store_true",
+        help="processa no máximo um e-mail OTP (modo padrão)",
+    )
+    args = parser.parse_args(argv)
+
     database_url = os.environ.get("OTP_WORKER_DATABASE_URL")
     if not database_url:
         print("OTP_WORKER_DATABASE_URL não configurado.", file=sys.stderr)
         return 2
     try:
+        if args.check:
+            # All checks are read-only: no lease is claimed and SMTP is not contacted.
+            otp_email_outbox.validate_key_configuration()
+            email_delivery.validate_email_config()
+            conn = connect_worker(database_url)
+            conn.close()
+            print(json.dumps({"status": "ready"}, ensure_ascii=False))
+            return 0
+
         result = run_once(lambda: connect_worker(database_url))
     except Exception:
         print("Falha ao executar worker de e-mail OTP.", file=sys.stderr)
