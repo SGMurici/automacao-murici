@@ -291,15 +291,17 @@ The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgre
 
 ## Experimental LinkedIn publisher clean-bootstrap profile
 
-The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, the LinkedIn-only foundation migration, and the existing LinkedIn capability migrations 0050–0061.
+The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, generic consent-ledger compatibility migrations, OTP capabilities, the LinkedIn-only foundation, API identity capabilities, and LinkedIn capability migrations 0050–0061.
 
 The profile manifest applies this ordered sequence:
 1. Identity baseline through `0014_identity_hash_format_constraints.sql`.
-2. OTP worker capabilities `0032_otp_outbox_worker_capabilities.sql` and `0036_otp_consumed_challenge_outbox_cleanup.sql`.
-3. `profiles/linkedin_publisher/0001_foundation.sql` — LinkedIn-only connection/OAuth/queue schema.
-4. `0062_account_deletion_global_admin_capability.sql` — narrow SECURITY DEFINER row-lock capability for global-admin account-deletion checks.
-5. `profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql` — column-scoped direct SQL privileges for the HTTP identity/OTP/consent/audit/account-request routes.
-6. LinkedIn capability migrations `0050`–`0061`.
+2. `0020_consent_acknowledgement.sql` and `0045_consent_events_append_only.sql` — support the Android privacy-notice acknowledgement and protect the consent ledger as append-only.
+3. OTP worker capabilities `0032_otp_outbox_worker_capabilities.sql` and `0036_otp_consumed_challenge_outbox_cleanup.sql`.
+4. `profiles/linkedin_publisher/0001_foundation.sql` — LinkedIn-only connection/OAuth/queue schema.
+5. `0062_account_deletion_global_admin_capability.sql` — narrow SECURITY DEFINER row-lock capability for global-admin account-deletion checks.
+6. `0063_android_consent_sync_capabilities.sql` — idempotent, session/tenant-bound consent sync and server-side LinkedIn publication-consent check.
+7. `profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql` — column-scoped direct SQL privileges for the HTTP identity/OTP/consent/audit/account-request routes.
+8. LinkedIn capability migrations `0050`–`0061`.
 
 The `0001_foundation.sql` migration creates only:
 - the LinkedIn-compatible `external_connections.connection_purpose` constraint and non-Gmail uniqueness contract;
@@ -329,6 +331,16 @@ The profile includes `kappa_otp_outbox_capability_owner` and `kappa_otp_outbox_w
 - Concurrent signup cleanup now tombstones the losing pending user rather than requiring DELETE on `app_users`.
 - `activate_linkedin_api_oauth_executor_membership.sql` grants the web LOGIN exactly two NOLOGIN memberships: `kappa_api_oauth_executor` and `kappa_api_identity_executor`, with INHERIT/SET enabled and ADMIN disabled. The LOGIN receives no direct table/column/sequence ACLs. The identity capability owner is never granted to a runtime login.
 - The clean-bootstrap harness validates the dual membership, identity/OTP/audit/account-request DML, global-admin check/lock behavior, and denial of ciphertext reads, outbox reads, LinkedIn table access, global-admin UPDATE, and DDL.
+
+
+
+### Android consent synchronization and LinkedIn OAuth gate
+
+- Android's `KappaConsentRepository` posts pending consent decisions to `POST /api/v1/consents/sync`. The backend now implements that route; it validates the Bearer session and `X-Tenant-ID`, then calls `kappa_sync_consent_events_for_session`.
+- Migration 0063 stores client event UUIDs as consent-event primary keys, making retries idempotent. It preserves the client decision timestamp so an older offline batch arriving later cannot override a newer grant/revocation. The capability accepts only known consent document IDs/current versions and rejects cross-tenant or expired-session submissions.
+- `kappa_api_identity_executor` and `kappa_api_oauth_executor` receive EXECUTE only; the SECURITY DEFINER owner performs ledger reads/inserts. The web runtime does not receive SELECT on the consent ledger.
+- LinkedIn OAuth start now calls `kappa_linkedin_publish_consent_is_granted_for_session`; no OAuth state is created unless the latest server-recorded `linkedin-publish` decision is affirmative for the active user and tenant.
+- The profile harness verifies append-only consent migration, cross-tenant rejection, idempotent replay, ordering of offline batches, and that a newer denial disables the LinkedIn OAuth consent gate.
 
 ### HTTP deployment profile gate
 
