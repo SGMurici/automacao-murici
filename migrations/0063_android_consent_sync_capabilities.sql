@@ -261,9 +261,9 @@ REVOKE ALL ON FUNCTION public.kappa_sync_consent_events_for_session(text,uuid,js
 REVOKE ALL ON FUNCTION public.kappa_linkedin_publish_consent_is_granted_for_session(text,uuid)
     FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.kappa_sync_consent_events_for_session(text,uuid,jsonb)
-    TO kappa_api_identity_executor;
+    TO kappa_api_identity_executor,kappa_api_oauth_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_linkedin_publish_consent_is_granted_for_session(text,uuid)
-    TO kappa_api_identity_executor;
+    TO kappa_api_identity_executor,kappa_api_oauth_executor;
 
 DO $kappa$
 DECLARE
