@@ -38,9 +38,10 @@ class LinkedInSessionBoundOAuthMigrationContractTests(unittest.TestCase):
         self.assertIn("w_member_social", callback)
         self.assertIn("access_token_ciphertext", callback)
 
-    def test_forward_migration_removes_unused_email_scope_without_rewriting_history(self):
+    def test_forward_migration_reduces_to_minimal_oidc_scope_without_rewriting_history(self):
         self.assertIn("ARRAY['openid','w_member_social']::text[]", self.minimal_scope_sql)
         self.assertNotIn("ARRAY['openid','profile','email','w_member_social']", self.minimal_scope_sql)
+        self.assertNotIn("ARRAY['openid','profile','w_member_social']", self.minimal_scope_sql)
         self.assertNotIn("ARRAY['email','openid','profile','w_member_social']", self.minimal_scope_sql)
         self.assertIn("kappa_complete_linkedin_oauth_for_state", self.minimal_scope_sql)
         self.assertIn("kappa_read_linkedin_token_for_publication", self.minimal_scope_sql)
