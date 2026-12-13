@@ -602,7 +602,14 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             "decision": "denied",
             "decided_at": now_ms - 2000,
         }
-        batch = [latest_grant, older_denial]
+        privacy_acknowledgement = {
+            "event_id": str(uuid.uuid4()),
+            "document_id": "privacy-notice",
+            "version": "1.0",
+            "decision": "acknowledged",
+            "decided_at": now_ms - 500,
+        }
+        batch = [latest_grant, older_denial, privacy_acknowledgement]
 
         self.conn.execute("SET ROLE kappa_web_runtime_login")
         self.assertTrue(
@@ -625,7 +632,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             f"SELECT {self.schema_name}.kappa_sync_consent_events_for_session(%s,%s,%s::jsonb)",
             (token_hash, tenant_id, json.dumps(batch)),
         ).fetchone()[0]
-        self.assertEqual(processed, 2)
+        self.assertEqual(processed, 3)
         self.assertTrue(
             self.conn.execute(
                 f"SELECT {self.schema_name}.kappa_linkedin_publish_consent_is_granted_for_session(%s,%s)",
@@ -638,7 +645,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             f"SELECT {self.schema_name}.kappa_sync_consent_events_for_session(%s,%s,%s::jsonb)",
             (token_hash, tenant_id, json.dumps(batch)),
         ).fetchone()[0]
-        self.assertEqual(retried, 2)
+        self.assertEqual(retried, 3)
 
         self.conn.execute("RESET ROLE")
         self.assertEqual(
