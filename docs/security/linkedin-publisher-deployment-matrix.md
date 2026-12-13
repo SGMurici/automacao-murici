@@ -35,21 +35,30 @@ Set `KAPPA_DEPLOYMENT_PROFILE=linkedin_publisher` only after the database, auth,
 | `FLASK_SECRET_KEY` | Flask session/signing key; keep secret and stable across deploys. |
 | `DATABASE_URL` | API database connection. Must use a dedicated, least-privilege web identity, not a superuser/owner connection. The exact identity/OTP privilege contract still needs a final live negative-privilege test. |
 
-**API database privilege finding:** the current HTTP identity and account lifecycle code still performs direct SQL (not only SECURITY DEFINER calls). Signup/login and session paths touch `app_users`, `user_identities`, `auth_sessions`, `tenant_memberships`, `tenants`, `otp_challenges`, `otp_request_limits`, `otp_email_outbox`, `consent_events`, and `audit_events`; account-deletion request/status paths touch `account_deletion_requests`, `account_deletion_steps`, `global_administrators`, and related user/session rows. The tenant LinkedIn endpoints use the dedicated `kappa_api_oauth_executor` capabilities. Therefore, membership in that executor alone is NOT sufficient for the complete HTTP API, and broad table-owner credentials are not an acceptable workaround. A separate API-role grant contract plus positive/negative integration tests is a hard release blocker. The current homologation role script creates `kappa_web_runtime_login` without memberships or direct grants; a separate `activate_linkedin_api_oauth_executor_membership.sql` can grant only the LinkedIn API capability role, but it deliberately grants no identity/OTP/audit table access. It is therefore not yet ready to be used as the production `DATABASE_URL` identity.
+**API database privilege contract — implemented as a draft in PR #73, awaiting CI and independent review:**
 
-Current route-to-table dependency map (not yet a grant script):
+The HTTP identity/account code performs direct SQL. PR #73 now separates these privileges:
+- `kappa_api_oauth_executor`: only the LinkedIn OAuth/publication SECURITY DEFINER functions.
+- `kappa_api_identity_executor`: NOLOGIN/NOINHERIT role with column-scoped SELECT/INSERT/UPDATE for identity, sessions, OTP challenge/rate limits, OTP outbox INSERT, consent/audit INSERT, and account-deletion request/status rows. It has no direct access to LinkedIn queue, approvals, `external_connections`, or encrypted LinkedIn tokens.
+- `kappa_identity_capability_owner`: NOLOGIN/NOINHERIT owner of the narrow global-admin row-lock capability.
+- `kappa_web_runtime_login`: receives exactly the two executor memberships through the separate homologation activation script; no direct table/column/sequence ACLs.
+- Concurrent signup cleanup now tombstones the losing pending user instead of requiring broad DELETE on `app_users`.
+- Account deletion calls `kappa_is_global_admin_revoked_for_account_deletion(uuid)`, a SECURITY DEFINER function with fixed `pg_catalog` search path. The web role has SELECT but no UPDATE on `global_administrators`; the capability owner alone has the UPDATE privilege needed for the row lock.
 
-| HTTP function | Directly touched tables | Operations observed |
+The ordered profile sequence is: identity baseline through 0014, LinkedIn foundation 0001, general migration 0062 for the account-deletion lock capability, then profile migration 0002 for API identity grants, followed by LinkedIn capabilities 0050–0061. Migration 0062 is also the next general forward migration after 0061; the profile manifest applies it earlier because it depends only on identity tables and NOLOGIN roles.
+
+Current route-to-table dependency map:
+
+| HTTP function | Directly touched tables | Operations / protection |
 |---|---|---|
-| OTP signup/login request | `app_users`, `user_identities`, `otp_request_limits`, `otp_challenges`, `otp_email_outbox` | SELECT/INSERT/UPDATE; a losing concurrent signup now tombstones its new `app_users` row as `deleted`, avoiding broad DELETE privilege. |
-| OTP signup/login verify | `otp_challenges`, `app_users`, `user_identities`, `tenants`, `tenant_memberships`, `auth_sessions`, `consent_events`, `audit_events` | SELECT/INSERT/UPDATE; consent and audit rows are append-only INSERTs. |
-| `/api/v1/me`, session rotation/logout | `auth_sessions`, `app_users`, `tenant_memberships` | SELECT/INSERT/UPDATE. |
-| `/api/v1/admin/session` | `global_administrators`, `app_users`, `auth_sessions`, `audit_events` | SELECT plus append-only audit INSERT. |
-| Account deletion request/status | `app_users`, `global_administrators`, `account_deletion_requests`, `account_deletion_steps`, `auth_sessions` | SELECT/INSERT/UPDATE. |
+| OTP signup/login request | `app_users`, `user_identities`, `otp_request_limits`, `otp_challenges`, `otp_email_outbox` | Column-scoped SELECT/INSERT/UPDATE; losing signup row is tombstoned; outbox payload is INSERT-only. |
+| OTP signup/login verify | `otp_challenges`, `app_users`, `user_identities`, `tenants`, `tenant_memberships`, `auth_sessions`, `consent_events`, `audit_events` | Column-scoped SELECT/INSERT/UPDATE; consent/audit are INSERT-only. |
+| `/api/v1/me`, session rotation/logout | `auth_sessions`, `app_users`, `tenant_memberships`, `tenants` | Column-scoped SELECT/INSERT/UPDATE. |
+| `/api/v1/admin/session` | `global_administrators`, `app_users`, `auth_sessions`, `audit_events` | SELECT only on admin grants; append-only audit INSERT. |
+| Account deletion request/status | `app_users`, `account_deletion_requests`, `account_deletion_steps`, `auth_sessions` | Column-scoped SELECT/INSERT/UPDATE; global-admin row lock is through SECURITY DEFINER capability. |
 
-The deletion purge worker has a wider table footprint and must not be implicitly included in the web API grant set. Build a separate least-privilege SQL role for the HTTP identity/account routes, test every supported route under that login, and add negative tests for unrelated tables, other tenants, DDL, role changes, and direct access to LinkedIn queue/token tables. Do not grant the web login direct access to LinkedIn queue or encrypted token tables; those remain behind the capability functions.
+The deletion purge worker has a wider footprint and is not included in the web API role. The clean-bootstrap PostgreSQL harness now simulates the web LOGIN, both membership edges, positive identity/OTP/audit/account-request operations, and negative access to ciphertext, outbox reads, LinkedIn tables, global-admin UPDATE, and DDL. CI must pass before this contract is called validated. No production login, membership, or database grant has been provisioned.
 
-**Additional privilege trap found:** `account_deletion_core.request_account_deletion()` executes `SELECT status, revoked_at FROM global_administrators ... FOR UPDATE`. PostgreSQL requires UPDATE privilege for a row-locking SELECT. Granting UPDATE on `global_administrators` to the web runtime would let the application alter global-admin grants and is not acceptable. Do not grant that privilege as a shortcut. Refactor this check into a narrowly scoped SECURITY DEFINER capability (or another atomic database contract) that can lock/check the grant while the web role receives only SELECT, then test the concurrent revoke/deletion race. Until that is done, the proposed API identity role cannot be finalized.
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Customer-owned LinkedIn OAuth application credentials. |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt LinkedIn tokens. Must be byte-for-byte identical in the API and LinkedIn worker, and independent from identity/outbox keys and peppers. |
 | `ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS` | SHA-256 signing certificate fingerprint(s), colon-delimited or contiguous hex; endpoint validates 64 hex characters. Include the certificate used by the APK being tested and the release certificate before release. |
