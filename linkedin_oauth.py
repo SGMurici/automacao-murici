@@ -233,11 +233,9 @@ def _get_userinfo(access_token):
     if (not isinstance(subject, str) or not subject.strip() or len(subject) > 255
             or any(ch.isspace() for ch in subject)):
         raise ValueError("LinkedIn userinfo subject is invalid")
-    label = payload.get("name")
-    if not isinstance(label, str) or not label.strip():
-        label = "LinkedIn member"
-    label = label.strip()[:160]
-    return subject.strip(), label
+    # Do not read or persist profile claims. The publisher needs only the OIDC
+    # subject; the client displays a generic connection label.
+    return subject.strip(), "LinkedIn member"
 
 
 def _introspect_and_validate(access_token, client_id, client_secret):
