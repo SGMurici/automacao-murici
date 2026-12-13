@@ -347,6 +347,18 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
 
+    @patch.object(linkedin_oauth, "_post_form")
+    def test_introspection_rejects_unused_email_scope(self, post_form):
+        post_form.return_value = {
+            "active": True,
+            "status": "active",
+            "scope": "openid,profile,email,w_member_social",
+        }
+        with self.assertRaisesRegex(ValueError, "scopes"):
+            linkedin_oauth._introspect_and_validate(
+                "opaque-access-token", "client-id", "client-secret"
+            )
+
     @patch.dict(os.environ, {
         "LINKEDIN_CLIENT_ID": "client-id",
         "LINKEDIN_CLIENT_SECRET": "client-secret",
