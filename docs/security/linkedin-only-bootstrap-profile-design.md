@@ -1,0 +1,111 @@
+# LinkedIn-only bootstrap profile — dependency design
+
+Status: **design proposal; no schema, runtime, or infrastructure changes authorized by this document.** This profile is intended to remove unrelated Google/Gmail and editorial-analytics prerequisites from the LinkedIn text publisher without weakening tenant isolation or changing the existing production schema.
+
+## Executive decision
+
+A LinkedIn-only bootstrap profile is technically viable, but it is **not** safe to obtain it by simply skipping migrations or replaying the current 0050–0061 test fixture. The profile must provide the exact logical contracts expected by the LinkedIn capability sequence through provider-scoped, versioned foundation migrations and an explicit migration manifest.
+
+The current 0050–0061 implementation can remain the capability layer. Its prerequisites must be supplied by a deliberately designed LinkedIn-only foundation rather than by fabricating Google tables or a placeholder editorial schema.
+
+## Evidence from the current branch
+
+1. `0002_identity_core.sql` creates the core principal, tenant, membership, session, and `external_connections` tables. The resolver added in 0038 also requires `auth_sessions.authenticated_at`, introduced by the identity/session freshness sequence (0006).
+2. `0015_operational_scheduler_analytics_schema.sql` creates both analytics tables and the publication queue, but explicitly requires a pre-existing `editorial_posts` table. It creates foreign keys from `linkedin_post_metrics.editorial_post_id` and `linkedin_publish_queue.editorial_post_id` to that editorial table. The repository's operational migration test supplies only a synthetic `editorial_posts(id BIGSERIAL PRIMARY KEY)`; this is a test stub, not the canonical editorial schema.
+3. The implementation contract identifies `0022_linkedin_tenant_queue.sql` as the tenant queue extension and `0023_client_linkedin_oauth.sql` as the LinkedIn state/ticket table source.
+4. The implementation contract identifies `0028_oauth_ticket_tenant_provider_fks.sql` as a composite ticket-to-connection ownership/provider constraint migration. It also changes Google and Microsoft OAuth ticket structures, so it is not a provider-isolated prerequisite.
+5. `0038_google_gmail_session_bound_oauth_capability.sql` creates the trusted session-to-tenant resolver used by LinkedIn, but it also creates a Gmail state-creation function and grants INSERT on `client_google_oauth_states`. That migration therefore couples the resolver to an unrecovered Google table source.
+6. `0050_linkedin_session_bound_oauth_capabilities.sql` checks for LinkedIn OAuth state/ticket tables, `external_connections`, the session resolver, and capability roles. Its callback completion relies on the partial unique index for non-Gmail external connections and the `connection_purpose` column. The migration header documents 0023, 0028 and 0038 as prerequisites.
+7. The LinkedIn PostgreSQL harness manually creates roles, identity tables, LinkedIn OAuth tables, `external_connections`, the queue and the session resolver, then applies 0050–0061. It does not replay the identity, relational, queue or resolver foundation from an empty database. Its passing result proves capability behavior against the fixture, not clean-bootstrap correctness.
+8. The worker is already a separate process: `linkedin_publish_worker.py` uses the narrow SQL adapter `linkedin_publish_capabilities.py` and does not import the Flask app or Gmail modules. The HTTP API is hosted through `app.py`, which currently imports and registers Gmail-related modules as part of the shared application. Whether those imports can run without Google credentials must be verified before claiming a fully isolated LinkedIn web profile.
+
+## Proposed profile boundaries
+
+### A. Keep the identity and session contract
+
+Retain the reviewed identity/session foundation needed by the LinkedIn API:
+- `0001_oauth_states.sql`, `0002_identity_core.sql`, `0003_account_deletion.sql`, `0005_otp_request_limits.sql`, `0006_session_authentication_freshness.sql`, and the specifically reviewed identity hardening migrations from the existing identity test manifest.
+- Preserve active user, non-deleted account, unexpired/non-revoked session, active tenant membership, and recent-authentication checks for OAuth initiation.
+- Do not apply the blocked GUC-trusting 0033–0035 capability path as a shortcut. The LinkedIn profile must use the session-bound resolver and fixed-purpose SQL capabilities.
+
+The exact minimum identity manifest still requires dependency review; this list is a candidate based on the current identity test manifest, not an execution instruction.
+
+### B. Replace the broad operational prerequisite with a LinkedIn publication foundation
+
+Do not require `0015` merely to obtain a queue. Define a versioned LinkedIn-only foundation contract that:
+- creates the queue columns and indexes required by 0051–0061 and the tenant-scoped API;
+- preserves the legacy scheduler compatibility fields only where runtime inspection proves they are still required;
+- does not create analytics snapshots or collection-run tables;
+- does not create a fake `editorial_posts` table or a misleading `editorial_post_id` foreign key;
+- includes the server-side approval identifier/hash relationship and all queue columns used by the worker, recovery, reconciliation and account-deletion gates;
+- documents how existing installations using 0015 retain their current schema and how the new profile differs.
+
+Before defining the DDL, inventory every SQL reference to `linkedin_publish_queue` across the legacy scheduler, current API, worker, account-deletion code and tests. The profile must not break legacy rows or silently route tenant rows into the legacy scheduler.
+
+### C. Supply LinkedIn-only OAuth relational contracts
+
+Create the LinkedIn state and one-time ticket tables with the exact constraints required by 0050, 0060 and the callback adapter:
+- state hash primary key, user and tenant ownership, expiry and single-use consumption;
+- ticket hash primary key, user and tenant ownership, exact external connection binding, expiry and single-use consumption;
+- provider fixed to LinkedIn and composite ownership/provider foreign keys;
+- external connection uniqueness for LinkedIn member identity within a tenant, while preventing one user's callback from overwriting another user's connection.
+
+The LinkedIn profile should not create placeholder Google or Microsoft OAuth tables just to satisfy 0028. Instead, provide the exact LinkedIn-specific equivalent of the required composite ownership/provider constraints. This must be compared against the recovered 0023/0028 contracts and existing homologation catalog before adoption.
+
+### D. Decouple the trusted session resolver from Gmail
+
+The resolver logic in 0038 is useful and should be retained, but it must not require the Google state table or grant Google-specific privileges in the LinkedIn-only profile.
+
+Preferred design:
+- extract the resolver into a narrowly scoped, provider-neutral foundation migration;
+- grant its capability owner only the SELECT columns needed from `auth_sessions`, `app_users` and `tenant_memberships`;
+- keep the resolver non-executable by runtime roles; only fixed-purpose wrappers may invoke it;
+- pin `search_path=pg_catalog`, use SECURITY DEFINER with a NOLOGIN/NOINHERIT owner, and validate ownership/ACL invariants;
+- test expired/revoked sessions, inactive/deleted users, inactive memberships, cross-tenant selectors and recent-authentication boundaries.
+
+Do not edit already-versioned migrations 0038 or 0050 in place. Implement the provider-neutral foundation as a new forward-only profile migration and keep the original full-KAPPA path intact. The exact migration number and whether the same resolver object can be shared by both profiles must be settled after checking the complete migration inventory.
+
+### E. Retain the LinkedIn capability sequence
+
+Once the profile foundation satisfies the logical contracts, apply 0050–0061 in strict order, with roles provisioned through reviewed scripts. Preserve:
+- one-time OAuth state and ticket semantics;
+- tenant/member-scoped queue creation and listing;
+- dispatch-intent serialization against revocation;
+- manual reconciliation for ambiguous outcomes;
+- pre-dispatch lease recovery and no blind retry after an ambiguous provider request;
+- per-post server-side approval;
+- active-account and membership gates;
+- OAuth denial-state consumption;
+- column-scoped queue UPDATE privileges.
+
+No runtime login membership should be activated until the exact role graph, ACLs and database identity checks are validated.
+
+## Required implementation work before calling this profile supported
+
+1. Produce a machine-readable, ordered migration manifest for the LinkedIn-only profile. Every migration must be named; no glob application.
+2. Compare the logical schema produced by the new foundation with the relevant objects in the existing 0022/0023/0028/0015 path.
+3. Inventory every production reference to the queue and identify legacy-only columns/behaviors.
+4. Inspect all 0038 resolver dependencies and prove the provider-neutral migration has no Google table, Google ticket or Gmail-specific privilege dependency.
+5. Verify the 0050 external-connection conflict target and required partial unique index against the new foundation.
+6. Verify the exact queue columns used by 0051–0061, including approval, dispatch intent, lease, retry, reconciliation and deletion coordination.
+7. Create a separate clean-bootstrap harness starting from an empty PostgreSQL 16 database and repeat on 18.7. The harness must apply only the profile manifest and must not hand-create any application table or resolver.
+8. Validate roles, ownership, SECURITY DEFINER/search_path, PUBLIC ACLs, direct runtime table access, constraints, indexes, FK behavior and sequence privileges after each migration.
+9. Exercise OAuth start/callback/ticket/revocation and publication approval/create/claim/token-read/finalize/reconcile flows using real NOLOGIN executor roles.
+10. Run the full backend regression suite and worker provider tests on the exact candidate SHA.
+11. Verify the Flask API app starts and serves LinkedIn endpoints with Google/Gmail credentials absent; if it does not, isolate the LinkedIn HTTP entrypoint without changing the existing full KAPPA app.
+12. Reconcile existing Neon catalog/ledger state separately. A clean-bootstrap profile does not authorize applying migrations to any shared or production branch.
+
+## Explicitly out of scope
+
+- Applying any migration to Neon or another shared database.
+- Creating LOGIN roles, passwords, runtime memberships or database URLs.
+- Changing Render services, cron schedules, secrets or deployments.
+- Registering LinkedIn OAuth credentials or initiating real OAuth.
+- Publishing a real post or bypassing the per-post editorial approval ticket.
+- Removing or rewriting the existing full KAPPA/Google path.
+
+## Recommendation
+
+Adopt a **separate LinkedIn-only bootstrap profile** rather than forcing the full KAPPA migration chain to serve a narrow publisher deployment. This reduces unrelated schema and operational coupling while preserving the same identity, authorization, approval and worker security contracts. Keep the existing full KAPPA path unchanged. Implement the profile in an isolated branch with a clean PostgreSQL 16/18.7 harness before considering any shared-database or Render action.
+
+The design is not yet a release artifact. It becomes supportable only when the queue runtime inventory, exact migration manifest and empty-database harness are complete.
