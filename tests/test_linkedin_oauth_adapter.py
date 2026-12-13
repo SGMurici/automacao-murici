@@ -325,7 +325,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
     def test_introspection_accepts_exact_scope_set_and_optional_status(self, post_form):
         post_form.return_value = {
             "active": True,
-            "scope": "w_member_social,profile,openid",
+            "scope": "w_member_social,openid",
         }
         scopes = linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
         self.assertEqual(scopes, linkedin_oauth.PUBLISHING_SCOPES)
