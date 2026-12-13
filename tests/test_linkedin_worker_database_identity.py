@@ -1,6 +1,7 @@
 """Least-privilege identity checks for the LinkedIn publication worker."""
 import os
 import re
+from contextlib import nullcontext
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -163,6 +164,25 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
                 with patch.dict(os.environ, env, clear=True):
                     with self.assertRaisesRegex(RuntimeError, "LINKEDIN_API_VERSION"):
                         worker.main()
+
+    def test_check_mode_validates_database_identity_without_publication_secrets(self):
+        env = {
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+        }
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            worker, "_worker_connection_factory", return_value=nullcontext()
+        ) as verified, patch.object(worker, "run_once") as run_once, patch.object(
+            worker, "run_forever"
+        ) as run_forever:
+            result = worker.main(["--check"])
+
+        self.assertEqual(result, {"status": "ready"})
+        verified.assert_called_once_with(
+            "postgresql://worker/db", "kappa_linkedin_worker_login"
+        )
+        run_once.assert_not_called()
+        run_forever.assert_not_called()
 
     def test_main_routes_connections_through_identity_verifier(self):
         captured = {}
