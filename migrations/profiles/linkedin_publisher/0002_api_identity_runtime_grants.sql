@@ -129,7 +129,7 @@ GRANT USAGE,SELECT ON SEQUENCE public.account_deletion_steps_id_seq
 
 -- Read-only global-admin check. The row-lock capability below owns the UPDATE
 -- privilege needed by SELECT ... FOR UPDATE; the web executor never receives it.
-GRANT SELECT (user_id,status)
+GRANT SELECT (user_id,status,revoked_at)
     ON TABLE public.global_administrators TO kappa_api_identity_executor;
 
 -- The general identity migration 0015 creates the SECURITY DEFINER lock/check
