@@ -193,6 +193,7 @@ BEGIN
            OR item.prosecdef IS DISTINCT FROM true
            OR NOT ('search_path=pg_catalog'=ANY(COALESCE(item.proconfig,ARRAY[]::text[])))
            OR position('email' IN item.prosrc)>0
+           OR position('profile' IN item.prosrc)>0
            OR position('w_member_social' IN item.prosrc)=0
         THEN
             RAISE EXCEPTION 'LinkedIn minimal-scope capability contract failed for %(%)',
