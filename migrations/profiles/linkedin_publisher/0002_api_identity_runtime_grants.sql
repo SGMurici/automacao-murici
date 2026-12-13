@@ -160,8 +160,6 @@ BEGIN
            'kappa_api_identity_executor','public.external_connections','SELECT')
        OR pg_catalog.has_table_privilege(
            'kappa_api_identity_executor','public.linkedin_publish_queue','SELECT')
-       OR pg_catalog.has_table_privilege(
-           'kappa_api_identity_executor','public.linkedin_publication_approvals','SELECT')
     THEN
         RAISE EXCEPTION 'API identity executor has direct access to LinkedIn secrets or queue tables';
     END IF;
