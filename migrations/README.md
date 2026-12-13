@@ -293,7 +293,12 @@ The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgre
 
 The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, the LinkedIn-only foundation migration, and the existing LinkedIn capability migrations 0050–0061.
 
-The foundation migration at `profiles/linkedin_publisher/0001_foundation.sql` creates only:
+The profile applies the identity baseline through `0014_identity_hash_format_constraints.sql`, then the following ordered foundation migrations:
+1. `profiles/linkedin_publisher/0001_foundation.sql` — LinkedIn-only connection/OAuth/queue schema.
+2. `0062_account_deletion_global_admin_capability.sql` — narrow SECURITY DEFINER row-lock capability for global-admin account-deletion checks.
+3. `profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql` — column-scoped direct SQL privileges for the HTTP identity/OTP/consent/audit/account-request routes.
+
+The `0001_foundation.sql` migration creates only:
 - the LinkedIn-compatible `external_connections.connection_purpose` constraint and non-Gmail uniqueness contract;
 - tenant/user-bound LinkedIn OAuth state and one-time tickets;
 - the tenant-scoped publication queue and composite queue-to-connection tenant FK;
@@ -305,7 +310,7 @@ It deliberately does not create `editorial_posts`, analytics tables/snapshots, G
 
 `tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates only temporary NOLOGIN capability roles and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7.
 
-This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The current HTTP route/profile switch is not included in this PR, so the LinkedIn-only runtime is not yet deployable. Runtime LOGIN credentials, memberships, and secrets remain a separate controlled provisioning step.
+This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The HTTP route/profile switch is included in this PR, but the LinkedIn-only runtime is not yet deployable until API role grants, OTP delivery, App Links, and LinkedIn terms gates are cleared. Runtime LOGIN credentials, memberships, and secrets remain a separate controlled provisioning step.
 
 
 ### HTTP deployment profile gate
