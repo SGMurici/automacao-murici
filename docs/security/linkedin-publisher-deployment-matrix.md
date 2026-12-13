@@ -160,9 +160,15 @@ Worker-specific settings include:
 - SMTP: `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_SSL`, `SMTP_USE_TLS`, optional `SMTP_TIMEOUT_SECONDS`;
 - `OTP_DELIVERY_ENCRYPTION_KEY`, matching the API outbox key.
 
-The OTP worker's existing role contract is separate: `kappa_otp_worker_runtime_login` with the dedicated `kappa_otp_outbox_worker_executor` membership. Do not reuse the LinkedIn worker login or executor.
+The OTP worker's existing role contract is separate: `kappa_otp_worker_runtime_login` with the dedicated `kappa_otp_outbox_worker_executor` membership. Do not reuse the LinkedIn worker login or executor. Its database connection requires TLS and validates the exact session login and membership.
 
-No dedicated OTP worker resource was found in the current Render workspace inventory. Before selecting the LinkedIn cutover, verify whether OTP delivery is run by an external process. If not, provision a separate OTP worker schedule/process; otherwise signup/login can accept challenges that never reach the user's mailbox.
+The worker now supports a read-only preflight:
+```bash
+python otp_email_outbox_worker.py --check
+```
+It validates `OTP_WORKER_DATABASE_URL`, the runtime DB identity/membership, the independent `OTP_DELIVERY_ENCRYPTION_KEY`, and SMTP configuration without claiming an outbox item or contacting SMTP. `python otp_email_outbox_worker.py --once` (also the default mode) processes at most one email.
+
+No dedicated OTP worker resource was found in the current Render workspace inventory. Before enabling the publisher profile, verify whether OTP delivery is already handled by an external process. If not, the lowest incremental-cost option is to repurpose the existing scheduler Cron for OTP delivery at a one-minute cadence, because the legacy scheduler route is disabled in the publisher profile. This requires explicit approval and replacement of its current command/schedule and environment variables; do not make that Render change yet.
 
 ## 6. Render cutover and cost recommendation
 
@@ -172,11 +178,13 @@ The current scheduler Cron calls the legacy `/scheduler/run` endpoint every 15 m
 
 Recommended topology:
 - Keep the existing web service for the tenant-scoped API.
-- Repurpose the existing scheduler Cron for one workload only after the cutover decision. The preferred low-cost option is to convert it to `python linkedin_publish_worker.py --once` on a one-minute schedule, provided the OTP worker is independently covered.
-- Keep OTP email delivery isolated in its own worker process/cron because it carries SMTP credentials and a different database identity.
-- Avoid combining OTP SMTP credentials and LinkedIn publishing credentials in one worker process merely to save a Cron resource.
+- The existing scheduler Cron cannot continue calling `/scheduler/run` once the publisher profile is enabled.
+- If OTP is not handled externally, repurpose that existing Cron for `python otp_email_outbox_worker.py --once` every minute. Run `--check` first after setting the dedicated OTP DB URL, outbox key, and SMTP variables.
+- Keep OTP SMTP credentials and the OTP database identity isolated from the LinkedIn worker.
+- Keep LinkedIn scheduled publishing disabled until LinkedIn's written terms authorization is obtained. After that legal gate, either create a separate LinkedIn worker Cron (minimum approximately $1/month) or reassess the existing Cron only if OTP delivery has moved elsewhere.
+- Do not combine OTP SMTP credentials and LinkedIn publishing credentials in one worker process merely to save a Cron resource.
 
-This avoids a second web service and uses the existing Cron resource for LinkedIn publishing, but a separate OTP worker may add another minimum monthly Cron charge. If OTP is already handled by an external worker, no additional OTP resource is needed. Confirm the actual OTP delivery topology before accepting that cost.
+This avoids a second web service and avoids adding a new OTP Cron if the existing scheduler resource can be safely repurposed. If OTP is already handled externally, the existing Cron can remain reserved for a future LinkedIn worker after the legal gate. Confirm the actual OTP delivery topology before accepting the schedule/cost change.
 
 ## 7. Database and release gates
 
