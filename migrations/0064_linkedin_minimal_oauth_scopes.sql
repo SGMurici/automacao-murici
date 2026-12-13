@@ -204,7 +204,7 @@ BEGIN
                 position('profile' IN item.prosrc),
                 position('w_member_social' IN item.prosrc),
                 CASE WHEN position('profile' IN item.prosrc)>0
-                     THEN pg_catalog.substring(item.prosrc FROM position('profile' IN item.prosrc)-80 FOR 180)
+                     THEN pg_catalog.substr(item.prosrc, greatest(position('profile' IN item.prosrc)-80,1), 180)
                      ELSE NULL END;
         END IF;
     END LOOP;
