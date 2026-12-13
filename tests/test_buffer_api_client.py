@@ -110,8 +110,8 @@ class BufferGraphQLClientTests(unittest.TestCase):
     def test_get_channels_returns_provider_service_for_client_side_filtering(self, open_request):
         open_request.return_value = _Response({
             "data": {"channels": [
-                {"id": "channel-linkedin", "name": "Professional profile", "service": "linkedin", "type": "profile"},
-                {"id": "channel-instagram", "name": "Instagram", "service": "instagram", "type": "profile"},
+                {"id": "channel-linkedin", "name": "Professional profile", "service": "linkedin", "type": "profile", "isDisconnected": False, "isLocked": False, "isQueuePaused": False},
+                {"id": "channel-instagram", "name": "Instagram", "service": "instagram", "type": "profile", "isDisconnected": False, "isLocked": False, "isQueuePaused": False},
             ]}
         })
         channels = self.client.get_channels("org-1")
@@ -126,7 +126,7 @@ class BufferGraphQLClientTests(unittest.TestCase):
         ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         open_request.side_effect = [
             _Response({"data": {"channels": [
-                {"id": "linkedin-channel", "name": "Profile", "service": "linkedin", "type": "profile"}
+                {"id": "linkedin-channel", "name": "Profile", "service": "linkedin", "type": "profile", "isDisconnected": False, "isLocked": False, "isQueuePaused": False}
             ]}}),
             _Response({"data": {"createPost": {"post": {
                 "id": "post-123",
