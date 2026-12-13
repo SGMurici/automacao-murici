@@ -7,6 +7,7 @@ belong to the authenticated backend and durable worker.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -119,8 +120,12 @@ def build_authorization_url(
 ) -> str:
     """Build Buffer's Authorization Code + PKCE (S256) authorization URL."""
     client_id = _bounded_text(client_id, 512)
-    state = _bounded_text(state, 256)
-    code_challenge = _bounded_text(code_challenge, 256)
+    state = _bounded_text(state, 128)
+    code_challenge = _bounded_text(code_challenge, 128)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", state):
+        raise ValueError("state must be a high-entropy URL-safe value")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", code_challenge):
+        raise ValueError("code_challenge must be a base64url SHA-256 challenge")
     redirect_uri = _validate_https_url(redirect_uri)
     if not scopes or len(set(scopes)) != len(scopes):
         raise ValueError("scopes must be a non-empty unique tuple")
@@ -171,12 +176,16 @@ def _token_request(
                 raise BufferProviderError("buffer_token_http_error", retryable=status >= 500)
             data = _read_json_response(response, limit=MAX_TOKEN_BYTES)
     except urllib.error.HTTPError as error:
+        if error.code in (408, 500, 502, 503, 504):
+            # Authorization codes and refresh tokens may have been consumed.
+            raise BufferProviderError("buffer_token_outcome_unknown", ambiguous=True) from None
         raise BufferProviderError(
             "buffer_token_http_error",
-            retryable=error.code in (408, 429, 500, 502, 503, 504),
+            retryable=error.code == 429,
         ) from None
     except (urllib.error.URLError, TimeoutError, OSError):
-        raise BufferProviderError("buffer_token_transport_error", retryable=True) from None
+        # Never retry a possibly consumed authorization code or single-use refresh token.
+        raise BufferProviderError("buffer_token_outcome_unknown", ambiguous=True) from None
 
     access_token = data.get("access_token")
     refresh_token = data.get("refresh_token")
@@ -193,8 +202,8 @@ def _token_request(
     ):
         raise BufferProviderError("buffer_token_payload_invalid")
     scopes = frozenset(scope_raw.split())
-    if not {"posts:write", "posts:read", "account:read", "offline_access"}.issubset(scopes):
-        raise BufferProviderError("buffer_granted_scopes_insufficient")
+    if scopes != frozenset(BUFFER_SCOPES):
+        raise BufferProviderError("buffer_granted_scopes_unexpected")
     if not refresh_token:
         raise BufferProviderError("buffer_refresh_token_missing")
     return BufferTokenSet(access_token, refresh_token, expires_in, scopes, token_type)
@@ -210,7 +219,9 @@ def exchange_authorization_code(
 ) -> BufferTokenSet:
     redirect_uri = _validate_https_url(redirect_uri)
     code = _bounded_text(code, 4096)
-    code_verifier = _bounded_text(code_verifier, 256)
+    code_verifier = _bounded_text(code_verifier, 128)
+    if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", code_verifier):
+        raise ValueError("code_verifier must satisfy the PKCE length and character rules")
     return _token_request(
         {
             "grant_type": "authorization_code",
@@ -254,7 +265,7 @@ class BufferClient:
         self.endpoint = endpoint
         self.timeout = max(5, min(int(timeout), 60))
 
-    def graphql(self, query: str) -> dict[str, Any]:
+    def graphql(self, query: str, *, mutation: bool = False) -> dict[str, Any]:
         if not isinstance(query, str) or not 1 <= len(query) <= 64 * 1024:
             raise ValueError("GraphQL query is invalid")
         body = json.dumps({"query": query}, separators=(",", ":")).encode("utf-8")
@@ -272,29 +283,39 @@ class BufferClient:
             with open_no_redirect(req, timeout=self.timeout) as response:
                 status = getattr(response, "status", 200)
                 if status == 429:
-                    raise BufferProviderError("buffer_rate_limited", retryable=True)
+                    raise BufferProviderError(
+                        "buffer_rate_limited", retryable=not mutation, ambiguous=mutation
+                    )
                 if status >= 500:
-                    raise BufferProviderError("buffer_server_error", retryable=True)
+                    raise BufferProviderError(
+                        "buffer_server_error", retryable=not mutation, ambiguous=mutation
+                    )
                 if status not in (200, 201):
                     raise BufferProviderError("buffer_http_rejected")
                 data = _read_json_response(response)
         except urllib.error.HTTPError as error:
             if error.code == 429:
-                raise BufferProviderError("buffer_rate_limited", retryable=True) from None
-            if error.code >= 500:
-                # For mutations, a server error may follow an accepted write.
-                raise BufferProviderError("buffer_server_error", retryable=True, ambiguous=True) from None
+                raise BufferProviderError(
+                    "buffer_rate_limited", retryable=not mutation, ambiguous=mutation
+                ) from None
+            if error.code in (408, 500, 502, 503, 504):
+                # A mutation may have been accepted before the response failed.
+                raise BufferProviderError(
+                    "buffer_server_error", retryable=not mutation, ambiguous=mutation
+                ) from None
             if error.code in (401, 403):
                 raise BufferProviderError("buffer_authorization_rejected") from None
             raise BufferProviderError("buffer_http_rejected") from None
         except (urllib.error.URLError, TimeoutError, OSError):
-            # A mutation may have reached Buffer even when its response was lost.
-            raise BufferProviderError("buffer_transport_outcome_unknown", ambiguous=True) from None
+            if mutation:
+                # A mutation may have reached Buffer even when its response was lost.
+                raise BufferProviderError("buffer_transport_outcome_unknown", ambiguous=True) from None
+            raise BufferProviderError("buffer_transport_error", retryable=True) from None
 
         errors = data.get("errors")
         if errors:
-            # GraphQL validation errors are definitive; never expose provider messages.
-            raise BufferProviderError("buffer_graphql_rejected")
+            # Do not assume a GraphQL mutation error proves that no side effect occurred.
+            raise BufferProviderError("buffer_graphql_rejected", ambiguous=mutation)
         result = data.get("data")
         if not isinstance(result, dict):
             raise BufferProviderError("buffer_invalid_graphql_envelope")
@@ -344,11 +365,22 @@ class BufferClient:
     def create_linkedin_text_post(
         self,
         *,
+        organization_id: str,
         channel_id: str,
         text: str,
         due_at: datetime,
     ) -> BufferPostReceipt:
+        organization_id = _bounded_text(organization_id, 512)
         channel_id = _bounded_text(channel_id, 512)
+        # Fail closed unless the selected channel is confirmed as a personal LinkedIn profile.
+        channels = self.get_channels(organization_id)
+        selected_channel = next((item for item in channels if item.id == channel_id), None)
+        if (
+            selected_channel is None
+            or selected_channel.service != "linkedin"
+            or selected_channel.channel_type != "profile"
+        ):
+            raise ValueError("selected Buffer channel is not a verified personal LinkedIn profile")
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 3000:
             raise ValueError("LinkedIn text post must contain 1–3000 characters")
         if not isinstance(due_at, datetime) or due_at.tzinfo is None:
@@ -366,7 +398,7 @@ class BufferClient:
             + " }) { ... on PostActionSuccess { post { id text dueAt status channelId } } "
             + "... on MutationError { message } } }"
         )
-        result = self.graphql(query)
+        result = self.graphql(query, mutation=True)
         action = result.get("createPost")
         if not isinstance(action, dict):
             raise BufferProviderError("buffer_create_post_invalid")
