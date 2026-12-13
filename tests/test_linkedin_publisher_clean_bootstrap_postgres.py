@@ -361,6 +361,17 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
         )
         self.assertEqual(
             self.conn.execute(
+                "SELECT COUNT(*) FROM account_deletion_steps WHERE request_id=%s",
+                (deletion_id,),
+            ).fetchone()[0],
+            1,
+        )
+
+        # Admin row is seeded as the test administrator, then inspected by the
+        # web role through the SECURITY DEFINER lock/check capability.
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(
+            self.conn.execute(
                 "SELECT COUNT(*) FROM consent_events WHERE user_id=%s", (user_id,)
             ).fetchone()[0],
             1,
@@ -371,17 +382,6 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             ).fetchone()[0],
             1,
         )
-        self.assertEqual(
-            self.conn.execute(
-                "SELECT COUNT(*) FROM account_deletion_steps WHERE request_id=%s",
-                (deletion_id,),
-            ).fetchone()[0],
-            1,
-        )
-
-        # Admin row is seeded as the test administrator, then inspected by the
-        # web role through the SECURITY DEFINER lock/check capability.
-        self.conn.execute("RESET ROLE")
         self.conn.execute(
             """INSERT INTO global_administrators(user_id,status,grant_reason)
                VALUES (%s,'active','clean bootstrap test')""",
@@ -394,13 +394,14 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                 (user_id,),
             ).fetchone()[0]
         )
+        self.conn.execute("SAVEPOINT denied_global_admin_update")
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):
             self.conn.execute(
                 "UPDATE global_administrators SET status='revoked',revoked_at=now() WHERE user_id=%s",
                 (user_id,),
             )
-        self.conn.rollback()
-        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.conn.execute("ROLLBACK TO SAVEPOINT denied_global_admin_update")
+        self.conn.execute("RELEASE SAVEPOINT denied_global_admin_update")
         self.conn.execute("RESET ROLE")
         self.conn.execute(
             """UPDATE global_administrators
