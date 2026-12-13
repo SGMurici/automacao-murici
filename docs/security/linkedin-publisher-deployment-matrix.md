@@ -205,3 +205,15 @@ Recommended compliant fallback pending confirmation:
 - preserve the queue in a non-dispatching state and keep worker credentials/memberships unprovisioned.
 
 This is a conservative engineering interpretation of the published terms, not legal advice. Obtain LinkedIn's written interpretation for KAPPA's specific use case before release.
+
+
+### Additional terms obligations to validate in UX and lifecycle
+
+Before any real member account is connected, verify the implementation against the same published terms:
+- Section 5.1: KAPPA's own user agreement and privacy policy must be readily available and accurately explain collection, use, sharing, storage, and deletion.
+- Section 5.2: before OAuth, obtain an affirmative, legally valid KAPPA consent explaining the data used/disclosed, collection timing, data categories, withdrawal, and deletion request path. The LinkedIn OAuth consent screen is not a substitute for KAPPA's own disclosure.
+- Section 3.1(4): if KAPPA pre-fills or generates text for a member, prominently disclose that the content is pre-filled and allow the member to edit it before any publication action.
+- Section 4.4: on user deletion/request, delete LinkedIn content and member/access tokens held on the user's behalf, subject to applicable legal retention obligations.
+- Section 7.1: maintain documented security safeguards, vulnerability response, and incident handling; the terms require prompt written reporting within 24 hours for incidents that could reasonably affect LinkedIn Content, LinkedIn, or its members.
+
+These are release acceptance criteria. They should be checked against the actual Android consent screens, backend account-deletion behavior, audit trail, and incident-response procedure—not assumed from OAuth scopes alone.
