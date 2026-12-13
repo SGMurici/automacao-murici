@@ -9,12 +9,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "migrations" / "0050_linkedin_session_bound_oauth_capabilities.sql"
+MINIMAL_SCOPE_MIGRATION = ROOT / "migrations" / "0064_linkedin_minimal_oauth_scopes.sql"
 
 
 class LinkedInSessionBoundOAuthMigrationContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.sql = MIGRATION.read_text(encoding="utf-8")
+        cls.minimal_scope_sql = MINIMAL_SCOPE_MIGRATION.read_text(encoding="utf-8")
 
     def test_all_runtime_capabilities_are_security_definer_with_pinned_search_path(self):
         self.assertEqual(self.sql.count("LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog"), 6)
@@ -35,6 +37,16 @@ class LinkedInSessionBoundOAuthMigrationContractTests(unittest.TestCase):
         self.assertIn("INSERT INTO public.client_linkedin_oauth_tickets", callback)
         self.assertIn("w_member_social", callback)
         self.assertIn("access_token_ciphertext", callback)
+
+    def test_forward_migration_removes_unused_email_scope_without_rewriting_history(self):
+        self.assertIn("ARRAY['openid','profile','w_member_social']::text[]", self.minimal_scope_sql)
+        self.assertNotIn("ARRAY['openid','profile','email','w_member_social']", self.minimal_scope_sql)
+        self.assertNotIn("ARRAY['email','openid','profile','w_member_social']", self.minimal_scope_sql)
+        self.assertIn("kappa_complete_linkedin_oauth_for_state", self.minimal_scope_sql)
+        self.assertIn("kappa_read_linkedin_token_for_publication", self.minimal_scope_sql)
+        self.assertIn("OWNER TO kappa_oauth_capability_owner", self.sql)
+        # Historical migration 0050 remains unchanged for auditability.
+        self.assertIn("ARRAY['openid','profile','email','w_member_social']::text[]", self.sql)
 
     def test_ticket_is_bound_to_session_owner_tenant_and_active_linkedin_connection(self):
         consumer = self.sql.split("CREATE OR REPLACE FUNCTION public.kappa_consume_linkedin_oauth_ticket_for_session", 1)[1]
