@@ -80,6 +80,25 @@ Once the profile foundation satisfies the logical contracts, apply 0050–0061 i
 
 No runtime login membership should be activated until the exact role graph, ACLs and database identity checks are validated.
 
+
+## Runtime queue inventory — confirmed from current backend source
+
+The runtime inspection narrows the profile boundary further:
+
+- The tenant-scoped publication API (`linkedin_publications_api.py`) uses the session-bound SQL capabilities for approval issuance, queue creation/listing and uncertain-outcome reconciliation. It does not issue direct SQL against `linkedin_publish_queue`.
+- The dedicated publisher worker (`linkedin_publish_worker.py`) calls only the narrow functions in `linkedin_publish_capabilities.py`; it does not directly select or update the queue and does not import `app.py` or Gmail modules.
+- The legacy scheduler in `app.py` explicitly selects only rows with `tenant_id IS NULL`. Its lease recovery and finalization update the legacy queue directly. On success it inserts a row into `editorial_posts` and stores the resulting `editorial_post_id` back on the queue row. This path therefore genuinely requires the canonical editorial schema and the legacy queue contract.
+- The legacy enqueue route checks `editorial_posts` for an existing `post_number` before inserting an unscoped queue row. It also depends on the legacy editorial schema.
+- `require_scheduler_schema()` checks the legacy queue shape, including `editorial_post_id`, and requires the legacy reservation index. Scheduler endpoints call this check before operating.
+- Analytics routes call `require_analytics_schema()`, which validates `linkedin_post_metrics`, `linkedin_metrics_collection_runs` and the metrics index. These objects are not required by the tenant worker's publication adapter.
+- `account_deletion_core.py` checks for the queue and the `requested_by_user_id` / `dispatch_intent_at` columns. It fails closed when an old queue cannot attribute in-flight work; it does not require `editorial_posts` for the LinkedIn dispatch safety check.
+
+### Runtime decision
+
+A LinkedIn-only profile must not run the legacy scheduler, legacy unscoped enqueue path, or analytics endpoints against a reduced schema. The cleanest isolation is a dedicated LinkedIn HTTP entrypoint that exposes only the authenticated LinkedIn OAuth and tenant publication blueprints while reusing the existing identity/session tables and SQL capabilities. The existing full KAPPA `app.py` and legacy scheduler remain unchanged for installations that use the editorial schema.
+
+Before implementation, verify the required Bearer-session issuance/login routes remain available to the Android app, or keep identity/authentication on the existing API and route only LinkedIn-specific endpoints through the dedicated publisher entrypoint. Also test module startup with Google/Gmail credentials absent. Do not simply point the current Render web service at a new entrypoint: that would remove unrelated KAPPA routes unless routing is deliberately preserved.
+
 ## Required implementation work before calling this profile supported
 
 1. Produce a machine-readable, ordered migration manifest for the LinkedIn-only profile. Every migration must be named; no glob application.
