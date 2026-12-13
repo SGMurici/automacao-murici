@@ -1,0 +1,122 @@
+"""HTTP route and readiness isolation tests for deployment profiles."""
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_profile(profile):
+    env = os.environ.copy()
+    env.pop("GOOGLE_CLIENT_ID", None)
+    env.pop("GOOGLE_CLIENT_SECRET", None)
+    env.pop("PUBLISH_SECRET", None)
+    env.pop("GMAIL_MONITOR_SECRET", None)
+    if profile is None:
+        env.pop("KAPPA_DEPLOYMENT_PROFILE", None)
+    else:
+        env["KAPPA_DEPLOYMENT_PROFILE"] = profile
+
+    script = r'''
+import json
+import app as application
+
+client = application.app.test_client()
+rules = sorted(rule.rule for rule in application.app.url_map.iter_rules())
+disabled = {
+    "google_login": client.post("/google/login").status_code,
+    "google_callback": client.get("/google/callback").status_code,
+    "google_drive": client.get("/google-drive/accounts").status_code,
+    "gmail_triage": client.post("/internal/gmail/triage/run").status_code,
+    "legacy_linkedin_login": client.get("/linkedin/login").status_code,
+    "legacy_linkedin_callback": client.get("/linkedin/callback").status_code,
+    "legacy_linkedin_publish": client.post("/linkedin/publish").status_code,
+    "legacy_scheduler_run": client.post("/scheduler/run").status_code,
+    "legacy_scheduler_queue": client.post("/scheduler/queue").status_code,
+    "legacy_scheduler_recover": client.post("/scheduler/recover").status_code,
+    "legacy_scheduler_reconciliation": client.get("/scheduler/reconciliation").status_code,
+    "legacy_scheduler_status": client.get("/scheduler/status").status_code,
+    "analytics_prepare": client.get("/analytics/prepare").status_code,
+    "analytics_record": client.post("/analytics/record").status_code,
+    "analytics_collect": client.post("/analytics/collect").status_code,
+    "debug_db": client.get("/db-test").status_code,
+    "debug_crypto": client.get("/crypto-test").status_code,
+    "debug_storage": client.post("/storage-test").status_code,
+}
+readiness = client.get("/readiness")
+payload = readiness.get_json(silent=True) or {}
+print(json.dumps({
+    "profile": application.DEPLOYMENT_PROFILE,
+    "rules": rules,
+    "disabled_statuses": disabled,
+    "readiness_status": readiness.status_code,
+    "readiness_payload": payload,
+}))
+'''
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(
+            "Profile subprocess failed:\n" + completed.stdout + "\n" + completed.stderr
+        )
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+class DeploymentProfileRouteTests(unittest.TestCase):
+    def test_linkedin_publisher_keeps_tenant_routes_and_disables_legacy_surfaces(self):
+        result = run_profile("linkedin_publisher")
+        routes = set(result["rules"])
+
+        self.assertEqual(result["profile"], "linkedin_publisher")
+        self.assertIn("/api/v1/auth/signup/request", routes)
+        self.assertIn("/api/v1/me", routes)
+        self.assertIn("/api/v1/linkedin/oauth/start", routes)
+        self.assertIn("/api/v1/linkedin/oauth/callback", routes)
+        self.assertIn("/api/v1/linkedin/oauth/complete", routes)
+        self.assertIn("/api/v1/linkedin/publications/approvals", routes)
+        self.assertIn("/api/v1/linkedin/publications", routes)
+        self.assertIn("/.well-known/assetlinks.json", routes)
+        self.assertNotIn("/api/v1/gmail/oauth/start", routes)
+        self.assertNotIn("/api/v1/gmail/connections", routes)
+
+        self.assertTrue(
+            all(status == 404 for status in result["disabled_statuses"].values()),
+            result["disabled_statuses"],
+        )
+        self.assertEqual(result["readiness_status"], 503)
+        missing = set(result["readiness_payload"]["missing_settings"])
+        self.assertNotIn("GOOGLE_CLIENT_ID", missing)
+        self.assertNotIn("GOOGLE_CLIENT_SECRET", missing)
+        self.assertNotIn("PUBLISH_SECRET", missing)
+        self.assertIn("AUTH_ROUTES_CONFIGURATION", missing)
+        self.assertEqual(
+            result["readiness_payload"]["features"]["google_oauth_configured"],
+            False,
+        )
+
+    def test_full_profile_preserves_existing_google_and_legacy_route_registration(self):
+        result = run_profile(None)
+        routes = set(result["rules"])
+        self.assertEqual(result["profile"], "full")
+        self.assertIn("/api/v1/gmail/oauth/start", routes)
+        self.assertIn("/api/v1/linkedin/oauth/start", routes)
+        self.assertIn("/linkedin/login", routes)
+        self.assertIn("/linkedin/callback", routes)
+        self.assertIn("/linkedin/publish", routes)
+        self.assertIn("/scheduler/run", routes)
+        self.assertIn("/analytics/prepare", routes)
+
+
+if __name__ == "__main__":
+    unittest.main()
