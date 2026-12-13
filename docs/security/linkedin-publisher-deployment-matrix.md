@@ -36,6 +36,18 @@ Set `KAPPA_DEPLOYMENT_PROFILE=linkedin_publisher` only after the database, auth,
 | `DATABASE_URL` | API database connection. Must use a dedicated, least-privilege web identity, not a superuser/owner connection. The exact identity/OTP privilege contract still needs a final live negative-privilege test. |
 
 **API database privilege finding:** the current HTTP identity and account lifecycle code still performs direct SQL (not only SECURITY DEFINER calls). Signup/login and session paths touch `app_users`, `user_identities`, `auth_sessions`, `tenant_memberships`, `tenants`, `otp_challenges`, `otp_request_limits`, and `otp_email_outbox`; account-deletion request/status paths touch `account_deletion_requests`, `account_deletion_steps`, `global_administrators`, and related user/session rows. The tenant LinkedIn endpoints use the dedicated `kappa_api_oauth_executor` capabilities. Therefore, membership in that executor alone is NOT sufficient for the complete HTTP API, and broad table-owner credentials are not an acceptable workaround. A separate API-role grant contract plus positive/negative integration tests is a hard release blocker. The current homologation role script creates `kappa_web_runtime_login` without memberships or direct grants; it is not ready to be used as the production `DATABASE_URL` identity.
+
+Current route-to-table dependency map (not yet a grant script):
+
+| HTTP function | Directly touched tables | Operations observed |
+|---|---|---|
+| OTP signup/login request | `app_users`, `user_identities`, `otp_request_limits`, `otp_challenges`, `otp_email_outbox` | SELECT/INSERT/UPDATE; a race cleanup can DELETE the newly inserted pending `app_users` row. |
+| OTP signup/login verify | `otp_challenges`, `app_users`, `user_identities`, `tenants`, `tenant_memberships`, `auth_sessions` | SELECT/INSERT/UPDATE. |
+| `/api/v1/me`, session rotation/logout | `auth_sessions`, `app_users`, `tenant_memberships` | SELECT/INSERT/UPDATE. |
+| `/api/v1/admin/session` | `global_administrators`, `app_users` | SELECT only. |
+| Account deletion request/status | `app_users`, `global_administrators`, `account_deletion_requests`, `account_deletion_steps`, `auth_sessions` | SELECT/INSERT/UPDATE. |
+
+The deletion purge worker has a wider table footprint and must not be implicitly included in the web API grant set. Build a separate least-privilege SQL role for the HTTP identity/account routes, test every supported route under that login, and add negative tests for unrelated tables, other tenants, DDL, role changes, and direct access to LinkedIn queue/token tables. Do not grant the web login direct access to LinkedIn queue or encrypted token tables; those remain behind the capability functions.
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Customer-owned LinkedIn OAuth application credentials. |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt LinkedIn tokens. Must be byte-for-byte identical in the API and LinkedIn worker, and independent from identity/outbox keys and peppers. |
 | `ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS` | SHA-256 signing certificate fingerprint(s), colon-delimited or contiguous hex; endpoint validates 64 hex characters. Include the certificate used by the APK being tested and the release certificate before release. |
