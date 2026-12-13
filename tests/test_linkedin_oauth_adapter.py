@@ -304,7 +304,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         cursor.fetchall.return_value = [(
             "11111111-1111-4111-8111-111111111111",
             "provider-stable-member-id",
-            "Murici",
+            "LinkedIn member",
             ["openid", "w_member_social"],
             "active",
             None,
@@ -319,7 +319,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
-        self.assertEqual(payload["connections"][0]["account_label"], "Murici")
+        self.assertEqual(payload["connections"][0]["account_label"], "LinkedIn member")
         self.assertNotIn("external_account_id", payload["connections"][0])
         self.assertNotIn("provider-stable-member-id", response.get_data(as_text=True))
         self.assertEqual(response.headers.get("Cache-Control"), "no-store")
