@@ -65,7 +65,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(payload["purpose"], "linkedin_publish")
         self.assertEqual(
             set(payload["scopes"]),
-            {"openid", "profile", "w_member_social"},
+            {"openid", "w_member_social"},
         )
         parsed = urllib.parse.urlsplit(payload["authorization_url"])
         self.assertEqual(parsed.scheme, "https")
