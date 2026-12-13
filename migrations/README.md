@@ -260,7 +260,7 @@ The Flask route is `POST /api/v1/linkedin/publications/{queue_id}/reconciliation
 
 The migration is included in the disposable PostgreSQL 16/18.7 integration harness. Keep this slice Draft until both PostgreSQL jobs pass. No shared database, production role, LinkedIn account, worker service, or post has been changed.
 
-## LinkedIn tenant OAuth / worker — forward migrations 0050–0060 (Draft)
+## LinkedIn tenant OAuth / worker — forward migrations 0050–0061 (Draft)
 
 These migrations are a forward-only implementation sequence for the customer-owned LinkedIn OAuth and tenant-scoped text publication worker. They are not approved for a shared or production database.
 
@@ -275,8 +275,9 @@ These migrations are a forward-only implementation sequence for the customer-own
 - `0058_linkedin_worker_requires_server_approval.sql`: worker claim requires a consumed, matching, non-revoked server-side approval ticket; legacy rows without approval remain non-dispatchable.
 - `0059_linkedin_dispatch_requires_active_account.sql`: claim and token-read capabilities require an active account and active tenant membership. Token read locks those identity rows before recording dispatch intent, serializing against account deletion. The primary deletion worker locks the same account row and refuses to purge while a LinkedIn publication is processing or has an uncertain provider outcome.
 - `0060_linkedin_oauth_denial_state_consumption.sql`: provider-denial callbacks atomically consume the pending OAuth state without creating a connection or completion ticket; replay, expired state and unknown state fail closed.
+- `0061_linkedin_capability_owner_column_update_scope.sql`: revokes table-wide queue UPDATE from the NOLOGIN capability owner and verifies that only the queue columns used by the SECURITY DEFINER capabilities retain UPDATE; runtime executors remain without direct queue UPDATE.
 
-The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgres.py` applies 0050–0060 in order. Run the complete backend regression workflow on PostgreSQL 16 and 18.7 before considering the Draft PR for review. Do not glob-apply these files or infer that a source migration is already installed on any Neon branch.
+The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgres.py` applies 0050–0061 in order. Run the complete backend regression workflow on PostgreSQL 16 and 18.7 before considering the Draft PR for review. Do not glob-apply these files or infer that a source migration is already installed on any Neon branch.
 
 
 ## LinkedIn server-side editorial approval gate (Draft ? 10/12/2026)
