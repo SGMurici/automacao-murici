@@ -321,3 +321,5 @@ Important naming correction: `linkedin_oauth_bp` is the customer-owned tenant-sc
 `tests/test_deployment_profile_routes.py` runs isolated subprocess imports to prove both the reduced route surface and unchanged default full profile. The route gate is not a substitute for the deployment's independent worker preflight or role/secret provisioning.
 
 The publisher readiness check also rejects any `LINKEDIN_CUSTOMER_REDIRECT_URI` override that differs byte-for-byte from the canonical callback URI declared by `linkedin_oauth.py`.
+
+The worker preflight contract remains independent: `python linkedin_publish_worker.py --check` validates only `LINKEDIN_WORKER_DATABASE_URL`, `LINKEDIN_WORKER_EXPECTED_LOGIN`, the actual session login, and the dedicated executor membership. It must not claim, decrypt, or publish a queue item and does not require `TOKEN_ENCRYPTION_KEY` or `LINKEDIN_API_VERSION`; those are required only for publishing modes.
