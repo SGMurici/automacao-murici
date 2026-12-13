@@ -138,7 +138,7 @@ Cross-repository verification on 13 Dec 2026:
 - Android API base URL has no default; `KAPPA_API_BASE_URL` must be explicitly supplied by Gradle property or environment. Do not assume the Render URL is automatically used by the APK.
 
 Exact OAuth scope allowlist:
-`openid profile email w_member_social`
+`openid profile w_member_social`
 
 No organization publishing scope is included. Token introspection must return exactly the allowlisted scopes.
 
@@ -252,4 +252,13 @@ The publisher profile now includes generic consent compatibility migrations `002
 - LinkedIn OAuth start now requires the latest server-recorded `linkedin-publish` decision to be affirmative for the authenticated user and active tenant. A local-only checkbox cannot bypass this backend gate.
 - CI clean-bootstrap coverage verifies acknowledgement support, append-only trigger, idempotent replay, cross-tenant denial, ordering, and revocation behavior.
 
-The Android LinkedIn consent copy now enumerates the requested scopes and the account identifier/name/email handling, states that the email is not persisted, explains encrypted token retention and revocation/deletion paths, and explicitly says that this version does not publish or schedule posts.
+The Android LinkedIn consent copy now enumerates the reduced scopes and the account identifier/display-name handling. The app no longer requests or accesses member email; it does not request headline, photo, contacts, or posts. The copy explains encrypted token retention and revocation/deletion paths, and explicitly says that this version does not dispatch LinkedIn publications.
+
+
+## 11. Data minimization — email scope removed
+
+The current OAuth scope allowlist is exactly `openid profile w_member_social`. KAPPA uses the stable OIDC subject and display name to identify the linked connection; it does not need the member email. The `email` scope was therefore removed from the runtime allowlist and Android parser. Profile scope remains for the display name; the app does not request or store headline, photo, contacts, or post content.
+
+Forward migration `0064_linkedin_minimal_oauth_scopes.sql` updates the two latest SECURITY DEFINER capabilities that validate callback scopes and expose a worker token. It preserves owners, pinned search_path, ACLs, and historical migration files. The clean-bootstrap and session-bound PostgreSQL harnesses apply it after 0061.
+
+Do not apply this change to an existing shared environment without a separate migration plan for existing LinkedIn connections that were authorized with the old four-scope set. The current Draft publisher profile is clean-bootstrap only and no real account has been connected.
