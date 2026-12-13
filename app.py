@@ -1391,6 +1391,8 @@ def readiness():
                 "linkedin_oauth_configured": bool(LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET),
                 "tenant_linkedin_oauth_enabled": True,
                 "tenant_linkedin_publications_enabled": True,
+                "scheduled_dispatch_enabled": False,
+                "scheduled_dispatch_authorization_required": True,
                 "google_oauth_configured": False,
                 "gmail_monitor_configured": False,
                 "automatic_linkedin_analytics": False,
