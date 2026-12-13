@@ -158,6 +158,7 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
                     "TOKEN_ENCRYPTION_KEY": "test-key",
                     "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
                     "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+                    "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
                 }
                 if invalid_version is not None:
                     env["LINKEDIN_API_VERSION"] = invalid_version
@@ -184,6 +185,26 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
         run_once.assert_not_called()
         run_forever.assert_not_called()
 
+    def test_scheduled_dispatch_fails_closed_without_explicit_authorization(self):
+        env = {
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_API_VERSION": "202611",
+        }
+        for setting in (None, "false", "0", "no"):
+            with self.subTest(setting=setting):
+                candidate = dict(env)
+                if setting is not None:
+                    candidate["LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED"] = setting
+                with patch.dict(os.environ, candidate, clear=True), patch.object(
+                    worker, "run_once"
+                ) as run_once, patch.object(worker, "run_forever") as run_forever:
+                    with self.assertRaisesRegex(RuntimeError, "disabled until explicitly authorized"):
+                        worker.main(["--once"])
+                    run_once.assert_not_called()
+                    run_forever.assert_not_called()
+
     def test_main_routes_connections_through_identity_verifier(self):
         captured = {}
         sentinel = object()
@@ -192,6 +213,7 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
             "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
             "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
             "LINKEDIN_API_VERSION": "202612",
+            "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
         }, clear=True), patch.object(worker, "run_forever",
             side_effect=lambda factory, **kwargs: captured.update(factory=factory, **kwargs)
         ), patch.object(worker, "_worker_connection_factory", return_value=sentinel) as verified:
