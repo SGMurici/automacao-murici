@@ -291,7 +291,7 @@ The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgre
 
 ## Experimental LinkedIn publisher clean-bootstrap profile
 
-The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, generic consent-ledger compatibility migrations, OTP capabilities, the LinkedIn-only foundation, API identity capabilities, and LinkedIn capability migrations 0050–0061.
+The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, generic consent-ledger compatibility migrations, OTP capabilities, the LinkedIn-only foundation, API identity capabilities, and LinkedIn capability migrations 0050–0061 followed by the minimal-scope hardening migration 0064.
 
 The profile manifest applies this ordered sequence:
 1. Identity baseline through `0014_identity_hash_format_constraints.sql`.
