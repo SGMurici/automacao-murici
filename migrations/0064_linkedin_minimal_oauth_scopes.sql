@@ -195,14 +195,17 @@ BEGIN
            OR position('w_member_social' IN item.prosrc)=0
         THEN
             RAISE EXCEPTION
-                'LinkedIn minimal-scope capability contract failed for %(%) owner_match=% secdef=% config=% email=% profile=% member=%',
+                'LinkedIn minimal-scope capability contract failed for %(%) owner_match=% secdef=% config=% email=% profile=% member=% context=%',
                 item.proname,item.args,
                 item.proowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname='kappa_oauth_capability_owner'),
                 item.prosecdef,
                 item.proconfig,
                 position('email' IN item.prosrc),
                 position('profile' IN item.prosrc),
-                position('w_member_social' IN item.prosrc);
+                position('w_member_social' IN item.prosrc),
+                CASE WHEN position('profile' IN item.prosrc)>0
+                     THEN pg_catalog.substring(item.prosrc FROM position('profile' IN item.prosrc)-80 FOR 180)
+                     ELSE NULL END;
         END IF;
     END LOOP;
 END;
