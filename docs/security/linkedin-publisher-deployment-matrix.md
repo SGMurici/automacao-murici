@@ -2,8 +2,8 @@
 
 **Status:** implementation-ready for isolated homologation; NOT approved for production deployment.  
 **Code reference:** Draft PR #73, branch `feat/linkedin-publisher-clean-bootstrap-2026-12-13`.  
-**Validated HEAD:** `5c091d95d4e21ec93bd6036d0206b0544f58bc5b`.  
-**CI:** run #1829 SUCCESS — 638 tests on PostgreSQL 16 and 638 on PostgreSQL 18.7.
+**Validated HEAD:** `e0d2278b14180e65a67da8560b99ef903dbd8588`.  
+**CI:** run #1973 SUCCESS — 654 tests on PostgreSQL 16 and 654 on PostgreSQL 18.7.
 
 This document defines the service boundaries and release gates. It is not authorization to run migrations, set secrets, provision database roles, change Render resources, or publish a LinkedIn post.
 
@@ -57,7 +57,7 @@ Current route-to-table dependency map:
 | `/api/v1/admin/session` | `global_administrators`, `app_users`, `auth_sessions`, `audit_events` | SELECT only on admin grants; append-only audit INSERT. |
 | Account deletion request/status | `app_users`, `account_deletion_requests`, `account_deletion_steps`, `auth_sessions` | Column-scoped SELECT/INSERT/UPDATE; global-admin row lock is through SECURITY DEFINER capability. |
 
-The deletion purge worker has a wider footprint and is not included in the web API role. The clean-bootstrap PostgreSQL harness simulates the web LOGIN, both membership edges, positive identity/OTP/audit/account-request operations, and negative access to ciphertext, outbox reads, LinkedIn tables, global-admin UPDATE, and DDL. CI #1883 passed 641 tests on PostgreSQL 16 and 641 on PostgreSQL 18.7 on HEAD `6eaad374e0aeffad6e26e2ef113b1b1e21eccb78`. This validates the contract in disposable isolated schemas; no production login, membership, or database grant has been provisioned.
+The deletion purge worker has a wider footprint and is not included in the web API role. The clean-bootstrap PostgreSQL harness simulates the web LOGIN, both membership edges, positive identity/OTP/audit/account-request operations, and negative access to ciphertext, outbox reads, LinkedIn tables, global-admin UPDATE, and DDL. CI #1973 passed 654 tests on PostgreSQL 16 and 654 on PostgreSQL 18.7 on HEAD `e0d2278b14180e65a67da8560b99ef903dbd8588`. This validates the contract in disposable isolated schemas; no production login, membership, or database grant has been provisioned.
 
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Customer-owned LinkedIn OAuth application credentials. |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt LinkedIn tokens. Must be byte-for-byte identical in the API and LinkedIn worker, and independent from identity/outbox keys and peppers. |
@@ -262,3 +262,10 @@ The current OAuth scope allowlist is exactly `openid w_member_social`. KAPPA der
 Forward migration `0064_linkedin_minimal_oauth_scopes.sql` updates the two latest SECURITY DEFINER capabilities that validate callback scopes and expose a worker token. It preserves owners, pinned search_path, ACLs, and historical migration files. The clean-bootstrap and session-bound PostgreSQL harnesses apply it after 0061.
 
 Do not apply this change to an existing shared environment without a separate migration plan for existing LinkedIn connections that were authorized with the old four-scope set. The current Draft publisher profile is clean-bootstrap only and no real account has been connected.
+
+
+## 12. LinkedIn identifier storage classification — written clarification required
+
+The scope reduction and SHA-256 pseudonymization minimize the data KAPPA receives, but pseudonymization is not automatically a legal basis for retention. LinkedIn API Terms section 4.1 prohibits storing Content or information expressed by Content, including hashed/transformed data, except where an express exception applies. Section 4.2 permits storage of Member Tokens and OAuth Access Tokens.
+
+Before any real OAuth connection, obtain written confirmation from LinkedIn that (1) the OIDC `sub` returned by UserInfo qualifies as a permitted Member Token, and (2) retaining a SHA-256-derived value of that identifier is within the section 4.2 exception. Until then, treat persistence of the hash as experimental and do not connect real accounts. This storage question is separate from section 3.1(26), which blocks automated posting absent written authorization or a controlling agreement.
