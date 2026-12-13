@@ -1,5 +1,5 @@
 -- LinkedIn API runtime memberships — HOMOLOGATION ONLY.
--- Apply only after identity migration 0015, publisher profile migrations,
+-- Apply only after identity migration 0062 and publisher profile migrations 0001-0002,
 -- capability-role provisioning, CI, and independent review on a disposable DB.
 --
 -- Grants the web runtime two NOLOGIN roles:
