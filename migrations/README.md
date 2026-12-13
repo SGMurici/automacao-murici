@@ -260,7 +260,7 @@ The Flask route is `POST /api/v1/linkedin/publications/{queue_id}/reconciliation
 
 The migration is included in the disposable PostgreSQL 16/18.7 integration harness. Keep this slice Draft until both PostgreSQL jobs pass. No shared database, production role, LinkedIn account, worker service, or post has been changed.
 
-## LinkedIn tenant OAuth / worker — forward migrations 0050–0055 (Draft)
+## LinkedIn tenant OAuth / worker — forward migrations 0050–0060 (Draft)
 
 These migrations are a forward-only implementation sequence for the customer-owned LinkedIn OAuth and tenant-scoped text publication worker. They are not approved for a shared or production database.
 
