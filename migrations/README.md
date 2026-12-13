@@ -323,3 +323,5 @@ Important naming correction: `linkedin_oauth_bp` is the customer-owned tenant-sc
 The publisher readiness check also rejects any `LINKEDIN_CUSTOMER_REDIRECT_URI` override that differs byte-for-byte from the canonical callback URI declared by `linkedin_oauth.py`.
 
 The worker preflight contract remains independent: `python linkedin_publish_worker.py --check` validates only `LINKEDIN_WORKER_DATABASE_URL`, `LINKEDIN_WORKER_EXPECTED_LOGIN`, the actual session login, and the dedicated executor membership. It must not claim, decrypt, or publish a queue item and does not require `TOKEN_ENCRYPTION_KEY` or `LINKEDIN_API_VERSION`; those are required only for publishing modes.
+
+Operational deployment and release gates are maintained in [`docs/security/linkedin-publisher-deployment-matrix.md`](../docs/security/linkedin-publisher-deployment-matrix.md). It documents the current Render resources, API/worker/OTP environment boundaries, OAuth/App Links, role contracts, and the coordinated scheduler cutover. It is a planning artifact, not deployment authorization.
