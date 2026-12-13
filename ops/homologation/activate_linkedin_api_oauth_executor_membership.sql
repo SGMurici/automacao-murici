@@ -105,7 +105,6 @@ BEGIN
 
     SELECT inherit_option,set_option,admin_option
       INTO v_membership
-      INTO v_membership
       FROM pg_catalog.pg_auth_members
      WHERE member=v_login_oid AND roleid=v_executor_oid;
 
