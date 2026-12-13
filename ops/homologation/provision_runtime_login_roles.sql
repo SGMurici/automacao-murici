@@ -107,6 +107,13 @@ BEGIN
                     OR (acl.grantee = actual.oid AND acl.privilege_type = 'EXECUTE')
            )
            OR EXISTS (
+                SELECT 1
+                  FROM pg_catalog.pg_default_acl d
+                  CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) acl
+                 WHERE d.defaclrole = actual.oid
+                    OR acl.grantee = actual.oid
+           )
+           OR EXISTS (
                 SELECT 1 FROM information_schema.column_privileges cp
                  WHERE cp.grantee = expected.role_name
            )
