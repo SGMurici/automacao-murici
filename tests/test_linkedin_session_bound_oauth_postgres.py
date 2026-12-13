@@ -23,6 +23,7 @@ UNCERTAIN_INTENT_MIGRATION = ROOT / "migrations" / "0056_linkedin_uncertain_requ
 APPROVAL_MIGRATION = ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql"
 WORKER_APPROVAL_MIGRATION = ROOT / "migrations" / "0058_linkedin_worker_requires_server_approval.sql"
 ACCOUNT_STATE_MIGRATION = ROOT / "migrations" / "0059_linkedin_dispatch_requires_active_account.sql"
+OAUTH_DENIAL_MIGRATION = ROOT / "migrations" / "0060_linkedin_oauth_denial_state_consumption.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -242,6 +243,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         account_state_migration = account_state_migration.replace("public.", f'"{cls.schema_name}".')
         account_state_migration = account_state_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(account_state_migration, prepare=False)
+        oauth_denial_migration = OAUTH_DENIAL_MIGRATION.read_text(encoding="utf-8")
+        oauth_denial_migration = oauth_denial_migration.replace("public.", f'"{cls.schema_name}".')
+        oauth_denial_migration = oauth_denial_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(oauth_denial_migration, prepare=False)
         # Existing worker tests insert queue rows directly. This fixture trigger
         # marks those rows as synthetic, already-approved test data. Individual
         # legacy/bypass tests set the explicit skip flag to preserve NULL tickets.
@@ -707,6 +712,40 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
                 WHERE p.oid=%s::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
             )
         """,(legacy_signature,)).fetchone()[0])
+
+    def test_denied_oauth_callback_consumes_state_once_without_creating_ticket(self):
+        s = self.schema
+        started = self._as_executor(
+            sql.SQL("SELECT {}.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,self.state_hash,300),
+        )
+        self.assertTrue(started[0])
+        before_connections = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.external_connections").format(s)
+        ).fetchone()[0]
+        first = self._as_executor(
+            sql.SQL("SELECT {}.kappa_consume_linkedin_oauth_state_denial(%s)").format(s),
+            (self.state_hash,),
+        )
+        replay = self._as_executor(
+            sql.SQL("SELECT {}.kappa_consume_linkedin_oauth_state_denial(%s)").format(s),
+            (self.state_hash,),
+        )
+        state_valid = self._as_executor(
+            sql.SQL("SELECT {}.kappa_linkedin_oauth_state_valid_for_callback(%s)").format(s),
+            (self.state_hash,),
+        )
+        after_connections = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.external_connections").format(s)
+        ).fetchone()[0]
+        ticket_count = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.client_linkedin_oauth_tickets").format(s)
+        ).fetchone()[0]
+        self.assertTrue(first[0])
+        self.assertFalse(replay[0])
+        self.assertFalse(state_valid[0])
+        self.assertEqual(after_connections, before_connections)
+        self.assertEqual(ticket_count, 0)
 
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
         s = self.schema
