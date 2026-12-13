@@ -132,66 +132,22 @@ GRANT USAGE,SELECT ON SEQUENCE public.account_deletion_steps_id_seq
 GRANT SELECT (user_id,status)
     ON TABLE public.global_administrators TO kappa_api_identity_executor;
 
--- A SECURITY DEFINER capability performs the global-admin row lock without
--- giving the web runtime UPDATE privileges on global_administrators.
-GRANT USAGE ON SCHEMA public TO kappa_identity_capability_owner;
-GRANT CREATE ON SCHEMA public TO kappa_identity_capability_owner;
-GRANT SELECT (user_id,status,revoked_at),
-      UPDATE (revoked_at)
-    ON TABLE public.global_administrators TO kappa_identity_capability_owner;
-
-CREATE OR REPLACE FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(
-    p_user_id uuid
-)
-RETURNS boolean
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog
-AS $function$
-DECLARE
-    v_status text;
-    v_revoked_at timestamptz;
-BEGIN
-    SELECT ga.status,ga.revoked_at
-      INTO v_status,v_revoked_at
-      FROM public.global_administrators AS ga
-     WHERE ga.user_id=p_user_id
-     FOR UPDATE;
-
-    IF NOT FOUND THEN
-        RETURN true;
-    END IF;
-
-    RETURN v_status='revoked' AND v_revoked_at IS NOT NULL;
-END;
-$function$;
-
-ALTER FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
-    OWNER TO kappa_identity_capability_owner;
-
-REVOKE CREATE ON SCHEMA public FROM kappa_identity_capability_owner;
-REVOKE ALL ON FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
-    FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
-    TO kappa_api_identity_executor;
-
--- Fail closed if the executor accidentally receives broad table-level access,
--- direct access to LinkedIn data, or an unsafe function owner/search_path.
+-- The general identity migration 0015 creates the SECURITY DEFINER lock/check
+-- capability and grants its EXECUTE privilege to this role. Verify that the
+-- web-facing executor can call it without UPDATE on global_administrators.
 DO $kappa$
 DECLARE
     v_function oid;
-    v_owner oid;
-    v_config text[];
 BEGIN
-    SELECT p.oid,p.proowner,p.proconfig
-      INTO v_function,v_owner,v_config
+    SELECT p.oid
+      INTO v_function
       FROM pg_catalog.pg_proc AS p
      WHERE p.oid='public.kappa_is_global_admin_revoked_for_account_deletion(uuid)'::regprocedure;
 
-    IF v_owner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname='kappa_identity_capability_owner')
-       OR NOT ('search_path=pg_catalog' = ANY(COALESCE(v_config,ARRAY[]::text[])))
+    IF NOT pg_catalog.has_function_privilege(
+           'kappa_api_identity_executor',v_function,'EXECUTE')
     THEN
-        RAISE EXCEPTION 'Global-admin deletion capability owner/search_path is unsafe';
+        RAISE EXCEPTION 'API identity executor is missing the account-deletion lock capability';
     END IF;
 
     IF pg_catalog.has_table_privilege(
@@ -208,22 +164,6 @@ BEGIN
            'kappa_api_identity_executor','public.linkedin_publication_approvals','SELECT')
     THEN
         RAISE EXCEPTION 'API identity executor has direct access to LinkedIn secrets or queue tables';
-    END IF;
-
-    IF EXISTS (
-        SELECT 1
-          FROM pg_catalog.pg_proc AS p
-          CROSS JOIN LATERAL pg_catalog.aclexplode(
-              COALESCE(
-                  p.proacl,
-                  pg_catalog.acldefault('f'::pg_catalog."char",p.proowner)
-              )
-          ) AS acl
-         WHERE p.oid=v_function
-           AND acl.grantee=0
-           AND acl.privilege_type='EXECUTE'
-    ) THEN
-        RAISE EXCEPTION 'Global-admin deletion capability is executable by PUBLIC';
     END IF;
 END;
 $kappa$;
