@@ -65,7 +65,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(payload["purpose"], "linkedin_publish")
         self.assertEqual(
             set(payload["scopes"]),
-            {"openid", "profile", "email", "w_member_social"},
+            {"openid", "profile", "w_member_social"},
         )
         parsed = urllib.parse.urlsplit(payload["authorization_url"])
         self.assertEqual(parsed.scheme, "https")
@@ -283,7 +283,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             "11111111-1111-4111-8111-111111111111",
             "provider-stable-member-id",
             "Murici",
-            ["email", "openid", "profile", "w_member_social"],
+            ["openid", "profile", "w_member_social"],
             "active",
             None,
             None,
@@ -325,7 +325,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
     def test_introspection_accepts_exact_scope_set_and_optional_status(self, post_form):
         post_form.return_value = {
             "active": True,
-            "scope": "w_member_social,email,profile,openid",
+            "scope": "w_member_social,profile,openid",
         }
         scopes = linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
         self.assertEqual(scopes, linkedin_oauth.PUBLISHING_SCOPES)
@@ -335,14 +335,14 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         post_form.return_value = {
             "active": False,
             "status": "revoked",
-            "scope": "openid,profile,email,w_member_social",
+            "scope": "openid,profile,w_member_social",
         }
         with self.assertRaises(ValueError):
             linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
         post_form.return_value = {
             "active": True,
             "status": "active",
-            "scope": "openid,profile,email,w_member_social,rw_organization_admin",
+            "scope": "openid,profile,w_member_social,rw_organization_admin",
         }
         with self.assertRaises(ValueError):
             linkedin_oauth._introspect_and_validate("opaque-access-token", "client-id", "client-secret")
