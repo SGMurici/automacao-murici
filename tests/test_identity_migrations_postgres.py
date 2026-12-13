@@ -36,7 +36,7 @@ MIGRATIONS = (
     ROOT / "migrations" / "0012_global_administrators.sql",
     ROOT / "migrations" / "0013_otp_delivery_uncertainty.sql",
     ROOT / "migrations" / "0014_identity_hash_format_constraints.sql",
-    ROOT / "migrations" / "0015_account_deletion_global_admin_capability.sql",
+    ROOT / "migrations" / "0062_account_deletion_global_admin_capability.sql",
 )
 ROLE_NAMES = ("kappa_identity_capability_owner", "kappa_api_identity_executor")
 
@@ -64,7 +64,7 @@ class IdentityMigrationIntegrationTests(unittest.TestCase):
         try:
             for migration in MIGRATIONS:
                 source = migration.read_text(encoding="utf-8")
-                if migration.name == "0015_account_deletion_global_admin_capability.sql":
+                if migration.name == "0062_account_deletion_global_admin_capability.sql":
                     isolated_source = source.replace(
                         "public.", f'"{cls.schema}".'
                     ).replace(
