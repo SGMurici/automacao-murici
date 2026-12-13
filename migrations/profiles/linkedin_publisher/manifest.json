@@ -23,11 +23,14 @@
     "migrations/0011_otp_email_transactional_outbox.sql",
     "migrations/0012_global_administrators.sql",
     "migrations/0013_otp_delivery_uncertainty.sql",
-    "migrations/0014_identity_hash_format_constraints.sql"
+    "migrations/0014_identity_hash_format_constraints.sql",
+    "migrations/0020_consent_acknowledgement.sql",
+    "migrations/0045_consent_events_append_only.sql"
   ],
   "profile_foundation_migrations": [
     "migrations/profiles/linkedin_publisher/0001_foundation.sql",
     "migrations/0062_account_deletion_global_admin_capability.sql",
+    "migrations/0063_android_consent_sync_capabilities.sql",
     "migrations/profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql"
   ],
   "linkedin_capability_migrations": [
@@ -70,7 +73,9 @@
     "Identity/outbox migrations are retained to preserve the existing Android OTP signup/login contract.",
     "The profile foundation recreates the provider-neutral session resolver and LinkedIn-only relational prerequisites without importing Gmail/Google tables.",
     "The capability migrations 0050-0061 are reused unchanged; any future incompatibility must be fixed with forward-only profile migrations, never by editing historical files.",
-    "The API identity executor receives narrowly scoped column grants for HTTP identity/OTP/consent/audit/account-request SQL; global-admin row locking is isolated behind a SECURITY DEFINER capability. Runtime LOGIN memberships remain out-of-band.",
+    "The API identity executor receives narrowly scoped column grants for HTTP identity/OTP/consent/audit/account-request SQL; global-admin row locking and append-only consent synchronization are isolated behind SECURITY DEFINER capabilities. Runtime LOGIN memberships remain out-of-band.",
+    "Migrations 0020 and 0045 are retained because the Android consent center records privacy-notice acknowledgement and requires an append-only consent ledger.",
+    "Migration 0063 provides idempotent, session/tenant-bound consent synchronization; LinkedIn OAuth start requires a current affirmative linkedin-publish consent event.",
     "Migration 0062 adds a SECURITY DEFINER global-admin row-lock check for account deletion; the web identity executor can call it but never receives UPDATE on global_administrators.",
     "The profile includes OTP outbox capability migrations 0032 and 0036. OTP delivery requires a separate kappa_otp_worker_runtime_login membership; Gmail worker roles are deliberately not provisioned for this profile."
   ],
