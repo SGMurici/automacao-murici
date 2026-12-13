@@ -388,9 +388,10 @@ class BufferClient:
         due_utc = due_at.astimezone(timezone.utc)
         if due_utc <= datetime.now(timezone.utc):
             raise ValueError("due_at must be in the future")
+        scheduled_utc = due_utc.replace(microsecond=(due_utc.microsecond // 1000) * 1000)
         text_literal = json.dumps(text.strip(), ensure_ascii=False)
         channel_literal = json.dumps(channel_id, ensure_ascii=False)
-        due_literal = json.dumps(due_utc.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+        due_literal = json.dumps(scheduled_utc.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
         query = (
             "mutation { createPost(input: { text: " + text_literal
             + " channelId: " + channel_literal
@@ -413,14 +414,22 @@ class BufferClient:
         if not isinstance(returned_text, str) or returned_text != text.strip():
             raise BufferProviderError("buffer_create_post_content_mismatch", ambiguous=True)
         returned_due = post.get("dueAt")
-        if returned_due is not None and not isinstance(returned_due, str):
-            raise BufferProviderError("buffer_create_post_invalid", ambiguous=True)
         returned_status = post.get("status")
-        if returned_status is not None and not isinstance(returned_status, str):
-            raise BufferProviderError("buffer_create_post_invalid", ambiguous=True)
-        returned_channel = post.get("channelId", channel_id)
-        if returned_channel != channel_id:
-            raise BufferProviderError("buffer_create_post_channel_mismatch", ambiguous=True)
+        returned_channel = post.get("channelId")
+        if (
+            not isinstance(returned_due, str)
+            or not isinstance(returned_status, str)
+            or returned_channel != channel_id
+        ):
+            raise BufferProviderError("buffer_create_post_receipt_incomplete", ambiguous=True)
+        try:
+            parsed_due = datetime.fromisoformat(returned_due.replace("Z", "+00:00"))
+        except ValueError:
+            raise BufferProviderError("buffer_create_post_due_time_invalid", ambiguous=True) from None
+        if parsed_due.tzinfo is None or parsed_due.astimezone(timezone.utc) != scheduled_utc:
+            raise BufferProviderError("buffer_create_post_due_time_mismatch", ambiguous=True)
+        if returned_status not in ("scheduled", "sent"):
+            raise BufferProviderError("buffer_create_post_status_unexpected", ambiguous=True)
         return BufferPostReceipt(post_id, returned_text, returned_due, returned_status, returned_channel)
 
     def find_exact_scheduled_post(
