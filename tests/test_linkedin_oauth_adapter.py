@@ -1,3 +1,4 @@
+import hashlib
 import os
 import unittest
 import urllib.parse
@@ -169,7 +170,7 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
             connections.append(connection)
         cipher = MagicMock()
         cipher.encrypt.return_value = b"encrypted-token"
-        with patch.object(linkedin_oauth, "_db_connection", side_effect=connections), patch.object(linkedin_oauth, "_post_form", return_value={"access_token": "opaque-token", "expires_in": 3600}), patch.object(linkedin_oauth, "_introspect_and_validate", return_value=linkedin_oauth.PUBLISHING_SCOPES), patch.object(linkedin_oauth, "_get_userinfo", return_value=("member-subject", "Test member")), patch.object(linkedin_oauth, "_fernet", return_value=cipher), patch.object(linkedin_oauth.secrets, "token_hex", return_value="a" * 64):
+        with patch.object(linkedin_oauth, "_db_connection", side_effect=connections), patch.object(linkedin_oauth, "_post_form", return_value={"access_token": "opaque-token", "expires_in": 3600}), patch.object(linkedin_oauth, "_introspect_and_validate", return_value=linkedin_oauth.PUBLISHING_SCOPES), patch.object(linkedin_oauth, "_get_userinfo", return_value=("member-subject", "LinkedIn member")), patch.object(linkedin_oauth, "_fernet", return_value=cipher), patch.object(linkedin_oauth.secrets, "token_hex", return_value="a" * 64):
             response = self.client.get(
                 "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&code=valid-code"
             )
@@ -191,6 +192,11 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         completion_cursor.execute.assert_called_once()
         sql_statement, sql_parameters = completion_cursor.execute.call_args.args
         self.assertIn("kappa_complete_linkedin_oauth_for_state", sql_statement)
+        self.assertEqual(
+            sql_parameters[3],
+            hashlib.sha256(b"member-subject").hexdigest(),
+        )
+        self.assertEqual(sql_parameters[4], "LinkedIn member")
         self.assertEqual(sql_parameters[-1], linkedin_oauth.TICKET_TTL_SECONDS)
         self.assertEqual(linkedin_oauth.TICKET_TTL_SECONDS, 600)
         self.assertNotIn("access_token", response.get_data(as_text=True))
