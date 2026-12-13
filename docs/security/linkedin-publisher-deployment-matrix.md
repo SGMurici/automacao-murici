@@ -119,6 +119,12 @@ Browser fallback / app return URI:
 Android package declared in the backend:
 `com.murici.careerintelligence`
 
+Cross-repository verification on 13 Dec 2026:
+- Android PR #39 (`feat/android-linkedin-app-link-handoff-2026-12-09`) is OPEN/DRAFT, HEAD `d3c0c8ad726883f529f721054d475c80f775b2a9`.
+- Its `AndroidManifest.xml` contains an `autoVerify=true` HTTPS intent filter for the exact host/path above. Only `LinkedInOAuthReturnActivity` is exported; `MainActivity` remains `exported=false`.
+- Android PR documentation records a debug signing fingerprint candidate: `e0843e83efca2b32af4a7a13b39a04d9d69357b62b09a421cac1901df5fb1929`. Re-verify it against the APK actually installed on the Redmi 10 before setting Render configuration. The release signing fingerprint is still pending.
+- Android API base URL has no default; `KAPPA_API_BASE_URL` must be explicitly supplied by Gradle property or environment. Do not assume the Render URL is automatically used by the APK.
+
 Exact OAuth scope allowlist:
 `openid profile email w_member_social`
 
