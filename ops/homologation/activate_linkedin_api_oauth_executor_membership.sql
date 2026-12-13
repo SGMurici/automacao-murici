@@ -203,13 +203,9 @@ BEGIN
     IF EXISTS (
         SELECT 1
           FROM pg_catalog.pg_class AS c
-          CROSS JOIN LATERAL pg_catalog.aclexplode(
-              COALESCE(c.relacl,pg_catalog.acldefault(
-                  (CASE WHEN c.relkind='S' THEN 'S' ELSE 'r' END)::pg_catalog."char",
-                  c.relowner
-              ))
-          ) AS acl
+          CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) AS acl
          WHERE c.relnamespace='public'::pg_catalog.regnamespace
+           AND c.relacl IS NOT NULL
            AND c.relkind IN ('r','p','v','m','f','S')
            AND acl.grantee=v_login_oid
     ) OR EXISTS (
