@@ -160,6 +160,7 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
         "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
         "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
         "LINKEDIN_API_VERSION": "202608",
+        "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
     }, clear=True)
     @patch.object(worker, "run_once", return_value={"status": "idle"})
     @patch.object(worker, "run_forever")
@@ -174,6 +175,7 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
         "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
         "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
         "LINKEDIN_API_VERSION": "202608",
+        "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
     }, clear=True)
     @patch.object(worker, "run_forever")
     def test_main_without_once_preserves_continuous_worker_mode(self, run_forever):
