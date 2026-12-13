@@ -73,7 +73,7 @@ class GlobalAdministratorDeletionTests(unittest.TestCase):
             )
         ]
         conn = FakeConnection(
-            one_rows=[("user-1", "processing"), ("deletion_pending",), (False, False), ("revoked", revoked_at)],
+            one_rows=[("user-1", "processing"), ("deletion_pending",), (False, False, False), ("revoked", revoked_at)],
             all_rows=[external_steps, [], []],
         )
         self.assertTrue(account_deletion_core.process_primary_database_deletion(conn, "request-1"))
@@ -83,6 +83,31 @@ class GlobalAdministratorDeletionTests(unittest.TestCase):
         self.assertLess(grant_delete, user_delete)
         self.assertIn("status = 'revoked'", queries[grant_delete])
         self.assertIn("revoked_at IS NOT NULL", queries[grant_delete])
+
+    def test_primary_purge_fails_closed_when_legacy_queue_has_unattributable_inflight_post(self):
+        external_steps = [
+            (system, "completed", "evidence-" + system)
+            for system in (
+                "connected_providers", "app_storage", "backups", "legal_retention"
+            )
+        ]
+        conn = FakeConnection(
+            one_rows=[
+                ("user-1", "processing"),
+                ("deletion_pending",),
+                (True, False, False),
+                (True,),
+            ],
+            all_rows=[external_steps],
+        )
+        self.assertFalse(
+            account_deletion_core.process_primary_database_deletion(conn, "request-1")
+        )
+        queries = [query for query, _ in conn.cursor_value.calls]
+        self.assertTrue(any(
+            "status IN ('processando','incerto')" in query for query in queries
+        ))
+        self.assertFalse(any("DELETE FROM app_users" in query for query in queries))
 
     def test_primary_purge_refuses_non_revoked_grant(self):
         external_steps = [
