@@ -245,6 +245,22 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertNotIn("private-ticket", response.get_data(as_text=True))
         self.assertNotIn("script", response.get_data(as_text=True).lower())
 
+    def test_userinfo_discards_all_profile_claims_and_keeps_only_subject(self):
+        import io
+
+        payload = json.dumps({
+            "sub": "stable-member-subject",
+            "name": "Private Member Name",
+            "email": "private@example.test",
+            "picture": "https://example.test/photo.jpg",
+            "headline": "Private headline",
+        }).encode("utf-8")
+        with patch.object(linkedin_oauth, "open_no_redirect", return_value=io.BytesIO(payload)):
+            self.assertEqual(
+                linkedin_oauth._get_userinfo("opaque-access-token"),
+                ("stable-member-subject", "LinkedIn member"),
+            )
+
     def test_oauth_provider_json_responses_are_size_bounded(self):
         import io
 
