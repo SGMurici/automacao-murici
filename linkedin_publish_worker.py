@@ -408,6 +408,14 @@ def main(argv=None):
         logger.info("LinkedIn worker database identity preflight passed")
         return {"status": "ready"}
 
+    automatic_publishing_enabled = os.environ.get(
+        "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    if not automatic_publishing_enabled:
+        raise RuntimeError(
+            "Scheduled LinkedIn publishing is disabled until explicitly authorized"
+        )
+
     token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
     if not token_key:
         raise RuntimeError("TOKEN_ENCRYPTION_KEY is required")
