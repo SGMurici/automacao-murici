@@ -112,6 +112,13 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
         with patch("linkedin_publish_worker.open_no_redirect") as urlopen:
             with self.assertRaises(worker.PermanentLinkedInError):
                 worker._provider_publish("token", "member with spaces", "Approved publication text", "202608")
+            with self.assertRaisesRegex(
+                worker.PermanentLinkedInError,
+                "linkedin_member_subject_pseudonym_not_valid_person_id",
+            ):
+                worker._provider_publish(
+                    "token", "a" * 64, "Approved publication text", "202608"
+                )
             with self.assertRaises(worker.PermanentLinkedInError):
                 worker._provider_publish("token", "member-123", "short", "202608")
         urlopen.assert_not_called()
