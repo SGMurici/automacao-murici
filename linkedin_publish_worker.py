@@ -85,6 +85,8 @@ def _provider_publish(access_token, external_account_id, content, api_version):
         or any(ch.isspace() for ch in external_account_id)
     ):
         raise PermanentLinkedInError("linkedin_member_subject_invalid")
+    if re.fullmatch(r"[0-9a-f]{64}", external_account_id):
+        raise PermanentLinkedInError("linkedin_member_subject_pseudonym_not_valid_person_id")
     if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
         raise PermanentLinkedInError("approved_text_payload_invalid")
 
