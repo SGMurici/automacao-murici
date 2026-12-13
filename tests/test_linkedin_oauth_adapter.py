@@ -19,6 +19,27 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         response = self.client.post("/api/v1/linkedin/oauth/start")
         self.assertEqual(response.status_code, 401)
 
+    def test_start_rejects_without_server_recorded_linkedin_consent(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (False,)
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_bearer_and_tenant",
+                          return_value=("valid-session-token", "22222222-2222-4222-8222-222222222222")), \
+             patch.object(linkedin_oauth, "_required_config",
+                          return_value=("client-id", "client-secret",
+                                        "https://automacao-murici.onrender.com/api/v1/linkedin/oauth/callback")), \
+             patch.object(linkedin_oauth, "_db_connection", return_value=connection):
+            response = self.client.post("/api/v1/linkedin/oauth/start")
+        self.assertEqual(response.status_code, 428)
+        cursor.execute.assert_called_once()
+        self.assertIn(
+            "kappa_linkedin_publish_consent_is_granted_for_session",
+            cursor.execute.call_args.args[0],
+        )
+        connection.commit.assert_not_called()
+
     def test_start_returns_authorization_url_for_android_custom_tabs(self):
         connection = MagicMock()
         connection.__enter__.return_value = connection
@@ -34,6 +55,11 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
              patch.object(linkedin_oauth.secrets, "token_urlsafe", return_value="S" * 48):
             response = self.client.post("/api/v1/linkedin/oauth/start")
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(cursor.execute.call_count, 2)
+        first_statement = cursor.execute.call_args_list[0].args[0]
+        second_statement = cursor.execute.call_args_list[1].args[0]
+        self.assertIn("kappa_linkedin_publish_consent_is_granted_for_session", first_statement)
+        self.assertIn("kappa_create_linkedin_oauth_state_for_session", second_statement)
         payload = response.get_json()
         self.assertEqual(payload["status"], "authorization_required")
         self.assertEqual(payload["purpose"], "linkedin_publish")
