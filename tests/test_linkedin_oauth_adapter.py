@@ -77,11 +77,17 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
                     "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
                 )
 
-    def test_callback_denial_returns_fragment_only_app_link_without_ticket(self):
+    def test_callback_denial_consumes_state_and_returns_fragment_only_app_link(self):
         state = "S" * 48
-        response = self.client.get(
-            "/api/v1/linkedin/oauth/callback?state=" + state + "&error=access_denied"
-        )
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (True,)
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_db_connection", return_value=connection):
+            response = self.client.get(
+                "/api/v1/linkedin/oauth/callback?state=" + state + "&error=access_denied"
+            )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers.get("Cache-Control"), "no-store")
         location = response.headers["Location"]
@@ -93,6 +99,25 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(values["result"], ["denied"])
         self.assertNotIn("ticket", values)
         self.assertNotIn("access_denied", location)
+        cursor.execute.assert_called_once()
+        statement, params = cursor.execute.call_args.args
+        self.assertIn("kappa_consume_linkedin_oauth_state_denial", statement)
+        self.assertEqual(params, (linkedin_oauth._sha256_hex(state),))
+        connection.commit.assert_called_once()
+
+    def test_callback_denial_rejects_expired_or_replayed_state(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (False,)
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_db_connection", return_value=connection):
+            response = self.client.get(
+                "/api/v1/linkedin/oauth/callback?state=" + "S" * 48 + "&error=access_denied"
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(response.headers.get("Location"))
+        connection.commit.assert_called_once()
 
     def test_callback_error_responses_set_no_referrer_policy(self):
         responses = (
