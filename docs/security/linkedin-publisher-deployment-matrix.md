@@ -257,7 +257,7 @@ The Android LinkedIn consent copy now enumerates the minimal scopes and explains
 
 ## 11. Data minimization — email scope removed
 
-The current OAuth scope allowlist is exactly `openid profile w_member_social`. KAPPA uses the stable OIDC subject and display name to identify the linked connection; it does not need the member email. The `email` scope was therefore removed from the runtime allowlist and Android parser. Profile scope remains for the display name; the app does not request or store headline, photo, contacts, or post content.
+The current OAuth scope allowlist is exactly `openid w_member_social`. KAPPA uses the stable OIDC subject as the connection identifier and displays a generic label; it does not request profile or email data. Both `profile` and `email` scopes were removed from the runtime allowlist and Android parser.
 
 Forward migration `0064_linkedin_minimal_oauth_scopes.sql` updates the two latest SECURITY DEFINER capabilities that validate callback scopes and expose a worker token. It preserves owners, pinned search_path, ACLs, and historical migration files. The clean-bootstrap and session-bound PostgreSQL harnesses apply it after 0061.
 
