@@ -301,7 +301,7 @@ The profile manifest applies this ordered sequence:
 5. `0062_account_deletion_global_admin_capability.sql` — narrow SECURITY DEFINER row-lock capability for global-admin account-deletion checks.
 6. `0063_android_consent_sync_capabilities.sql` — idempotent, session/tenant-bound consent sync and server-side LinkedIn publication-consent check.
 7. `profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql` — column-scoped direct SQL privileges for the HTTP identity/OTP/consent/audit/account-request routes.
-8. LinkedIn capability migrations `0050`–`0061`, followed by `0064_linkedin_minimal_oauth_scopes.sql` to remove unused email access without rewriting historical migrations.
+8. LinkedIn capability migrations `0050`–`0061`, followed by `0064_linkedin_minimal_oauth_scopes.sql` to remove unused profile and email access without rewriting historical migrations.
 
 The `0001_foundation.sql` migration creates only:
 - the LinkedIn-compatible `external_connections.connection_purpose` constraint and non-Gmail uniqueness contract;
