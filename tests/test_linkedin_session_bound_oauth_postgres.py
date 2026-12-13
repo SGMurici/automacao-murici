@@ -857,6 +857,13 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         connection_id = consumed[0]
         self.assertIsNotNone(connection_id)
+        stored_identity = self.conn.execute(sql.SQL(
+            "SELECT external_account_id,account_label FROM {}.external_connections WHERE id=%s"
+        ).format(s),(connection_id,)).fetchone()
+        self.assertEqual(
+            stored_identity,
+            (hashlib.sha256(b"linkedin-subject-123").hexdigest(), "LinkedIn member"),
+        )
         # Completion tickets are one-time capabilities. A retry/replay from
         # the same authenticated session must not return the connection again.
         with self.assertRaises(psycopg.Error):
