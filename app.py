@@ -27,15 +27,54 @@ import otp_email_outbox
 import account_deletion_core
 import global_admin_core
 from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_triage_items
-from gmail_oauth import gmail_oauth_bp
 from linkedin_oauth import linkedin_oauth_bp
 from linkedin_publications_api import create_linkedin_publications_blueprint
 
 
+DEPLOYMENT_PROFILE = os.environ.get("KAPPA_DEPLOYMENT_PROFILE", "full").strip().lower()
+if DEPLOYMENT_PROFILE not in {"full", "linkedin_publisher"}:
+    raise RuntimeError("KAPPA_DEPLOYMENT_PROFILE must be 'full' or 'linkedin_publisher'")
+
+if DEPLOYMENT_PROFILE == "full":
+    from gmail_oauth import gmail_oauth_bp
+
+
 app = Flask(__name__)
 
-app.register_blueprint(gmail_oauth_bp)
+if DEPLOYMENT_PROFILE == "full":
+    app.register_blueprint(gmail_oauth_bp)
 app.register_blueprint(linkedin_oauth_bp)
+
+
+PUBLISHER_DISABLED_ROUTE_PREFIXES = (
+    "/google",
+    "/google-drive",
+    "/internal/gmail",
+    "/linkedin/login",
+    "/linkedin/callback",
+    "/linkedin/publish",
+    "/scheduler",
+    "/analytics",
+    "/db-test",
+    "/crypto-test",
+    "/storage-test",
+)
+
+
+@app.before_request
+def disable_non_publisher_routes():
+    if DEPLOYMENT_PROFILE != "linkedin_publisher":
+        return None
+    path = request.path.rstrip("/") or "/"
+    if any(
+        path == prefix or path.startswith(prefix + "/")
+        for prefix in PUBLISHER_DISABLED_ROUTE_PREFIXES
+    ):
+        return jsonify({
+            "status": "not_found",
+            "mensagem": "Rota indisponível neste perfil de implantação.",
+        }), 404
+    return None
 
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.config.update(
@@ -1315,7 +1354,44 @@ def health():
 
 @app.get("/readiness")
 def readiness():
-    """Return configuration readiness without exposing secret values or touching the database."""
+    """Return configuration readiness for the selected deployment profile."""
+    if DEPLOYMENT_PROFILE == "linkedin_publisher":
+        required_settings = {
+            "FLASK_SECRET_KEY": app.secret_key,
+            "DATABASE_URL": DATABASE_URL,
+            "LINKEDIN_CLIENT_ID": LINKEDIN_CLIENT_ID,
+            "LINKEDIN_CLIENT_SECRET": LINKEDIN_CLIENT_SECRET,
+            "TOKEN_ENCRYPTION_KEY": TOKEN_ENCRYPTION_KEY,
+            "ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": os.environ.get(
+                "ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS"
+            ),
+            "AUTH_ROUTES_CONFIGURATION": (
+                "configured" if auth_routes_ready() else None
+            ),
+        }
+        configured = sorted(
+            name for name, value in required_settings.items()
+            if isinstance(value, str) and value.strip()
+        )
+        missing = sorted(set(required_settings) - set(configured))
+        return jsonify({
+            "status": "ready" if not missing else "configuration_incomplete",
+            "deployment_profile": DEPLOYMENT_PROFILE,
+            "configured_count": len(configured),
+            "required_count": len(required_settings),
+            "missing_settings": missing,
+            "features": {
+                "linkedin_oauth_configured": bool(LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET),
+                "tenant_linkedin_oauth_enabled": True,
+                "tenant_linkedin_publications_enabled": True,
+                "google_oauth_configured": False,
+                "gmail_monitor_configured": False,
+                "automatic_linkedin_analytics": False,
+            },
+            "secrets_exposed": False,
+            "database_checked": False,
+        }), (200 if not missing else 503)
+
     auth_error = require_publish_secret()
     if auth_error:
         return auth_error
@@ -1338,6 +1414,7 @@ def readiness():
 
     return jsonify({
         "status": "ready" if not missing else "configuration_incomplete",
+        "deployment_profile": DEPLOYMENT_PROFILE,
         "configured_count": len(configured),
         "required_count": len(required_settings),
         "missing_settings": missing,
