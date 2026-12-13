@@ -828,6 +828,44 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertEqual(after_connections, before_connections)
         self.assertEqual(ticket_count, 0)
 
+    def test_callback_rejects_profile_and_email_scopes_before_consuming_state(self):
+        s = self.schema
+        started = self._as_executor(
+            sql.SQL("SELECT {}.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,self.state_hash,300),
+        )
+        self.assertTrue(started[0])
+
+        with self.assertRaises(psycopg.Error):
+            self._as_executor(
+                sql.SQL("SELECT {}.kappa_complete_linkedin_oauth_for_state(%s,%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+                (
+                    self.state_hash,
+                    self.ticket_hash,
+                    uuid.uuid4(),
+                    hashlib.sha256(b"linkedin-subject-extra-scope").hexdigest(),
+                    "LinkedIn member",
+                    ["openid","profile","w_member_social"],
+                    b"encrypted-access-token",
+                    __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+                        + __import__("datetime").timedelta(hours=1),
+                    600,
+                ),
+            )
+
+        state = self.conn.execute(sql.SQL(
+            "SELECT consumed_at FROM {}.client_linkedin_oauth_states WHERE state_hash=%s"
+        ).format(s),(self.state_hash,)).fetchone()
+        self.assertIsNone(state[0])
+        self.assertEqual(
+            self.conn.execute(sql.SQL("SELECT count(*) FROM {}.external_connections").format(s)).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.conn.execute(sql.SQL("SELECT count(*) FROM {}.client_linkedin_oauth_tickets").format(s)).fetchone()[0],
+            0,
+        )
+
     def test_session_bound_start_callback_ticket_status_and_revoke(self):
         s = self.schema
         started = self._as_executor(
