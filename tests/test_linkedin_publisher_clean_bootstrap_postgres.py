@@ -22,8 +22,11 @@ MANIFEST_PATH = ROOT / "migrations" / "profiles" / "linkedin_publisher" / "manif
 ROLE_NAMES = (
     "kappa_oauth_capability_owner",
     "kappa_api_oauth_executor",
+    "kappa_api_identity_executor",
+    "kappa_identity_capability_owner",
     "kappa_linkedin_publish_worker_executor",
 )
+API_RUNTIME_LOGIN = "kappa_web_runtime_login"
 
 
 @unittest.skipUnless(DATABASE_URL and ENABLED, "Enable the disposable LinkedIn clean-bootstrap PostgreSQL harness")
@@ -41,6 +44,12 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                     "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
                 ).format(sql.Identifier(role))
             )
+        cls.admin.execute(
+            sql.SQL(
+                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+            ).format(sql.Identifier(API_RUNTIME_LOGIN))
+        )
 
         cls.admin.execute(
             sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema_name))
@@ -73,12 +82,23 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                         "SCHEMA public", f'SCHEMA "{cls.schema_name}"'
                     )
                     cls.conn.execute(isolated_source, prepare=False)
+
+            # Simulate the out-of-band runtime membership contract in disposable CI only.
+            for executor in ("kappa_api_oauth_executor", "kappa_api_identity_executor"):
+                cls.admin.execute(
+                    sql.SQL(
+                        "GRANT {} TO {} WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"
+                    ).format(sql.Identifier(executor), sql.Identifier(API_RUNTIME_LOGIN))
+                )
         except Exception:
             cls.conn.close()
             cls.admin.execute(
                 sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
                     sql.Identifier(cls.schema_name)
                 )
+            )
+            cls.admin.execute(
+                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(API_RUNTIME_LOGIN))
             )
             for role in reversed(ROLE_NAMES):
                 cls.admin.execute(
@@ -95,6 +115,9 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                 sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
                     sql.Identifier(cls.schema_name)
                 )
+            )
+            cls.admin.execute(
+                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(API_RUNTIME_LOGIN))
             )
             for role in reversed(ROLE_NAMES):
                 cls.admin.execute(
@@ -207,6 +230,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
         connections = f"{self.schema_name}.external_connections"
         for role in (
             "kappa_api_oauth_executor",
+            "kappa_api_identity_executor",
             "kappa_linkedin_publish_worker_executor",
         ):
             for table in (queue, connections):
@@ -218,6 +242,193 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                                 (role, table, privilege),
                             ).fetchone()[0]
                         )
+
+    def test_api_identity_runtime_grants_are_minimal_and_global_admin_lock_is_capability_based(self):
+        user_id = uuid.uuid4()
+        tenant_id = uuid.uuid4()
+        challenge_id = uuid.uuid4()
+        deletion_id = uuid.uuid4()
+        token_hash = "b" * 64
+        lookup_hash = b"l" * 32
+        code_hash = b"c" * 32
+
+        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.assertTrue(
+            self.conn.execute(
+                "SELECT has_schema_privilege(%s,%s,'USAGE')",
+                (API_RUNTIME_LOGIN, self.schema_name),
+            ).fetchone()[0]
+        )
+        self.assertFalse(
+            self.conn.execute(
+                "SELECT has_schema_privilege(%s,%s,'CREATE')",
+                (API_RUNTIME_LOGIN, self.schema_name),
+            ).fetchone()[0]
+        )
+        self.assertTrue(
+            self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (
+                    API_RUNTIME_LOGIN,
+                    f"{self.schema_name}.kappa_is_global_admin_revoked_for_account_deletion(uuid)",
+                ),
+            ).fetchone()[0]
+        )
+
+        self.conn.execute(
+            "INSERT INTO app_users(id,status) VALUES (%s,'active')", (user_id,)
+        )
+        self.conn.execute(
+            """INSERT INTO user_identities
+               (id,user_id,identity_type,identity_lookup_hash,identity_value_ciphertext,is_primary)
+               VALUES (%s,%s,'email',%s,%s,true)""",
+            (uuid.uuid4(), user_id, lookup_hash, b"encrypted-email"),
+        )
+        self.conn.execute(
+            "INSERT INTO tenants(id,tenant_type,display_name) VALUES (%s,'personal','Test')",
+            (tenant_id,),
+        )
+        self.conn.execute(
+            """INSERT INTO tenant_memberships(tenant_id,user_id,role,status)
+               VALUES (%s,%s,'owner','active')""",
+            (tenant_id, user_id),
+        )
+        self.conn.execute(
+            """INSERT INTO auth_sessions(token_hash,user_id,authenticated_at,expires_at)
+               VALUES (%s,%s,now(),now()+interval '1 hour')""",
+            (token_hash, user_id),
+        )
+        self.conn.execute(
+            """UPDATE auth_sessions SET last_seen_at=now()
+               WHERE token_hash=%s""",
+            (token_hash,),
+        )
+        self.conn.execute(
+            """INSERT INTO otp_challenges
+               (id,user_id,identity_type,identity_lookup_hash,purpose,code_hash,
+                expires_at,max_attempts,delivery_status)
+               VALUES (%s,%s,'email',%s,'login',%s,now()+interval '10 minutes',5,'pending')""",
+            (challenge_id, user_id, lookup_hash, code_hash),
+        )
+        self.conn.execute(
+            "UPDATE otp_challenges SET failed_attempts=failed_attempts+1 WHERE id=%s",
+            (challenge_id,),
+        )
+        self.conn.execute(
+            """INSERT INTO otp_request_limits
+               (dimension_type,dimension_hash,purpose,window_started_at,request_count,last_requested_at)
+               VALUES ('identity',%s,'login',now(),1,now())
+               ON CONFLICT (dimension_type,dimension_hash,purpose)
+               DO UPDATE SET request_count=otp_request_limits.request_count+1,
+                             last_requested_at=now()""",
+            (lookup_hash,),
+        )
+        self.conn.execute(
+            """INSERT INTO otp_email_outbox
+               (challenge_id,payload_ciphertext,status,attempts,available_at)
+               VALUES (%s,'encrypted-payload','pending',0,now())""",
+            (challenge_id,),
+        )
+        self.conn.execute(
+            """INSERT INTO consent_events
+               (id,user_id,tenant_id,purpose,policy_version,decision,source,metadata)
+               VALUES (%s,%s,%s,'terms_of_service','v1','granted','signup','{}'::jsonb)""",
+            (uuid.uuid4(), user_id, tenant_id),
+        )
+        self.conn.execute(
+            """INSERT INTO audit_events
+               (id,actor_user_id,tenant_id,action,result,metadata)
+               VALUES (%s,%s,%s,'identity.signup','success','{}'::jsonb)""",
+            (uuid.uuid4(), user_id, tenant_id),
+        )
+        self.conn.execute(
+            """INSERT INTO account_deletion_requests
+               (id,user_id,receipt_hash,status,requested_at,receipt_expires_at)
+               VALUES (%s,%s,%s,'requested',now(),now()+interval '90 days')""",
+            (deletion_id, user_id, "d" * 64),
+        )
+        self.conn.execute(
+            """INSERT INTO account_deletion_steps(request_id,system_key)
+               VALUES (%s,'primary_database')""",
+            (deletion_id,),
+        )
+
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT status FROM app_users WHERE id=%s", (user_id,)
+            ).fetchone()[0],
+            "active",
+        )
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM consent_events WHERE user_id=%s", (user_id,)
+            ).fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM audit_events WHERE actor_user_id=%s", (user_id,)
+            ).fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM account_deletion_steps WHERE request_id=%s",
+                (deletion_id,),
+            ).fetchone()[0],
+            1,
+        )
+
+        # Admin row is seeded as the test administrator, then inspected by the
+        # web role through the SECURITY DEFINER lock/check capability.
+        self.conn.execute("RESET ROLE")
+        self.conn.execute(
+            """INSERT INTO global_administrators(user_id,status,grant_reason)
+               VALUES (%s,'active','clean bootstrap test')""",
+            (user_id,),
+        )
+        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.assertFalse(
+            self.conn.execute(
+                "SELECT kappa_is_global_admin_revoked_for_account_deletion(%s)",
+                (user_id,),
+            ).fetchone()[0]
+        )
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.conn.execute(
+                "UPDATE global_administrators SET status='revoked',revoked_at=now() WHERE user_id=%s",
+                (user_id,),
+            )
+        self.conn.rollback()
+        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.conn.execute("RESET ROLE")
+        self.conn.execute(
+            """UPDATE global_administrators
+               SET status='revoked',revoked_at=now() WHERE user_id=%s""",
+            (user_id,),
+        )
+        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.assertTrue(
+            self.conn.execute(
+                "SELECT kappa_is_global_admin_revoked_for_account_deletion(%s)",
+                (user_id,),
+            ).fetchone()[0]
+        )
+
+        denied_statements = (
+            ("SELECT identity_value_ciphertext FROM user_identities WHERE user_id=%s", (user_id,)),
+            ("SELECT payload_ciphertext FROM otp_email_outbox"),
+            ("SELECT * FROM external_connections"),
+            ("SELECT * FROM linkedin_publish_queue"),
+            ("CREATE TABLE api_runtime_forbidden(id integer)"),
+        )
+        for statement, params in denied_statements:
+            with self.subTest(statement=statement):
+                self.conn.execute("SAVEPOINT denied_api_privilege")
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                    self.conn.execute(statement, params)
+                self.conn.execute("ROLLBACK TO SAVEPOINT denied_api_privilege")
+                self.conn.execute("RELEASE SAVEPOINT denied_api_privilege")
 
     def test_capability_owner_queue_updates_remain_column_scoped(self):
         queue = f"{self.schema_name}.linkedin_publish_queue"
