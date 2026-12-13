@@ -45,6 +45,16 @@ class LinkedInSessionBoundOAuthMigrationContractTests(unittest.TestCase):
         self.assertNotIn("ARRAY['email','openid','profile','w_member_social']", self.minimal_scope_sql)
         self.assertIn("kappa_complete_linkedin_oauth_for_state", self.minimal_scope_sql)
         self.assertIn("kappa_read_linkedin_token_for_publication", self.minimal_scope_sql)
+        callback = self.minimal_scope_sql.split(
+            "CREATE OR REPLACE FUNCTION public.kappa_complete_linkedin_oauth_for_state", 1
+        )[1].split(
+            "CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1
+        )[0]
+        token_read = self.minimal_scope_sql.split(
+            "CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1
+        )[1].split("DO $kappa$", 1)[0]
+        self.assertNotIn("profile", callback + token_read)
+        self.assertNotIn("email", callback + token_read)
         self.assertIn("OWNER TO kappa_oauth_capability_owner", self.sql)
         # Historical migration 0050 remains unchanged for auditability.
         self.assertIn("ARRAY['openid','profile','email','w_member_social']::text[]", self.sql)
