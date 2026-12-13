@@ -11,6 +11,7 @@ import otp_email_outbox as payloads
 OutboxConfigurationError = payloads.OutboxConfigurationError
 OutboxPayloadError = payloads.OutboxPayloadError
 decrypt_payload = payloads.decrypt_payload
+validate_key_configuration = payloads.validate_key_configuration
 
 _MAX_ATTEMPTS = 8
 
