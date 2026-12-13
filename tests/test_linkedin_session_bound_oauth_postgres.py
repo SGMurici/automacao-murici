@@ -713,6 +713,32 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             )
         """,(legacy_signature,)).fetchone()[0])
 
+    def test_denial_capability_rejects_expired_and_unknown_states(self):
+        s = self.schema
+        expired_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        unknown_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.client_linkedin_oauth_states
+                (state_hash,user_id,tenant_id,created_at,expires_at)
+            VALUES (%s,%s,%s,NOW()-INTERVAL '2 minutes',NOW()-INTERVAL '1 minute')
+        """).format(s), (expired_hash,self.user,self.tenant))
+
+        expired = self._as_executor(
+            sql.SQL("SELECT {}.kappa_consume_linkedin_oauth_state_denial(%s)").format(s),
+            (expired_hash,),
+        )
+        unknown = self._as_executor(
+            sql.SQL("SELECT {}.kappa_consume_linkedin_oauth_state_denial(%s)").format(s),
+            (unknown_hash,),
+        )
+        consumed_at = self.conn.execute(
+            sql.SQL("SELECT consumed_at FROM {}.client_linkedin_oauth_states WHERE state_hash=%s").format(s),
+            (expired_hash,),
+        ).fetchone()[0]
+        self.assertFalse(expired[0])
+        self.assertFalse(unknown[0])
+        self.assertIsNone(consumed_at)
+
     def test_denied_oauth_callback_consumes_state_once_without_creating_ticket(self):
         s = self.schema
         started = self._as_executor(
