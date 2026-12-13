@@ -51,12 +51,14 @@ disabled = {
     "debug_crypto": client.get("/crypto-test").status_code,
     "debug_storage": client.post("/storage-test").status_code,
 }
+consent_sync_unauthenticated = client.post("/api/v1/consents/sync", json={"events": []}).status_code
 readiness = client.get("/readiness")
 payload = readiness.get_json(silent=True) or {}
 print(json.dumps({
     "profile": application.DEPLOYMENT_PROFILE,
     "rules": rules,
     "disabled_statuses": disabled,
+    "consent_sync_unauthenticated": consent_sync_unauthenticated,
     "readiness_status": readiness.status_code,
     "readiness_payload": payload,
 }))
@@ -85,6 +87,7 @@ class DeploymentProfileRouteTests(unittest.TestCase):
         self.assertEqual(result["profile"], "linkedin_publisher")
         self.assertIn("/api/v1/auth/signup/request", routes)
         self.assertIn("/api/v1/consents/sync", routes)
+        self.assertEqual(result["consent_sync_unauthenticated"], 401)
         self.assertIn("/api/v1/me", routes)
         self.assertIn("/api/v1/linkedin/oauth/start", routes)
         self.assertIn("/api/v1/linkedin/oauth/callback", routes)
