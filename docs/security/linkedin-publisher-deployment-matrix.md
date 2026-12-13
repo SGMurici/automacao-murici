@@ -252,7 +252,7 @@ The publisher profile now includes generic consent compatibility migrations `002
 - LinkedIn OAuth start now requires the latest server-recorded `linkedin-publish` decision to be affirmative for the authenticated user and active tenant. A local-only checkbox cannot bypass this backend gate.
 - CI clean-bootstrap coverage verifies acknowledgement support, append-only trigger, idempotent replay, cross-tenant denial, ordering, and revocation behavior.
 
-The Android LinkedIn consent copy now enumerates the reduced scopes and the account identifier/display-name handling. The app no longer requests or accesses member email; it does not request headline, photo, contacts, or posts. The copy explains encrypted token retention and revocation/deletion paths, and explicitly says that this version does not dispatch LinkedIn publications.
+The Android LinkedIn consent copy now enumerates the minimal scopes and explains that KAPPA receives only the OIDC subject, displays a generic connection label, and does not request profile/email data. It explains encrypted token retention and revocation/deletion paths, and explicitly says that this version does not dispatch LinkedIn publications.
 
 
 ## 11. Data minimization — email scope removed
