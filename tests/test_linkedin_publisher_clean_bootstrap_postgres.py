@@ -25,9 +25,12 @@ ROLE_NAMES = (
     "kappa_api_oauth_executor",
     "kappa_api_identity_executor",
     "kappa_identity_capability_owner",
+    "kappa_otp_outbox_capability_owner",
+    "kappa_otp_outbox_worker_executor",
     "kappa_linkedin_publish_worker_executor",
 )
 API_RUNTIME_LOGIN = "kappa_web_runtime_login"
+OTP_RUNTIME_LOGIN = "kappa_otp_worker_runtime_login"
 
 
 @unittest.skipUnless(DATABASE_URL and ENABLED, "Enable the disposable LinkedIn clean-bootstrap PostgreSQL harness")
@@ -51,6 +54,12 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                 "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
             ).format(sql.Identifier(API_RUNTIME_LOGIN))
         )
+        cls.admin.execute(
+            sql.SQL(
+                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+            ).format(sql.Identifier(OTP_RUNTIME_LOGIN))
+        )
 
         cls.admin.execute(
             sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema_name))
@@ -65,6 +74,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
         try:
             ordered_paths = (
                 cls.manifest["identity_migrations"]
+                + cls.manifest["otp_capability_migrations"]
                 + cls.manifest["profile_foundation_migrations"]
                 + cls.manifest["linkedin_capability_migrations"]
             )
@@ -111,6 +121,25 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                 "'public'", f"'{cls.schema_name}'"
             )
             cls.conn.execute(isolated_activation, prepare=False)
+
+            cls.admin.execute(
+                sql.SQL(
+                    "GRANT kappa_otp_outbox_worker_executor TO {} "
+                    "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+                ).format(sql.Identifier(OTP_RUNTIME_LOGIN))
+            )
+            otp_activation_source = (
+                ROOT / "ops" / "homologation" /
+                "activate_otp_outbox_worker_executor_membership.sql"
+            ).read_text(encoding="utf-8")
+            isolated_otp_activation = otp_activation_source.replace(
+                "public.", f'"{cls.schema_name}".'
+            ).replace(
+                "SCHEMA public", f'SCHEMA "{cls.schema_name}"'
+            ).replace(
+                "'public'", f"'{cls.schema_name}'"
+            )
+            cls.conn.execute(isolated_otp_activation, prepare=False)
         except Exception:
             cls.conn.close()
             cls.admin.execute(
@@ -120,6 +149,9 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             )
             cls.admin.execute(
                 sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(API_RUNTIME_LOGIN))
+            )
+            cls.admin.execute(
+                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(OTP_RUNTIME_LOGIN))
             )
             for role in reversed(ROLE_NAMES):
                 cls.admin.execute(
@@ -139,6 +171,9 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             )
             cls.admin.execute(
                 sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(API_RUNTIME_LOGIN))
+            )
+            cls.admin.execute(
+                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(OTP_RUNTIME_LOGIN))
             )
             for role in reversed(ROLE_NAMES):
                 cls.admin.execute(
