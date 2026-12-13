@@ -25,6 +25,8 @@ CAPABILITY_ROLE_NAMES = (
     "kappa_otp_outbox_worker_executor",
     "kappa_oauth_capability_owner",
     "kappa_api_oauth_executor",
+    "kappa_api_identity_executor",
+    "kappa_identity_capability_owner",
     "kappa_linkedin_publish_worker_executor",
 )
 RUNTIME_ROLE_NAMES = (
@@ -44,6 +46,40 @@ class HomologationRoleScriptTests(unittest.TestCase):
         # Mirrors migration 0050's schema-level prerequisite for the API executor.
         self.conn.execute(
             "GRANT USAGE ON SCHEMA public TO kappa_api_oauth_executor"
+        )
+        self.conn.execute(
+            "GRANT USAGE ON SCHEMA public TO kappa_api_identity_executor"
+        )
+        self.conn.execute(
+            """CREATE TABLE public.global_administrators(
+                   user_id uuid PRIMARY KEY,
+                   status text NOT NULL,
+                   revoked_at timestamptz
+               )"""
+        )
+        self.conn.execute(
+            "GRANT CREATE ON SCHEMA public TO kappa_identity_capability_owner"
+        )
+        self.conn.execute(
+            """CREATE FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
+               RETURNS boolean LANGUAGE sql SECURITY DEFINER
+               SET search_path=pg_catalog AS 'SELECT true'"""
+        )
+        self.conn.execute(
+            "ALTER FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid) "
+            "OWNER TO kappa_identity_capability_owner"
+        )
+        self.conn.execute(
+            "REVOKE CREATE ON SCHEMA public FROM kappa_identity_capability_owner"
+        )
+        self.conn.execute(
+            "REVOKE ALL ON FUNCTION "
+            "public.kappa_is_global_admin_revoked_for_account_deletion(uuid) FROM PUBLIC"
+        )
+        self.conn.execute(
+            "GRANT EXECUTE ON FUNCTION "
+            "public.kappa_is_global_admin_revoked_for_account_deletion(uuid) "
+            "TO kappa_api_identity_executor"
         )
         signatures = (
             "kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer)",
