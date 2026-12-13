@@ -392,28 +392,28 @@ def main(argv=None):
     args = parser.parse_args([] if argv is None else argv)
 
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
-    token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
-    if not token_key:
-        raise RuntimeError("TOKEN_ENCRYPTION_KEY is required")
     database_url = os.environ.get("LINKEDIN_WORKER_DATABASE_URL")
     if not database_url:
         raise RuntimeError("LINKEDIN_WORKER_DATABASE_URL is required")
     expected_login = os.environ.get("LINKEDIN_WORKER_EXPECTED_LOGIN")
     if not expected_login:
         raise RuntimeError("LINKEDIN_WORKER_EXPECTED_LOGIN is required")
-    api_version = os.environ.get("LINKEDIN_API_VERSION")
-    if not isinstance(api_version, str) or not re.fullmatch(r"[0-9]{4}(0[1-9]|1[0-2])", api_version):
-        raise RuntimeError("LINKEDIN_API_VERSION is required and must use YYYYMM format")
 
     connection_factory = lambda: _worker_connection_factory(database_url, expected_login)
     if args.check:
-        # Opening the verified connection validates LOGIN/NOINHERIT,
-        # membership options and the dedicated NOLOGIN executor role.
-        # No queue capability is invoked and no publication can be claimed.
+        # Identity preflight deliberately does not require publication secrets.
+        # It validates the dedicated DB role without touching queue/token capabilities.
         with connection_factory():
             pass
         logger.info("LinkedIn worker database identity preflight passed")
         return {"status": "ready"}
+
+    token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
+    if not token_key:
+        raise RuntimeError("TOKEN_ENCRYPTION_KEY is required")
+    api_version = os.environ.get("LINKEDIN_API_VERSION")
+    if not isinstance(api_version, str) or not re.fullmatch(r"[0-9]{4}(0[1-9]|1[0-2])", api_version):
+        raise RuntimeError("LINKEDIN_API_VERSION is required and must use YYYYMM format")
 
     if args.once:
         result = run_once(
