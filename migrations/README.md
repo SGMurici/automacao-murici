@@ -338,7 +338,7 @@ The profile includes `kappa_otp_outbox_capability_owner` and `kappa_otp_outbox_w
 
 ### Minimal LinkedIn OAuth scope — forward-only migration 0064
 
-The current publisher OAuth adapter requests exactly `openid profile w_member_social`. The email scope is not needed by KAPPA and is no longer requested. The profile scope remains because the connection UI uses the member display name; the API does not request headline, photo, email, contacts, or posts.
+The current publisher OAuth adapter requests exactly `openid w_member_social`. KAPPA uses only the OIDC subject as a stable connection identifier and displays a generic account label. It does not request profile or email scopes, and does not request headline, photo, contacts, or posts.
 
 Migration 0064 redefines only the latest OAuth completion and worker token-read SECURITY DEFINER functions. It preserves their existing owner, pinned search_path, EXECUTE ACLs, and historical migrations. The OAuth callback validates the exact scope set in Python; the SQL callback capability rejects scopes outside the reduced allowlist; the worker token-read capability requires the exact reduced array. Existing full-profile accounts with the old four-scope token set must not be silently migrated; reconnect them under the new consent flow if/when the new profile is approved.
 
