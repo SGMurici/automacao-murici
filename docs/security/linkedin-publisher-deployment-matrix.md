@@ -138,7 +138,7 @@ Cross-repository verification on 13 Dec 2026:
 - Android API base URL has no default; `KAPPA_API_BASE_URL` must be explicitly supplied by Gradle property or environment. Do not assume the Render URL is automatically used by the APK.
 
 Exact OAuth scope allowlist:
-`openid profile w_member_social`
+`openid w_member_social`
 
 No organization publishing scope is included. Token introspection must return exactly the allowlisted scopes.
 
