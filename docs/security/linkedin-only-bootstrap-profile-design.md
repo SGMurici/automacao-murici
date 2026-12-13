@@ -160,3 +160,44 @@ A direct call-site pass in `app.py` resolves two earlier candidate questions:
 - `global_admin_core` is used by `/api/v1/admin/session` and by account-deletion protection. The deletion route explicitly handles `GlobalAdministratorMustBeRevoked`; the global-admin guard prevents an active platform administrator from deleting their own account without a separate revocation process. Consequently `0012_global_administrators.sql` cannot be excluded while these routes and the current account-deletion contract remain enabled. Retain 0012 in the LinkedIn profile unless a future, separately reviewed profile deliberately disables/replaces those endpoints.
 
 The dependency trace narrows the candidate manifest but does not yet authorize migration exclusion. The profile implementation must use explicit route gates and tests, not rely on missing tables to make disabled features fail at runtime.
+
+
+## Identity foundation — exact existing test manifest reviewed
+
+The canonical identity PostgreSQL test harness explicitly applies this ordered subset:
+
+1. `0001_oauth_states.sql`
+2. `0002_identity_core.sql`
+3. `0003_account_deletion.sql`
+4. `0005_otp_request_limits.sql`
+5. `0006_session_authentication_freshness.sql`
+6. `0009_identity_otp_hardening.sql`
+7. `0010_otp_signup_policy_versions.sql`
+8. `0011_otp_email_transactional_outbox.sql`
+9. `0012_global_administrators.sql`
+10. `0013_otp_delivery_uncertainty.sql`
+11. `0014_identity_hash_format_constraints.sql`
+
+This is the identity regression baseline, not yet the LinkedIn-only minimum. The Android signup/login routes use the shared identity/OTP flow. The OTP email outbox is a separate delivery process and must remain available while that onboarding contract is retained.
+
+### Initial classification
+
+| Migration | Evidence and treatment |
+|---|---|
+| 0001 | Generic browser OAuth state. Candidate exclusion only when legacy Google and browser LinkedIn OAuth routes are explicitly disabled; keep in full KAPPA. |
+| 0002 | Users, identities, tenants, memberships, sessions, external connections. Required. |
+| 0003 | Account-deletion request/step ledger and user deletion state. Retain. |
+| 0005 | OTP rate-limit ledger. Required while current OTP routes remain enabled. |
+| 0006 | Adds `auth_sessions.authenticated_at`, required by recent-authentication resolver. Required. |
+| 0009 | OTP ownership and delivery lifecycle. Required for current onboarding flow. |
+| 0010 | Signup terms/privacy policy versions. Required for current consent contract. |
+| 0011 | Transactional OTP email outbox. Retain while current onboarding/delivery worker is used. |
+| 0012 | Global administrator table. Required by `/api/v1/admin/session` and account-deletion protection. |
+| 0013 | Uncertain OTP delivery and lease semantics. Retain while current outbox worker is used. |
+| 0014 | Hash-format integrity for identity, OTP, session and generic OAuth state. Retain identity/session checks; if 0001 is excluded, move its OAuth-state hash check into a new profile migration, never rewrite history. |
+
+The exact executable manifest still requires route/startup and worker contract tests. Do not exclude a migration solely because the publisher's narrow worker does not call it.
+
+## CI evidence — PR #72 documentation revision
+
+GitHub Actions Backend regression tests Run #1812 (`49048816587`) completed with SUCCESS on the exact documentation HEAD `4e0fd4dec14fea645e381acaee017b7f62da3d4a`. Both PostgreSQL 16 and PostgreSQL 18.7 jobs completed successfully, including application compilation and backend regression/PostgreSQL integration tests. This validates the existing suite on that SHA, not the LinkedIn-only clean bootstrap.
