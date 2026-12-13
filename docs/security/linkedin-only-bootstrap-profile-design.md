@@ -286,3 +286,12 @@ For `KAPPA_DEPLOYMENT_PROFILE=linkedin_publisher`:
 - The full/default KAPPA profile retains current blueprint registration and route behavior.
 
 The preferred implementation remains a profile switch in the existing web service, not a second service. It must be tested with a route map assertion and HTTP tests under both profiles. No runtime code was changed in this documentation PR.
+
+
+## Correction — LinkedIn OAuth blueprint ownership and route split
+
+A second source-level inspection corrected the earlier route-registration note: `linkedin_oauth_bp` is **not** the legacy browser OAuth integration. It is the customer-owned, tenant-scoped LinkedIn OAuth blueprint in `linkedin_oauth.py`, and it must remain registered in the `linkedin_publisher` profile. It serves the mobile/session-bound OAuth flow and App Links callback/return routes.
+
+The Google/Gmail OAuth blueprint `gmail_oauth_bp` must be omitted in the LinkedIn publisher profile. Separately, legacy single-account browser LinkedIn endpoints are defined directly in `app.py` (`/linkedin/login`, `/linkedin/callback`, and legacy `/linkedin/publish`) and must be disabled. Do not confuse these with the tenant-scoped `linkedin_oauth_bp` routes or the `linkedin_publications` API blueprint; both tenant-scoped blueprints are required.
+
+The previous sentence implying that `linkedin_oauth_bp` is legacy is superseded by this correction. Route tests must assert that the tenant-scoped LinkedIn OAuth and publication routes remain available while the legacy single-account routes and Gmail blueprint are absent/disabled.
