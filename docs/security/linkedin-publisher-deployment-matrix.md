@@ -161,6 +161,7 @@ Worker-specific settings include:
 - `OTP_DELIVERY_ENCRYPTION_KEY`, matching the API outbox key.
 
 The OTP worker's existing role contract is separate: `kappa_otp_worker_runtime_login` with the dedicated `kappa_otp_outbox_worker_executor` membership. Do not reuse the LinkedIn worker login or executor. Its database connection requires TLS and validates the exact session login and membership.
+The clean-bootstrap manifest now includes OTP capability migrations `0032` and `0036`, plus the separate `kappa_otp_outbox_capability_owner` role. The executor receives EXECUTE on the six outbox SECURITY DEFINER functions only; it has no direct table or sequence privileges. Use `ops/homologation/activate_otp_outbox_worker_executor_membership.sql` for the publisher profile; do not use the combined Gmail/OTP membership script because Gmail is disabled in this profile.
 
 The worker now supports a read-only preflight:
 ```bash
