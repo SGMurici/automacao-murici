@@ -155,6 +155,21 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
         run_once.assert_not_called()
         run_forever.assert_not_called()
 
+    def test_main_once_fails_closed_when_automatic_publishing_flag_is_missing(self):
+        with patch.dict("os.environ", {
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
+            "LINKEDIN_API_VERSION": "202608",
+        }, clear=True), patch.object(worker, "_worker_connection_factory") as connection_factory, \
+             patch.object(worker, "run_once") as run_once, patch.object(worker, "run_forever") as run_forever:
+            with self.assertRaisesRegex(RuntimeError, "disabled until explicitly authorized"):
+                worker.main(["--once"])
+
+        connection_factory.assert_not_called()
+        run_once.assert_not_called()
+        run_forever.assert_not_called()
+
     @patch.dict("os.environ", {
         "TOKEN_ENCRYPTION_KEY": "test-key",
         "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
