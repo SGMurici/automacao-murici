@@ -299,6 +299,57 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                             ).fetchone()[0]
                         )
 
+    def test_otp_worker_has_only_function_capability_and_exact_runtime_membership(self):
+        membership = self.conn.execute(
+            """SELECT m.inherit_option,m.set_option,m.admin_option
+                 FROM pg_catalog.pg_auth_members m
+                 JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
+                 JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
+                WHERE member_role.rolname=%s
+                  AND granted_role.rolname='kappa_otp_outbox_worker_executor'""",
+            (OTP_RUNTIME_LOGIN,),
+        ).fetchone()
+        self.assertEqual(membership, (True, False, False))
+
+        function_names = (
+            "kappa_otp_outbox_expire_due()",
+            "kappa_otp_outbox_claim_one()",
+            "kappa_otp_outbox_mark_dispatching(uuid,uuid,integer)",
+            "kappa_otp_outbox_mark_sent(uuid,uuid,integer,text)",
+            "kappa_otp_outbox_mark_failure(uuid,uuid,integer,boolean,text)",
+            "kappa_otp_outbox_mark_uncertain(uuid,uuid,integer)",
+        )
+        for function_name in function_names:
+            self.assertTrue(
+                self.conn.execute(
+                    "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                    (OTP_RUNTIME_LOGIN, f"{self.schema_name}.{function_name}"),
+                ).fetchone()[0],
+                function_name,
+            )
+
+        for relation in (
+            "otp_email_outbox",
+            "otp_challenges",
+            "linkedin_publish_queue",
+            "external_connections",
+        ):
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                self.assertFalse(
+                    self.conn.execute(
+                        "SELECT has_table_privilege(%s,%s,%s)",
+                        (OTP_RUNTIME_LOGIN, f"{self.schema_name}.{relation}", privilege),
+                    ).fetchone()[0],
+                    f"{relation}:{privilege}",
+                )
+
+        self.assertFalse(
+            self.conn.execute(
+                "SELECT has_sequence_privilege(%s,%s,'USAGE')",
+                (OTP_RUNTIME_LOGIN, f"{self.schema_name}.otp_email_outbox_id_seq"),
+            ).fetchone()[0]
+        )
+
     def test_api_identity_runtime_grants_are_minimal_and_global_admin_lock_is_capability_based(self):
         user_id = uuid.uuid4()
         tenant_id = uuid.uuid4()
