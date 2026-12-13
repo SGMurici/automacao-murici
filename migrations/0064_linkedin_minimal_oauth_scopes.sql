@@ -1,6 +1,6 @@
 -- Forward-only reduction of LinkedIn OAuth scopes.
--- Email is not used by KAPPA. New connections request only OIDC identity/profile
--- plus member sharing; the old historical migrations remain unchanged.
+-- KAPPA needs only the OIDC subject plus member-sharing permission; it does not
+-- request profile or email data. Historical migrations remain unchanged.
 -- The two capability bodies below are the latest definitions from 0050/0059,
 -- narrowed to the minimal exact set. CREATE OR REPLACE preserves owner and ACL.
 
