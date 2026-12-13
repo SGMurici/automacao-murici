@@ -85,6 +85,8 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                         "public.", f'"{cls.schema_name}".'
                     ).replace(
                         "SCHEMA public", f'SCHEMA "{cls.schema_name}"'
+                    ).replace(
+                        "'public'", f"'{cls.schema_name}'"
                     )
                     cls.conn.execute(isolated_source, prepare=False)
                 elif relative_path in cls.manifest["identity_migrations"]:
@@ -98,6 +100,8 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                         "public.", f'"{cls.schema_name}".'
                     ).replace(
                         "SCHEMA public", f'SCHEMA "{cls.schema_name}"'
+                    ).replace(
+                        "'public'", f"'{cls.schema_name}'"
                     )
                     cls.conn.execute(isolated_source, prepare=False)
 
