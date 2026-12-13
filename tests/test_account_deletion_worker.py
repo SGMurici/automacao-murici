@@ -261,7 +261,7 @@ class PrimaryDeletionEvidenceGateTests(unittest.TestCase):
 
     def test_primary_purge_waits_for_linkedin_inflight_or_uncertain_publication(self):
         conn = CoreGateConnection(
-            one_rows=[("user-1", "processing"), ("deletion_pending",), (True, True), (True,)],
+            one_rows=[("user-1", "processing"), ("deletion_pending",), (True, True, True), (True,)],
             all_rows=[[
                 (system, "completed", "evidence-" + system)
                 for system in ("connected_providers", "app_storage", "backups", "legal_retention")
