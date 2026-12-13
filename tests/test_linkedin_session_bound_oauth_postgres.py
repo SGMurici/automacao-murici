@@ -24,6 +24,7 @@ APPROVAL_MIGRATION = ROOT / "migrations" / "0057_linkedin_server_side_editorial_
 WORKER_APPROVAL_MIGRATION = ROOT / "migrations" / "0058_linkedin_worker_requires_server_approval.sql"
 ACCOUNT_STATE_MIGRATION = ROOT / "migrations" / "0059_linkedin_dispatch_requires_active_account.sql"
 OAUTH_DENIAL_MIGRATION = ROOT / "migrations" / "0060_linkedin_oauth_denial_state_consumption.sql"
+UPDATE_SCOPE_MIGRATION = ROOT / "migrations" / "0061_linkedin_capability_owner_column_update_scope.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -247,6 +248,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         oauth_denial_migration = oauth_denial_migration.replace("public.", f'"{cls.schema_name}".')
         oauth_denial_migration = oauth_denial_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(oauth_denial_migration, prepare=False)
+        update_scope_migration = UPDATE_SCOPE_MIGRATION.read_text(encoding="utf-8")
+        update_scope_migration = update_scope_migration.replace("public.", f'"{cls.schema_name}".')
+        update_scope_migration = update_scope_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(update_scope_migration, prepare=False)
         # Existing worker tests insert queue rows directly. This fixture trigger
         # marks those rows as synthetic, already-approved test data. Individual
         # legacy/bypass tests set the explicit skip flag to preserve NULL tickets.
@@ -648,6 +653,51 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertIsNone(second[0])
         self.assertTrue(second[3])
+
+    def test_capability_owner_has_column_scoped_queue_updates_only(self):
+        queue = f"{self.schema_name}.linkedin_publish_queue"
+        self.assertFalse(
+            self.conn.execute(
+                "SELECT has_table_privilege(%s,%s,'UPDATE')",
+                (self.owner, queue),
+            ).fetchone()[0],
+            "capability owner must not retain table-wide UPDATE",
+        )
+        required_columns = (
+            "status",
+            "external_connection_id",
+            "attempts",
+            "locked_at",
+            "reconciliation_required_at",
+            "published_at",
+            "linkedin_post_id",
+            "linkedin_post_url",
+            "error_message",
+            "updated_at",
+            "lease_token",
+            "lease_expires_at",
+            "scheduled_for",
+            "last_error_code",
+            "dispatch_intent_at",
+        )
+        for column in required_columns:
+            with self.subTest(column=column):
+                self.assertTrue(
+                    self.conn.execute(
+                        "SELECT has_column_privilege(%s,%s,%s,'UPDATE')",
+                        (self.owner, queue, column),
+                    ).fetchone()[0],
+                    f"capability owner is missing required UPDATE on {column}",
+                )
+        for column in ("tenant_id", "requested_by_user_id", "client_post_id", "content", "title", "approval_id"):
+            with self.subTest(denied_column=column):
+                self.assertFalse(
+                    self.conn.execute(
+                        "SELECT has_column_privilege(%s,%s,%s,'UPDATE')",
+                        (self.owner, queue, column),
+                    ).fetchone()[0],
+                    f"capability owner unexpectedly has UPDATE on {column}",
+                )
 
     def test_api_executor_has_capability_execution_without_direct_queue_access(self):
         s = self.schema
