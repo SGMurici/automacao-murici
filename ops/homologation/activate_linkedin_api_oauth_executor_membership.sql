@@ -216,10 +216,9 @@ BEGIN
         SELECT 1
           FROM pg_catalog.pg_attribute AS a
           JOIN pg_catalog.pg_class AS c ON c.oid=a.attrelid
-          CROSS JOIN LATERAL pg_catalog.aclexplode(
-              COALESCE(a.attacl,ARRAY[]::pg_catalog.aclitem[])
-          ) AS acl
+          CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) AS acl
          WHERE c.relnamespace='public'::pg_catalog.regnamespace
+           AND a.attacl IS NOT NULL
            AND a.attnum>0 AND NOT a.attisdropped
            AND acl.grantee=v_login_oid
     ) THEN
