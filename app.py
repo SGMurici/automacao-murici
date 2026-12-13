@@ -1811,7 +1811,7 @@ def api_sync_consent_events():
     if not token:
         return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
     try:
-        tenant_id = str(uuid.UUID(request.headers.get("X-Tenant-ID", "")))
+        tenant_id = uuid.UUID(request.headers.get("X-Tenant-ID", ""))
     except (ValueError, TypeError, AttributeError):
         return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
     if not request.is_json:
