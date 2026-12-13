@@ -177,3 +177,22 @@ Before production:
 ## 8. Explicitly unchanged
 
 No Render variables, services, schedules, deploys, Neon migrations, database roles/passwords/memberships, LinkedIn Developer Portal settings, Android signing configuration, OAuth exchanges, or real publications were changed while producing this matrix.
+
+
+## 9. LinkedIn terms-of-use gate — blocks scheduled auto-publishing
+
+A separate legal review surfaced a material issue that must be resolved before enabling the worker:
+
+- LinkedIn's official [API Terms of Use](https://developer.linkedin.com/legal), section 3.1(26), says developers must not use LinkedIn Content or APIs to automate posting on LinkedIn Services.
+- The official [Share on LinkedIn documentation](https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin) says `w_member_social` is required to create a post on behalf of an authenticated member. The official [Getting Access documentation](https://learn.microsoft.com/en-us/linkedin/shared/authentication/getting-access) also lists this as an open permission.
+- Technical permission to create a member post does not, by itself, establish permission to schedule and publish posts automatically in the background. The API Terms state that a separate Vetted API Program agreement or signed partner agreement may apply and control in case of conflict.
+
+**Release decision:** treat scheduled/background auto-publishing as NOT AUTHORIZED until LinkedIn Developer Support or a signed agreement confirms in writing that this exact KAPPA use case is permitted. Do not provision/enable the worker or repurpose the Cron for LinkedIn dispatch before that gate is resolved. This is a compliance blocker, not merely a technical test.
+
+Recommended compliant fallback pending confirmation:
+- keep post drafting, scheduling metadata, tenant isolation, and approval records as a draft/workflow feature;
+- do not automatically dispatch scheduled posts;
+- assess a user-present, explicit `Publish now` action as a separate product flow, but obtain confirmation that the intended user-triggered API call is permitted before enabling it;
+- preserve the queue in a non-dispatching state and keep worker credentials/memberships unprovisioned.
+
+This is a conservative engineering interpretation of the published terms, not legal advice. Obtain LinkedIn's written interpretation for KAPPA's specific use case before release.
