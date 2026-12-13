@@ -210,9 +210,19 @@ BEGIN
         RAISE EXCEPTION 'API identity executor has direct access to LinkedIn secrets or queue tables';
     END IF;
 
-    IF pg_catalog.has_function_privilege(
-           'public','public.kappa_is_global_admin_revoked_for_account_deletion(uuid)','EXECUTE')
-    THEN
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_proc AS p
+          CROSS JOIN LATERAL pg_catalog.aclexplode(
+              COALESCE(
+                  p.proacl,
+                  pg_catalog.acldefault('f'::pg_catalog."char",p.proowner)
+              )
+          ) AS acl
+         WHERE p.oid=v_function
+           AND acl.grantee=0
+           AND acl.privilege_type='EXECUTE'
+    ) THEN
         RAISE EXCEPTION 'Global-admin deletion capability is executable by PUBLIC';
     END IF;
 END;
