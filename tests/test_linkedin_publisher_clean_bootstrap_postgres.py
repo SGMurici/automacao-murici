@@ -697,11 +697,14 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             "decided_at": int(time.time() * 1000),
         }
         self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.conn.execute("SAVEPOINT denied_cross_tenant_consent_sync")
         with self.assertRaises(psycopg.errors.InvalidAuthorizationSpecification):
             self.conn.execute(
                 f"SELECT {self.schema_name}.kappa_sync_consent_events_for_session(%s,%s,%s::jsonb)",
                 (token_hash, other_tenant_id, json.dumps([event])),
             )
+        self.conn.execute("ROLLBACK TO SAVEPOINT denied_cross_tenant_consent_sync")
+        self.conn.execute("RELEASE SAVEPOINT denied_cross_tenant_consent_sync")
         self.conn.execute("RESET ROLE")
 
     def test_capability_owner_queue_updates_remain_column_scoped(self):
