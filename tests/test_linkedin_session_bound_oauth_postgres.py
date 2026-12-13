@@ -1039,6 +1039,40 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertIsNotNone(claimed)
         self.assertEqual(claimed[0],queue_id)
 
+    def test_worker_token_capability_rejects_legacy_profile_scope_without_dispatch_intent(self):
+        s = self.schema
+        connection_id = uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','legacy-scope-member','LinkedIn member',
+                    ARRAY['openid','profile','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,b"ciphertext"))
+        queue_id = self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Legacy scopes','Approved text content',
+                    NOW()-INTERVAL '1 minute','aguardando_conexao',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease = uuid.uuid4()
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        token = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNone(token)
+        dispatch_intent = self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNone(dispatch_intent)
+
     def test_worker_claims_same_tenant_owner_and_finalizes_with_lease(self):
         s=self.schema
         connection_id=uuid.uuid4()
