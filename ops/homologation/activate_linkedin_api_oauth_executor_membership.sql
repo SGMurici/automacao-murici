@@ -209,7 +209,8 @@ BEGIN
                   c.relowner
               ))
           ) AS acl
-         WHERE c.relkind IN ('r','p','v','m','f','S')
+         WHERE c.relnamespace='public'::pg_catalog.regnamespace
+           AND c.relkind IN ('r','p','v','m','f','S')
            AND acl.grantee=v_login_oid
     ) OR EXISTS (
         SELECT 1
@@ -218,7 +219,8 @@ BEGIN
           CROSS JOIN LATERAL pg_catalog.aclexplode(
               COALESCE(a.attacl,ARRAY[]::pg_catalog.aclitem[])
           ) AS acl
-         WHERE a.attnum>0 AND NOT a.attisdropped
+         WHERE c.relnamespace='public'::pg_catalog.regnamespace
+           AND a.attnum>0 AND NOT a.attisdropped
            AND acl.grantee=v_login_oid
     ) THEN
         RAISE EXCEPTION 'Web runtime has direct table/column/sequence ACL entries';
