@@ -73,6 +73,7 @@ Keep:
 - Android identity/session endpoints;
 - tenant-scoped LinkedIn OAuth and App Links;
 - tenant-scoped publication approvals, queue, status, and reconciliation APIs.
+- readiness explicitly reports `scheduled_dispatch_enabled=false` and `scheduled_dispatch_authorization_required=true` while the legal gate remains unresolved.
 
 Disable (404 before handler execution):
 - Google/Drive and Gmail OAuth/triage;
