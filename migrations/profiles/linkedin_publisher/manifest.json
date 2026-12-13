@@ -45,7 +45,8 @@
     "migrations/0058_linkedin_worker_requires_server_approval.sql",
     "migrations/0059_linkedin_dispatch_requires_active_account.sql",
     "migrations/0060_linkedin_oauth_denial_state_consumption.sql",
-    "migrations/0061_linkedin_capability_owner_column_update_scope.sql"
+    "migrations/0061_linkedin_capability_owner_column_update_scope.sql",
+    "migrations/0064_linkedin_minimal_oauth_scopes.sql"
   ],
   "required_nologin_roles": [
     "kappa_oauth_capability_owner",
