@@ -213,3 +213,49 @@ A targeted pass through the relational migrations established additional exact c
 - `0027_linkedin_analytics_composite_tenant_fks.sql` is tied to LinkedIn analytics connection/ticket tables and is not a direct prerequisite for text publication. Do not include its analytics-only tables in the reduced profile.
 
 The new foundation therefore needs to reproduce the logical contracts of 0017's non-Gmail uniqueness, 0024's publication provenance columns, and 0029's queue tenant-bound connection relationship without applying those mixed-purpose migrations wholesale. Existing versioned migrations remain untouched. This is a design finding only; no DDL has been written or applied.
+
+
+## Exact clean-bootstrap gap — current PostgreSQL harness uses hand-built fixtures
+
+The setup in `tests/test_linkedin_session_bound_oauth_postgres.py` was inspected directly. Before it applies the later capability migrations, it manually creates the following objects inside a test schema:
+
+- `auth_sessions` with `authenticated_at`;
+- `client_linkedin_oauth_states`;
+- `external_connections`, including `connection_purpose`, provider/user/tenant ownership and a partial unique non-Gmail index;
+- `linkedin_publish_queue` with the pre-capability publication columns;
+- `client_linkedin_oauth_tickets`, including provider-bound composite ownership FK;
+- `kappa_resolve_session_tenant_context(...)`, including its SECURITY DEFINER body and session/tenant checks.
+
+The fixture's queue baseline includes `id`, `tenant_id`, `client_post_id`, `content_hash`, `post_number`, `external_connection_id`, `title`, `content`, `scheduled_for`, `status`, `attempts`, `locked_at`, `reconciliation_required_at`, `published_at`, `linkedin_post_id`, `linkedin_post_url`, `error_message`, `created_at` and `updated_at`. Later migrations add the worker lease/requester fields, dispatch intent, approval ticket and ACL restrictions.
+
+This is a valuable capability integration test, but it is not a migration bootstrap test: it manually supplies the very tables, columns, indexes, provider ticket constraints and resolver whose historical migration sources are incomplete or coupled to other providers. It also does not prove that the composite queue-to-connection tenant FK from 0029 is present in a truly clean reduced profile.
+
+### Newly confirmed source gap: connection_purpose
+
+The identity core migration 0002 creates `external_connections` without a `connection_purpose` column. Migration 0017 alters that column but does not add it. The LinkedIn OAuth capability 0050 and its callback use the column, while the existing LinkedIn test fixture creates it manually. The original migration that first adds this column has not been identified in the versioned migration tree. This is a concrete clean-bootstrap gap, not an assumption to paper over.
+
+The LinkedIn-only foundation must create `connection_purpose` explicitly with a provider-aware constraint: LinkedIn uses NULL; Gmail-specific values and rows are absent from this profile. It must create the exact partial unique non-Gmail index used by the 0050 `ON CONFLICT` target. The profile must not silently apply 0017 before its column exists.
+
+### Proposed migration layers for the reduced profile
+
+The executable manifest should be explicit and profile-specific, with these ordered layers:
+
+1. **Identity/account lifecycle:** retain the required identity, tenant, membership, session freshness, OTP, consent-version, outbox, global-admin and account-deletion contracts. The existing 0002/0003/0005/0006/0009/0010/0011/0012/0013/0014 sources may be reused only after checking each migration's assumptions. Generic browser OAuth state (0001) can be omitted only with explicit route gates and a profile-specific replacement for the relevant identity/hash checks in 0014.
+2. **LinkedIn connection and OAuth foundation:** create `external_connections.connection_purpose`, its LinkedIn-safe constraint and non-Gmail partial unique index; create only `client_linkedin_oauth_states` and provider/owner/tenant-bound `client_linkedin_oauth_tickets`; include the exact composite unique keys/FKs required by callback completion. Do not create Google/Microsoft OAuth state/ticket tables.
+3. **Publisher queue foundation:** create a new tenant-only queue baseline from the fields above, with `requested_by_user_id` ownership, `external_connection_id`, the queue-to-connection composite tenant FK, tenant/client-post uniqueness, safe reserved-post-number uniqueness and dispatch indexes. Do not include `editorial_post_id`, any FK to `editorial_posts`, analytics snapshots, metrics tables or legacy global scheduler indexes.
+4. **Provider-neutral session resolver:** implement the 0038 session/tenant resolver contract in a new migration without copying the Gmail state-creation function or any reference to Google tables. Require a live non-revoked session, active user, active tenant membership and optional recent-authentication window; bind SECURITY DEFINER owner, fixed search_path, grants and negative ACL assertions.
+5. **LinkedIn capability layer:** apply/adapt the LinkedIn OAuth, worker, API, dispatch-intent, uncertain-reconciliation, lease recovery, approval, active-account, denial-consumption and column-scoped ACL contracts represented by 0050–0061. Any migration that assumes an earlier mixed-purpose object must be adjusted in a new profile-specific migration, never by editing historical files.
+6. **Runtime roles:** provision NOLOGIN capability owner and API/worker executor roles as a separate controlled database bootstrap step. The current runtime LOGIN script deliberately creates no memberships, passwords or direct grants; 0050/0051 fail closed when required NOLOGIN roles are absent. Do not combine role creation, credentials and workload memberships into the schema manifest.
+
+### Clean-bootstrap acceptance criteria
+
+The new harness must start from a genuinely empty PostgreSQL database, apply the declared profile manifest and create no application table, index, ticket constraint, role or resolver by hand in test setup. It must then run:
+- migration-order/idempotency and catalog assertions;
+- negative ACL tests for PUBLIC, API executor and worker executor;
+- cross-tenant and cross-user OAuth ticket and queue FK rejection;
+- approval payload/hash binding and one-time consumption;
+- lease claim, token read, dispatch intent, retry, uncertain result, recovery and manual reconciliation;
+- account deletion while a publication is queued, processing or uncertain;
+- full regression tests in PostgreSQL 16 and 18.7.
+
+Until this exists, the existing PostgreSQL capability tests must be described as fixture-backed integration tests, not clean-bootstrap evidence.
