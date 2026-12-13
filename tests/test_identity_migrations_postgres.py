@@ -36,7 +36,9 @@ MIGRATIONS = (
     ROOT / "migrations" / "0012_global_administrators.sql",
     ROOT / "migrations" / "0013_otp_delivery_uncertainty.sql",
     ROOT / "migrations" / "0014_identity_hash_format_constraints.sql",
+    ROOT / "migrations" / "0015_account_deletion_global_admin_capability.sql",
 )
+ROLE_NAMES = ("kappa_identity_capability_owner", "kappa_api_identity_executor")
 
 
 @unittest.skipUnless(DATABASE_URL, "TEST_DATABASE_URL não configurado")
@@ -45,6 +47,13 @@ class IdentityMigrationIntegrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.schema = "identity_test_" + uuid.uuid4().hex
         cls.admin_conn = psycopg.connect(DATABASE_URL, autocommit=True)
+        for role in ROLE_NAMES:
+            cls.admin_conn.execute(
+                sql.SQL(
+                    "CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB "
+                    "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+                ).format(sql.Identifier(role))
+            )
         cls.admin_conn.execute(
             sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
         )
@@ -55,14 +64,26 @@ class IdentityMigrationIntegrationTests(unittest.TestCase):
         try:
             for migration in MIGRATIONS:
                 source = migration.read_text(encoding="utf-8")
-                for statement in source.split(";"):
-                    if statement.strip():
-                        cls.conn.execute(statement, prepare=False)
+                if migration.name == "0015_account_deletion_global_admin_capability.sql":
+                    isolated_source = source.replace(
+                        "public.", f'"{cls.schema}".'
+                    ).replace(
+                        "SCHEMA public", f'SCHEMA "{cls.schema}"'
+                    )
+                    cls.conn.execute(isolated_source, prepare=False)
+                else:
+                    for statement in source.split(";"):
+                        if statement.strip():
+                            cls.conn.execute(statement, prepare=False)
         except Exception:
             cls.conn.execute(
                 sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
             )
             cls.conn.close()
+            for role in reversed(ROLE_NAMES):
+                cls.admin_conn.execute(
+                    sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role))
+                )
             cls.admin_conn.close()
             raise
         cls.conn.close()
@@ -72,6 +93,10 @@ class IdentityMigrationIntegrationTests(unittest.TestCase):
         cls.admin_conn.execute(
             sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(cls.schema))
         )
+        for role in reversed(ROLE_NAMES):
+            cls.admin_conn.execute(
+                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role))
+            )
         cls.admin_conn.close()
 
     def setUp(self):
