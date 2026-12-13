@@ -149,7 +149,15 @@ def ensure_pending_email_identity(
         )
         inserted = cur.fetchone()
         if not inserted:
-            cur.execute("DELETE FROM app_users WHERE id = %s", (user_id,))
+            # Keep the API runtime role free of broad DELETE on app_users.
+            # The losing concurrent signup leaves only a tombstoned orphan,
+            # which the dedicated account-deletion lifecycle can clean later.
+            cur.execute(
+                """UPDATE app_users
+                   SET status = 'deleted', deleted_at = NOW(), updated_at = NOW()
+                   WHERE id = %s AND status = 'pending'""",
+                (user_id,),
+            )
     return find_email_identity(conn, identity_lookup_hash)
 
 
