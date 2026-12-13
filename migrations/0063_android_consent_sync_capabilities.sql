@@ -33,6 +33,7 @@ END;
 $kappa$;
 
 GRANT USAGE ON SCHEMA public TO kappa_identity_capability_owner;
+GRANT CREATE ON SCHEMA public TO kappa_identity_capability_owner;
 GRANT SELECT (token_hash,user_id,expires_at,revoked_at)
     ON TABLE public.auth_sessions TO kappa_identity_capability_owner;
 GRANT SELECT (id,status,deleted_at)
@@ -262,6 +263,7 @@ ALTER FUNCTION public.kappa_sync_consent_events_for_session(text,uuid,jsonb)
     OWNER TO kappa_identity_capability_owner;
 ALTER FUNCTION public.kappa_linkedin_publish_consent_is_granted_for_session(text,uuid)
     OWNER TO kappa_identity_capability_owner;
+REVOKE CREATE ON SCHEMA public FROM kappa_identity_capability_owner;
 
 REVOKE ALL ON FUNCTION public.kappa_sync_consent_events_for_session(text,uuid,jsonb)
     FROM PUBLIC;
