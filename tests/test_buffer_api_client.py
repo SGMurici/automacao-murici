@@ -28,8 +28,8 @@ class BufferAuthorizationTests(unittest.TestCase):
         url = buffer.build_authorization_url(
             client_id="public-client-id",
             redirect_uri="https://kappa.example.com/buffer/callback",
-            state="single-use-state-value",
-            code_challenge="pkce-sha256-challenge",
+            state="s" * 48,
+            code_challenge="c" * 43,
         )
         query = parse_qs(url.split("?", 1)[1])
         self.assertEqual(query["code_challenge_method"], ["S256"])
@@ -38,18 +38,18 @@ class BufferAuthorizationTests(unittest.TestCase):
             set(query["scope"][0].split()),
             {"posts:write", "posts:read", "account:read", "offline_access"},
         )
-        self.assertEqual(query["state"], ["single-use-state-value"])
+        self.assertEqual(query["state"], ["s" * 48])
 
     def test_authorization_rejects_non_https_or_unapproved_scopes(self):
         with self.assertRaises(ValueError):
             buffer.build_authorization_url(
                 client_id="client", redirect_uri="http://example.com/callback",
-                state="state", code_challenge="challenge",
+                state="s" * 48, code_challenge="c" * 43,
             )
         with self.assertRaises(ValueError):
             buffer.build_authorization_url(
                 client_id="client", redirect_uri="https://example.com/callback",
-                state="state", code_challenge="challenge",
+                state="s" * 48, code_challenge="c" * 43,
                 scopes=("posts:write", "account:write", "offline_access"),
             )
 
@@ -66,13 +66,13 @@ class BufferAuthorizationTests(unittest.TestCase):
             client_id="client",
             redirect_uri="https://kappa.example.com/buffer/callback",
             code="one-time-code",
-            code_verifier="pkce-verifier",
+            code_verifier="v" * 64,
         )
         self.assertEqual(tokens.access_token, "access-1")
         self.assertEqual(tokens.refresh_token, "refresh-1")
         form = parse_qs(open_request.call_args.args[0].data.decode("ascii"))
         self.assertEqual(form["grant_type"], ["authorization_code"])
-        self.assertEqual(form["code_verifier"], ["pkce-verifier"])
+        self.assertEqual(form["code_verifier"], ["v" * 64])
         self.assertNotIn("client_secret", form)
 
     @patch("buffer_api_client.open_no_redirect")
@@ -120,17 +120,21 @@ class BufferGraphQLClientTests(unittest.TestCase):
 
     @patch("buffer_api_client.open_no_redirect")
     def test_create_post_uses_automatic_scheduling_for_linkedin(self, open_request):
-        open_request.return_value = _Response({
-            "data": {"createPost": {"post": {
+        open_request.side_effect = [
+            _Response({"data": {"channels": [
+                {"id": "linkedin-channel", "name": "Profile", "service": "linkedin", "type": "profile"}
+            ]}}),
+            _Response({"data": {"createPost": {"post": {
                 "id": "post-123",
                 "text": "Approved LinkedIn post",
                 "dueAt": "2026-12-20T12:00:00.000Z",
                 "status": "scheduled",
                 "channelId": "linkedin-channel",
-            }}}
-        })
+            }}}}),
+        ]
         due_at = datetime.now(timezone.utc) + timedelta(days=7)
         receipt = self.client.create_linkedin_text_post(
+            organization_id="org-1",
             channel_id="linkedin-channel",
             text="Approved LinkedIn post",
             due_at=due_at,
@@ -144,10 +148,16 @@ class BufferGraphQLClientTests(unittest.TestCase):
 
     @patch("buffer_api_client.open_no_redirect")
     def test_create_post_timeout_is_ambiguous_not_retryable(self, open_request):
-        open_request.side_effect = TimeoutError("sensitive transport detail")
+        open_request.side_effect = [
+            _Response({"data": {"channels": [
+                {"id": "linkedin-channel", "name": "Profile", "service": "linkedin", "type": "profile"}
+            ]}}),
+            TimeoutError("sensitive transport detail"),
+        ]
         due_at = datetime.now(timezone.utc) + timedelta(days=1)
         with self.assertRaises(buffer.BufferProviderError) as raised:
             self.client.create_linkedin_text_post(
+                organization_id="org-1",
                 channel_id="linkedin-channel", text="Approved LinkedIn post", due_at=due_at
             )
         self.assertTrue(raised.exception.ambiguous)
