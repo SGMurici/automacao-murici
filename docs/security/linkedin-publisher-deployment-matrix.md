@@ -255,7 +255,7 @@ The publisher profile now includes generic consent compatibility migrations `002
 The Android LinkedIn consent copy now enumerates the minimal scopes and explains that KAPPA receives only the OIDC subject, displays a generic connection label, and does not request profile/email data. It explains encrypted token retention and revocation/deletion paths, and explicitly says that this version does not dispatch LinkedIn publications.
 
 
-## 11. Data minimization — email scope removed
+## 11. Data minimization — profile and email scopes removed
 
 The current OAuth scope allowlist is exactly `openid w_member_social`. KAPPA uses the stable OIDC subject as the connection identifier and displays a generic label; it does not request profile or email data. Both `profile` and `email` scopes were removed from the runtime allowlist and Android parser.
 
