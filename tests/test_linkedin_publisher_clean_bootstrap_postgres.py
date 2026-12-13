@@ -9,6 +9,7 @@ import json
 import os
 import unittest
 import uuid
+import time
 from pathlib import Path
 
 import psycopg
@@ -74,6 +75,15 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             for relative_path in ordered_paths:
                 source = (ROOT / relative_path).read_text(encoding="utf-8")
                 if relative_path.endswith("0062_account_deletion_global_admin_capability.sql"):
+                    isolated_source = source.replace(
+                        "public.", f'"{cls.schema_name}".'
+                    ).replace(
+                        "SCHEMA public", f'SCHEMA "{cls.schema_name}"'
+                    ).replace(
+                        "'public'", f"'{cls.schema_name}'"
+                    )
+                    cls.conn.execute(isolated_source, prepare=False)
+                elif relative_path.endswith("0045_consent_events_append_only.sql"):
                     isolated_source = source.replace(
                         "public.", f'"{cls.schema_name}".'
                     ).replace(
@@ -202,6 +212,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
             "client_linkedin_oauth_tickets",
             "linkedin_publish_queue",
             "linkedin_publication_approvals",
+            "consent_events",
         )
         for table in expected_present:
             with self.subTest(table=table):
@@ -536,6 +547,142 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                     self.conn.execute(statement, params)
                 self.conn.execute("ROLLBACK TO SAVEPOINT denied_api_privilege")
                 self.conn.execute("RELEASE SAVEPOINT denied_api_privilege")
+
+    def test_android_consent_sync_is_idempotent_ordered_and_server_enforced(self):
+        user_id = uuid.uuid4()
+        tenant_id = uuid.uuid4()
+        token_hash = "c" * 64
+        self.conn.execute(
+            "INSERT INTO app_users(id,status) VALUES (%s,'active')", (user_id,)
+        )
+        self.conn.execute("INSERT INTO tenants(id) VALUES (%s)", (tenant_id,))
+        self.conn.execute(
+            """INSERT INTO tenant_memberships(tenant_id,user_id,role,status)
+               VALUES (%s,%s,'owner','active')""",
+            (tenant_id, user_id),
+        )
+        self.conn.execute(
+            """INSERT INTO auth_sessions(token_hash,user_id,authenticated_at,expires_at)
+               VALUES (%s,%s,now(),now()+interval '1 hour')""",
+            (token_hash, user_id),
+        )
+
+        now_ms = int(time.time() * 1000)
+        latest_grant = {
+            "event_id": str(uuid.uuid4()),
+            "document_id": "linkedin-publish",
+            "version": "1.0",
+            "decision": "granted",
+            "decided_at": now_ms - 1000,
+        }
+        older_denial = {
+            "event_id": str(uuid.uuid4()),
+            "document_id": "linkedin-publish",
+            "version": "1.0",
+            "decision": "denied",
+            "decided_at": now_ms - 2000,
+        }
+        batch = [latest_grant, older_denial]
+
+        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.assertTrue(
+            self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (
+                    API_RUNTIME_LOGIN,
+                    f"{self.schema_name}.kappa_sync_consent_events_for_session(text,uuid,jsonb)",
+                ),
+            ).fetchone()[0]
+        )
+        self.assertFalse(
+            self.conn.execute(
+                "SELECT has_table_privilege(%s,%s,'SELECT')",
+                (API_RUNTIME_LOGIN, f"{self.schema_name}.consent_events"),
+            ).fetchone()[0]
+        )
+
+        processed = self.conn.execute(
+            f"SELECT {self.schema_name}.kappa_sync_consent_events_for_session(%s,%s,%s::jsonb)",
+            (token_hash, tenant_id, json.dumps(batch)),
+        ).fetchone()[0]
+        self.assertEqual(processed, 2)
+        self.assertTrue(
+            self.conn.execute(
+                f"SELECT {self.schema_name}.kappa_linkedin_publish_consent_is_granted_for_session(%s,%s)",
+                (token_hash, tenant_id),
+            ).fetchone()[0]
+        )
+
+        # Retrying the same client batch must not duplicate or mutate ledger rows.
+        retried = self.conn.execute(
+            f"SELECT {self.schema_name}.kappa_sync_consent_events_for_session(%s,%s,%s::jsonb)",
+            (token_hash, tenant_id, json.dumps(batch)),
+        ).fetchone()[0]
+        self.assertEqual(retried, 2)
+
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM consent_events WHERE user_id=%s AND purpose='linkedin-publish'",
+                (user_id,),
+            ).fetchone()[0],
+            2,
+        )
+
+        newer_revocation = {
+            "event_id": str(uuid.uuid4()),
+            "document_id": "linkedin-publish",
+            "version": "1.0",
+            "decision": "denied",
+            "decided_at": now_ms + 1,
+        }
+        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        self.conn.execute(
+            f"SELECT {self.schema_name}.kappa_sync_consent_events_for_session(%s,%s,%s::jsonb)",
+            (token_hash, tenant_id, json.dumps([newer_revocation])),
+        )
+        self.assertFalse(
+            self.conn.execute(
+                f"SELECT {self.schema_name}.kappa_linkedin_publish_consent_is_granted_for_session(%s,%s)",
+                (token_hash, tenant_id),
+            ).fetchone()[0]
+        )
+        self.conn.execute("RESET ROLE")
+
+    def test_android_consent_sync_rejects_cross_tenant_session(self):
+        user_id = uuid.uuid4()
+        tenant_id = uuid.uuid4()
+        other_tenant_id = uuid.uuid4()
+        token_hash = "d" * 64
+        self.conn.execute(
+            "INSERT INTO app_users(id,status) VALUES (%s,'active')", (user_id,)
+        )
+        self.conn.execute("INSERT INTO tenants(id) VALUES (%s)", (tenant_id,))
+        self.conn.execute("INSERT INTO tenants(id) VALUES (%s)", (other_tenant_id,))
+        self.conn.execute(
+            """INSERT INTO tenant_memberships(tenant_id,user_id,role,status)
+               VALUES (%s,%s,'owner','active')""",
+            (tenant_id, user_id),
+        )
+        self.conn.execute(
+            """INSERT INTO auth_sessions(token_hash,user_id,authenticated_at,expires_at)
+               VALUES (%s,%s,now(),now()+interval '1 hour')""",
+            (token_hash, user_id),
+        )
+        event = {
+            "event_id": str(uuid.uuid4()),
+            "document_id": "linkedin-publish",
+            "version": "1.0",
+            "decision": "granted",
+            "decided_at": int(time.time() * 1000),
+        }
+        self.conn.execute("SET ROLE kappa_web_runtime_login")
+        with self.assertRaises(psycopg.errors.InvalidAuthorizationSpecification):
+            self.conn.execute(
+                f"SELECT {self.schema_name}.kappa_sync_consent_events_for_session(%s,%s,%s::jsonb)",
+                (token_hash, other_tenant_id, json.dumps([event])),
+            )
+        self.conn.execute("RESET ROLE")
 
     def test_capability_owner_queue_updates_remain_column_scoped(self):
         queue = f"{self.schema_name}.linkedin_publish_queue"
