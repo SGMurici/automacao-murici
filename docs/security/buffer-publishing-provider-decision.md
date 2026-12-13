@@ -66,5 +66,5 @@ This is a lower-risk route, not a legal guarantee from LinkedIn. Before producti
 - Buffer OAuth + PKCE, scopes, and token rotation: https://developers.buffer.com/guides/authentication.html
 - Buffer post creation and automatic scheduling: https://developers.buffer.com/guides/posts-and-scheduling.html
 - Buffer support statement on LinkedIn automated posting: https://support.buffer.com/en-us/articles/using-linkedin-with-buffer-K7tRkGD3mH
-- Buffer Free / Essentials / Team plan limits: https://support.buffer.com/en-us/articles/buffer-pricing-and-features-6pJrOPuzAZ
+- Buffer Free / Essentials / Team plan limits: https://support.buffer.com/en-us/articles/buffer-pricing-and-features-6pJrOPuzIt
 - LinkedIn API Terms of Use, section 3.1(26): https://www.linkedin.com/legal/l/api-terms-of-use
