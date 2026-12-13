@@ -259,3 +259,30 @@ The new harness must start from a genuinely empty PostgreSQL database, apply the
 - full regression tests in PostgreSQL 16 and 18.7.
 
 Until this exists, the existing PostgreSQL capability tests must be described as fixture-backed integration tests, not clean-bootstrap evidence.
+
+
+## HTTP route registration audit — full KAPPA app needs explicit profile gates
+
+A direct registration and route audit of `app.py` confirms that the existing Flask app currently imports and registers both provider families unconditionally:
+
+- Imports `gmail_workflow`, `gmail_oauth_bp`, `linkedin_oauth_bp`, and `create_linkedin_publications_blueprint`.
+- Registers `gmail_oauth_bp` and the legacy browser `linkedin_oauth_bp` near app construction.
+- Registers the tenant-scoped LinkedIn publication API blueprint separately.
+- Defines legacy `/linkedin/login`, `/linkedin/callback`, `/linkedin/publish` and scheduler endpoints in the same module.
+- Defines analytics endpoints and guards their schema at request time with `require_analytics_schema()`.
+- Scheduler routes guard the legacy queue with `require_scheduler_schema()`.
+- `/readiness` is implemented in the same app and currently performs full-profile configuration checks.
+
+This makes a missing Google credential an insufficient feature gate: the Google and legacy browser LinkedIn blueprints are still registered. The deployment profile must conditionally register the tenant-scoped publisher blueprint and the identity/session routes, while not registering Google/Gmail and legacy browser OAuth blueprints or exposing legacy publish/scheduler/analytics endpoints. The profile must also avoid imports whose module-level behavior could initialize provider-specific services; import/registration should be tested with Google/Gmail credentials absent.
+
+### Required route-level regression assertions
+
+For `KAPPA_DEPLOYMENT_PROFILE=linkedin_publisher`:
+- Tenant-scoped LinkedIn OAuth/publication routes and Android identity/session routes are present.
+- Google/Gmail blueprints and their OAuth endpoints are absent (404), not merely returning “credentials missing”.
+- Legacy browser LinkedIn login/callback/publish and legacy scheduler routes are absent or explicitly return a stable disabled response before touching the database.
+- Analytics endpoints are absent/disabled and never call `require_analytics_schema()`.
+- Readiness validates only the selected profile's required config while retaining the identity/auth readiness gate.
+- The full/default KAPPA profile retains current blueprint registration and route behavior.
+
+The preferred implementation remains a profile switch in the existing web service, not a second service. It must be tested with a route map assertion and HTTP tests under both profiles. No runtime code was changed in this documentation PR.
