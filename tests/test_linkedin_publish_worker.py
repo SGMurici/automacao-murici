@@ -137,12 +137,10 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
         )
 
     @patch.dict("os.environ", {
-        "TOKEN_ENCRYPTION_KEY": "test-key",
         "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
         "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
-        "LINKEDIN_API_VERSION": "202608",
     }, clear=True)
-    def test_main_check_verifies_database_identity_without_claiming_or_publishing(self):
+    def test_main_check_verifies_database_identity_without_publish_secrets_or_queue_access(self):
         with patch.object(
             worker, "_worker_connection_factory", return_value=nullcontext()
         ) as connection_factory, patch.object(worker, "run_once") as run_once, patch.object(
