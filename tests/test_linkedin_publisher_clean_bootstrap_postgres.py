@@ -236,6 +236,26 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                     self.conn.execute("SELECT to_regclass(%s)", (table,)).fetchone()[0]
                 )
 
+        consent_decision_check = self.conn.execute(
+            """SELECT pg_catalog.pg_get_constraintdef(oid)
+                 FROM pg_catalog.pg_constraint
+                WHERE conrelid=%s::regclass
+                  AND conname='consent_events_decision_check'""",
+            (f"{self.schema_name}.consent_events",),
+        ).fetchone()[0]
+        self.assertIn("acknowledged", consent_decision_check)
+        self.assertTrue(
+            self.conn.execute(
+                """SELECT EXISTS (
+                       SELECT 1 FROM pg_catalog.pg_trigger
+                        WHERE tgrelid=%s::regclass
+                          AND tgname='consent_events_reject_update_delete'
+                          AND NOT tgisinternal
+                   )""",
+                (f"{self.schema_name}.consent_events",),
+            ).fetchone()[0]
+        )
+
         queue_columns = {
             row[0]
             for row in self.conn.execute(
