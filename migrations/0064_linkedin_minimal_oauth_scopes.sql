@@ -18,73 +18,11 @@ BEGIN
        OR p_ticket_hash IS NULL OR p_ticket_hash !~ '^[0-9a-f]{64}$'
        OR p_connection_id IS NULL
        OR p_external_account_id IS NULL
-       OR p_external_account_id !~ '^[0-9a-f]{64}
-       OR p_granted_scopes IS NULL
-       OR NOT ('w_member_social'=ANY(p_granted_scopes))
-       OR p_granted_scopes <> ARRAY['openid','w_member_social']::text[]
-       OR NOT (p_granted_scopes <@ ARRAY['openid','w_member_social']::text[])
-       OR pg_catalog.cardinality(p_granted_scopes) <>
-          (SELECT pg_catalog.count(DISTINCT scope)::integer
-             FROM pg_catalog.unnest(p_granted_scopes) AS scopes(scope))
-       OR p_access_token_ciphertext IS NULL
-       OR pg_catalog.octet_length(p_access_token_ciphertext)<1
-       OR p_token_expires_at IS NULL OR p_token_expires_at<=pg_catalog.now()
-       OR p_ticket_ttl_seconds IS NULL OR p_ticket_ttl_seconds NOT BETWEEN 60 AND 900
-    THEN RAISE EXCEPTION 'Invalid LinkedIn OAuth callback completion parameters'; END IF;
-
-    UPDATE public.client_linkedin_oauth_states AS s
-       SET consumed_at=pg_catalog.now()
-     WHERE s.state_hash=p_state_hash::char(64)
-       AND s.consumed_at IS NULL AND s.expires_at>pg_catalog.now()
-    RETURNING s.user_id,s.tenant_id INTO v_user_id,v_tenant_id;
-    IF v_user_id IS NULL OR v_tenant_id IS NULL THEN
-        RAISE EXCEPTION 'LinkedIn OAuth state is invalid, expired or already consumed';
-    END IF;
-
-    IF NOT EXISTS (
-        SELECT 1 FROM public.tenant_memberships AS m
-        JOIN public.app_users AS u ON u.id=m.user_id
-         WHERE m.user_id=v_user_id AND m.tenant_id=v_tenant_id
-           AND m.status='active' AND u.status='active' AND u.deleted_at IS NULL
-    ) THEN RAISE EXCEPTION 'LinkedIn OAuth owner or tenant membership is no longer active'; END IF;
-
-    INSERT INTO public.external_connections (
-        id,user_id,tenant_id,provider,external_account_id,account_label,
-        granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose
-    ) VALUES (
-        p_connection_id,v_user_id,v_tenant_id,'linkedin',p_external_account_id,
-        p_account_label,p_granted_scopes,p_access_token_ciphertext,
-        p_token_expires_at,'active',NULL
-    )
-    ON CONFLICT (tenant_id,provider,external_account_id)
-        WHERE provider <> 'google_gmail'
-    DO UPDATE SET
-        account_label=EXCLUDED.account_label,
-        granted_scopes=EXCLUDED.granted_scopes,
-        access_token_ciphertext=EXCLUDED.access_token_ciphertext,
-        token_expires_at=EXCLUDED.token_expires_at,
-        status='active',revoked_at=NULL,updated_at=pg_catalog.now()
-    WHERE external_connections.user_id=EXCLUDED.user_id
-      AND external_connections.provider='linkedin'
-      AND external_connections.connection_purpose IS NULL
-    RETURNING id INTO v_connection_id;
-
-    IF v_connection_id IS NULL THEN
-        RAISE EXCEPTION 'LinkedIn account is already connected to a different user in this tenant';
-    END IF;
-
-    INSERT INTO public.client_linkedin_oauth_tickets
-        (ticket_hash,user_id,tenant_id,external_connection_id,expires_at)
-    VALUES (p_ticket_hash,v_user_id,v_tenant_id,v_connection_id,
-            pg_catalog.now()+p_ticket_ttl_seconds*INTERVAL '1 second');
-    RETURN true;
-END;
-$$;
-
-
+       OR p_external_account_id !~ '^[0-9a-f]{64}$'
        OR p_account_label IS DISTINCT FROM 'LinkedIn member'
        OR p_granted_scopes IS NULL
        OR NOT ('w_member_social'=ANY(p_granted_scopes))
+       OR p_granted_scopes <> ARRAY['openid','w_member_social']::text[]
        OR NOT (p_granted_scopes <@ ARRAY['openid','w_member_social']::text[])
        OR pg_catalog.cardinality(p_granted_scopes) <>
           (SELECT pg_catalog.count(DISTINCT scope)::integer
