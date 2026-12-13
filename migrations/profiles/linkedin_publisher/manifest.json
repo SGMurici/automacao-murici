@@ -49,7 +49,9 @@
     "kappa_api_oauth_executor",
     "kappa_linkedin_publish_worker_executor",
     "kappa_api_identity_executor",
-    "kappa_identity_capability_owner"
+    "kappa_identity_capability_owner",
+    "kappa_otp_outbox_capability_owner",
+    "kappa_otp_outbox_worker_executor"
   ],
   "deliberately_excluded_objects": [
     "editorial_posts",
@@ -69,6 +71,16 @@
     "The profile foundation recreates the provider-neutral session resolver and LinkedIn-only relational prerequisites without importing Gmail/Google tables.",
     "The capability migrations 0050-0061 are reused unchanged; any future incompatibility must be fixed with forward-only profile migrations, never by editing historical files.",
     "The API identity executor receives narrowly scoped column grants for HTTP identity/OTP/consent/audit/account-request SQL; global-admin row locking is isolated behind a SECURITY DEFINER capability. Runtime LOGIN memberships remain out-of-band.",
-    "Migration 0062 adds a SECURITY DEFINER global-admin row-lock check for account deletion; the web identity executor can call it but never receives UPDATE on global_administrators."
-  ]
+    "Migration 0062 adds a SECURITY DEFINER global-admin row-lock check for account deletion; the web identity executor can call it but never receives UPDATE on global_administrators.",
+    "The profile includes OTP outbox capability migrations 0032 and 0036. OTP delivery requires a separate kappa_otp_worker_runtime_login membership; Gmail worker roles are deliberately not provisioned for this profile."
+  ],
+  "otp_capability_migrations": [
+    "migrations/0032_otp_outbox_worker_capabilities.sql",
+    "migrations/0036_otp_consumed_challenge_outbox_cleanup.sql"
+  ],
+  "required_runtime_logins": {
+    "http_api": "kappa_web_runtime_login",
+    "otp_delivery_worker": "kappa_otp_worker_runtime_login",
+    "linkedin_publisher_worker": "kappa_linkedin_publish_worker_runtime_login (disabled until written LinkedIn authorization)"
+  }
 }
