@@ -4,7 +4,7 @@ Status: **design and preflight inventory only**. This document does not authoriz
 
 ## Why the current PostgreSQL harness is not a clean bootstrap
 
-`tests/test_linkedin_session_bound_oauth_postgres.py` creates an isolated schema, roles, membership, base identity tables, OAuth tables, external connections, and publication queue manually. It then applies migrations `0050` through `0056`. This is useful for capability behavior and SQL integration, but it does not prove that the complete migration dependency chain can create those objects from an empty database.
+`tests/test_linkedin_session_bound_oauth_postgres.py` creates an isolated schema, roles, membership, base identity tables, OAuth tables, external connections, and publication queue manually. It then applies migrations `0050` through `0061` against those manually assembled prerequisites. This is useful for capability behavior and SQL integration, but it does not prove that the complete migration dependency chain can create those objects from an empty database. The later migrations are covered by this focused harness; the unresolved bootstrap question is the ordered foundation and editorial-schema provenance before `0050`.
 
 The repository's CI runs this harness on PostgreSQL 16 and 18.7, alongside the other backend tests. Passing that harness must not be described as proof of full clean-install/bootstrap correctness.
 
@@ -16,8 +16,21 @@ The repository's CI runs this harness on PostgreSQL 16 and 18.7, alongside the o
 | Operational publication queue | `0015_operational_scheduler_analytics_schema.sql` and pre-existing editorial schema | Queue table, legacy/tenant partial indexes, analytics tables; verify `editorial_posts` prerequisite |
 | Tenant and OAuth relational model | `0017`–`0029` as individually approved, especially `0022`, `0023`, `0024`, `0028`, `0029` | Composite tenant/provider/user foreign keys and queue ownership |
 | Session-to-tenant resolver | `0038_google_gmail_session_bound_oauth_capability.sql` | Trusted session identity resolver required by LinkedIn `0050` and `0052`; verify role ownership and ACLs |
-| LinkedIn capabilities | `0050`–`0060`, strictly ordered | Session-bound OAuth, worker queue capabilities, API capabilities, dispatch-intent/revocation serialization, reconciliation, lease recovery, uncertain-state guard, server-side editorial approval, account-deletion dispatch gate and one-time OAuth denial-state consumption |
+| LinkedIn capabilities | `0050`–`0061`, strictly ordered | Session-bound OAuth, worker queue capabilities, API capabilities, dispatch-intent/revocation serialization, reconciliation, lease recovery, uncertain-state guard, server-side editorial approval, account-deletion dispatch gate, one-time OAuth denial-state consumption and least-privilege queue UPDATE scope |
 | Worker principal activation | Role provisioning script plus `ops/homologation/activate_linkedin_worker_executor_membership.sql` | NOLOGIN executor, LOGIN runtime, exact SET-only membership, no direct grants |
+
+### Recovered source inventory and bootstrap blockers
+
+The source inventory now supports this narrower dependency picture:
+
+- Identity/session base: `0001`, `0002`, `0003`, `0005`, `0006`, `0009`–`0014`. `0002` creates users, identities, tenants, memberships, sessions and `external_connections`.
+- Queue foundation: `0015_operational_scheduler_analytics_schema.sql` creates the queue and metrics tables but explicitly requires a pre-existing `editorial_posts` table. The migration inventory reviewed here does not identify a canonical `CREATE TABLE editorial_posts` source. Do not fabricate this table from assumptions; locate the authoritative editorial schema and its version first.
+- LinkedIn relational model: `0022` adds tenant scope to the queue; `0023` creates LinkedIn OAuth states/tickets; `0024` adds the external-connection link; `0025`–`0026` add analytics structures; `0027`–`0029` add composite tenant/provider foreign keys. `0028` also alters Google and Microsoft OAuth ticket tables.
+- OAuth prerequisite: migration `0050` explicitly requires `0023`, `0028`, `0038` and provisioned capability roles. Migration `0038` supplies the trusted session-to-tenant resolver used by the LinkedIn capabilities.
+- Role provisioning: `ops/homologation/provision_kappa_capability_roles.sql` creates only NOLOGIN/NOINHERIT capability roles; `provision_runtime_login_roles.sql` creates LOGIN roles without passwords, memberships or grants. Membership activation remains a separate release gate.
+- Forward LinkedIn sequence: `0050`–`0061`. The new `0061` narrows capability-owner queue UPDATE to explicit columns; it must follow `0060`.
+
+Two source-provenance blockers remain material. First, the authoritative editorial schema required by `0015` is not identified in the reviewed migration chain. Second, the README records that the original `CREATE TABLE` sources for `client_google_oauth_states` and `client_google_oauth_tickets` were not recovered, while later migrations (including `0028`) assume those objects exist. A full clean bootstrap cannot claim completeness until both source contracts are recovered or an explicitly supported minimal LinkedIn deployment profile is designed and tested without silently skipping required dependencies.
 
 This is a dependency map, not a blanket instruction to replay all files. In particular, the repository's migration inventory records recovered legacy migrations with different execution provenance. Do not apply by glob. Do not apply `0035` until its caller-controlled-GUC identity flaw is resolved and separately approved. Do not replay migrations already present in a target ledger/catalog.
 
