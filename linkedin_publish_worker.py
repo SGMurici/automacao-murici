@@ -27,7 +27,7 @@ from linkedin_http import open_no_redirect
 
 logger = logging.getLogger("kappa.linkedin.publisher")
 PUBLISH_URL = "https://api.linkedin.com/rest/posts"
-APPROVED_SCOPES = frozenset({"email", "openid", "profile", "w_member_social"})
+APPROVED_SCOPES = frozenset({"openid", "w_member_social"})
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 5
 MAX_PROVIDER_RESPONSE_BYTES = 64 * 1024
