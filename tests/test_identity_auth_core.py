@@ -1,9 +1,17 @@
 import unittest
+from pathlib import Path
 
 import identity_auth_core
 
 
 class IdentityAuthConfigurationTests(unittest.TestCase):
+    def test_concurrent_signup_cleanup_uses_tombstone_not_broad_delete(self):
+        source = (Path(__file__).resolve().parents[1] / "identity_auth_core.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("SET status = 'deleted', deleted_at = NOW(), updated_at = NOW()", source)
+        self.assertNotIn("DELETE FROM app_users", source)
+
     def test_trusted_proxy_networks_reject_catch_all_cidrs(self):
         for cidr in ("0.0.0.0/0", "::/0"):
             with self.subTest(cidr=cidr):

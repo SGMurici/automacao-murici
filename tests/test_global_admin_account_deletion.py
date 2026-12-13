@@ -49,7 +49,7 @@ class GlobalAdministratorDeletionTests(unittest.TestCase):
     def test_active_or_suspended_global_grant_blocks_deletion_request(self):
         for grant in (("active", None), ("suspended", None)):
             with self.subTest(grant=grant):
-                conn = FakeConnection(one_rows=[("active",), grant])
+                conn = FakeConnection(one_rows=[("active",), (False,)])
                 with self.assertRaises(account_deletion_core.GlobalAdministratorMustBeRevoked):
                     account_deletion_core.request_account_deletion(conn, "user-1")
                 queries = [query for query, _ in conn.cursor_value.calls]
@@ -57,7 +57,7 @@ class GlobalAdministratorDeletionTests(unittest.TestCase):
 
     def test_revoked_global_grant_allows_deletion_request(self):
         revoked_at = datetime(2026, 11, 12, tzinfo=timezone.utc)
-        conn = FakeConnection(one_rows=[("active",), ("revoked", revoked_at)])
+        conn = FakeConnection(one_rows=[("active",), (True,)])
         with patch("identity_core.revoke_all_sessions") as revoke:
             result = account_deletion_core.request_account_deletion(conn, "user-1")
         self.assertTrue(result["request_id"])

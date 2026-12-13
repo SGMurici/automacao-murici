@@ -1,6 +1,7 @@
 """Least-privilege identity checks for the LinkedIn publication worker."""
 import os
 import re
+from contextlib import nullcontext
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -138,6 +139,24 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
                 self.assertNotIn("ALTER ROLE ", code)
                 self.assertNotIn("PASSWORD", code)
 
+        api_sql = (
+            root / "ops" / "homologation" /
+            "activate_linkedin_api_oauth_executor_membership.sql"
+        ).read_text(encoding="utf-8").upper()
+        api_code = "\\n".join(
+            line for line in api_sql.splitlines()
+            if not line.lstrip().startswith("--")
+        )
+        for executor in ("KAPPA_API_OAUTH_EXECUTOR", "KAPPA_API_IDENTITY_EXECUTOR"):
+            with self.subTest(api_executor=executor):
+                self.assertIn(
+                    "EXECUTE 'GRANT " + executor + " TO KAPPA_WEB_RUNTIME_LOGIN '",
+                    api_code,
+                )
+        self.assertIn("KAPPA_IS_GLOBAL_ADMIN_REVOKED_FOR_ACCOUNT_DELETION", api_code)
+        self.assertIn("WEB RUNTIME MUST NOT UPDATE GLOBAL_ADMINISTRATORS", api_code)
+        self.assertIn("WEB RUNTIME HAS DIRECT TABLE/COLUMN/SEQUENCE ACL ENTRIES", api_code)
+
     def test_requires_an_explicit_expected_login(self):
         with self.assertRaisesRegex(RuntimeError, "EXPECTED_LOGIN"):
             worker._verify_worker_connection(_Cursor(self._valid_row()), "")
@@ -157,12 +176,52 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
                     "TOKEN_ENCRYPTION_KEY": "test-key",
                     "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
                     "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+                    "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
                 }
                 if invalid_version is not None:
                     env["LINKEDIN_API_VERSION"] = invalid_version
                 with patch.dict(os.environ, env, clear=True):
                     with self.assertRaisesRegex(RuntimeError, "LINKEDIN_API_VERSION"):
                         worker.main()
+
+    def test_check_mode_validates_database_identity_without_publication_secrets(self):
+        env = {
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+        }
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            worker, "_worker_connection_factory", return_value=nullcontext()
+        ) as verified, patch.object(worker, "run_once") as run_once, patch.object(
+            worker, "run_forever"
+        ) as run_forever:
+            result = worker.main(["--check"])
+
+        self.assertEqual(result, {"status": "ready"})
+        verified.assert_called_once_with(
+            "postgresql://worker/db", "kappa_linkedin_worker_login"
+        )
+        run_once.assert_not_called()
+        run_forever.assert_not_called()
+
+    def test_scheduled_dispatch_fails_closed_without_explicit_authorization(self):
+        env = {
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_API_VERSION": "202611",
+        }
+        for setting in (None, "false", "0", "no"):
+            with self.subTest(setting=setting):
+                candidate = dict(env)
+                if setting is not None:
+                    candidate["LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED"] = setting
+                with patch.dict(os.environ, candidate, clear=True), patch.object(
+                    worker, "run_once"
+                ) as run_once, patch.object(worker, "run_forever") as run_forever:
+                    with self.assertRaisesRegex(RuntimeError, "disabled until explicitly authorized"):
+                        worker.main(["--once"])
+                    run_once.assert_not_called()
+                    run_forever.assert_not_called()
 
     def test_main_routes_connections_through_identity_verifier(self):
         captured = {}
@@ -172,6 +231,7 @@ class LinkedInWorkerDatabaseIdentityTests(unittest.TestCase):
             "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker/db",
             "LINKEDIN_WORKER_EXPECTED_LOGIN": "kappa_linkedin_worker_login",
             "LINKEDIN_API_VERSION": "202612",
+            "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
         }, clear=True), patch.object(worker, "run_forever",
             side_effect=lambda factory, **kwargs: captured.update(factory=factory, **kwargs)
         ), patch.object(worker, "_worker_connection_factory", return_value=sentinel) as verified:

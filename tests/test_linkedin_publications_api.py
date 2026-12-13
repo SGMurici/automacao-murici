@@ -826,6 +826,28 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code,400,url)
 
+    def test_reconciliation_endpoint_requires_post_id_to_match_canonical_url(self):
+        queue_id=self._insert_uncertain_publication()
+        self.conn.commit()
+        for post_id, post_url in (
+            ("urn:li:share:other", "https://www.linkedin.com/feed/update/urn:li:share:route-test"),
+            ("urn:li:share:route-test", "https://www.linkedin.com/feed/update/urn%3Ali%3Ashare%3Aother"),
+            ("urn:li:share:route-test", "https://www.linkedin.com/feed/update/urn:li:share:route-test?redirect=elsewhere"),
+            ("urn:li:share:route-test", "https://www.linkedin.com/feed/update/urn:li:share:route-test#fragment"),
+        ):
+            with self.subTest(post_id=post_id, post_url=post_url):
+                response=self.client.post(
+                    f"/api/v1/linkedin/publications/{queue_id}/reconciliation",
+                    json={
+                        "decision":"confirm_published",
+                        "linkedin_post_id":post_id,
+                        "linkedin_post_url":post_url,
+                        "evidence_note":"Post e identificador devem corresponder exatamente",
+                    },
+                    headers=self.headers,
+                )
+                self.assertEqual(response.status_code,400)
+
     def test_reconciliation_endpoint_rejects_insecure_or_credentialed_linkedin_urls(self):
         queue_id = self._insert_uncertain_publication()
         self.conn.commit()

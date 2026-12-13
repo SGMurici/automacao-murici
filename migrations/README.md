@@ -287,3 +287,83 @@ The isolated PostgreSQL harness `tests/test_linkedin_session_bound_oauth_postgre
 - The API issues tickets only through the explicit authenticated approval endpoint. The Android client persists the returned ticket in encrypted local storage, sends it only when scheduling the exact approved version, and clears it when the post is edited/re-submitted for review.
 - PostgreSQL integration harnesses cover ticket absence, payload mismatch, cross-member replay, expiration, idempotent replay, concurrency and legacy-row blocking. The disposable PostgreSQL tests require `TEST_DATABASE_URL`; the session-bound worker harness also requires `KAPPA_LINKEDIN_PG_TESTS=1`.
 - These migrations are Draft and have not been applied to any shared database. Do not run them on production or homologation until PostgreSQL 16/18.7 CI passes on the exact candidate SHA and the role/ACL review is complete.
+
+
+## Experimental LinkedIn publisher clean-bootstrap profile
+
+The profile-specific manifest is `profiles/linkedin_publisher/manifest.json`. It declares the ordered identity baseline, generic consent-ledger compatibility migrations, OTP capabilities, the LinkedIn-only foundation, API identity capabilities, and LinkedIn capability migrations 0050–0061 followed by the minimal-scope hardening migration 0064.
+
+The profile manifest applies this ordered sequence:
+1. Identity baseline through `0014_identity_hash_format_constraints.sql`.
+2. `0020_consent_acknowledgement.sql` and `0045_consent_events_append_only.sql` — support the Android privacy-notice acknowledgement and protect the consent ledger as append-only.
+3. OTP worker capabilities `0032_otp_outbox_worker_capabilities.sql` and `0036_otp_consumed_challenge_outbox_cleanup.sql`.
+4. `profiles/linkedin_publisher/0001_foundation.sql` — LinkedIn-only connection/OAuth/queue schema.
+5. `0062_account_deletion_global_admin_capability.sql` — narrow SECURITY DEFINER row-lock capability for global-admin account-deletion checks.
+6. `0063_android_consent_sync_capabilities.sql` — idempotent, session/tenant-bound consent sync and server-side LinkedIn publication-consent check.
+7. `profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql` — column-scoped direct SQL privileges for the HTTP identity/OTP/consent/audit/account-request routes.
+8. LinkedIn capability migrations `0050`–`0061`, followed by `0064_linkedin_minimal_oauth_scopes.sql` to remove unused profile and email access without rewriting historical migrations.
+
+The `0001_foundation.sql` migration creates only:
+- the LinkedIn-compatible `external_connections.connection_purpose` constraint and non-Gmail uniqueness contract;
+- tenant/user-bound LinkedIn OAuth state and one-time tickets;
+- the tenant-scoped publication queue and composite queue-to-connection tenant FK;
+- the provider-neutral session/tenant resolver with a fixed `pg_catalog` search path and explicit column grants.
+
+It deliberately does not create `editorial_posts`, analytics tables/snapshots, Google/Microsoft OAuth state or ticket tables, or the legacy global scheduler schema.
+
+### Validation
+
+`tests/test_linkedin_publisher_clean_bootstrap_postgres.py` creates temporary NOLOGIN capability roles, a disposable LOGIN test principal, and a new empty schema in the disposable PostgreSQL CI database. It then applies the exact manifest in order and validates the resulting schema and ACLs. The harness executes both the API and OTP membership activation scripts, then performs positive/negative SQL operations as the web and OTP worker LOGINs. CI enables it with `KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1` and runs it against PostgreSQL 16 and 18.7. CI #1973 passed 654 tests on PostgreSQL 16 and 654 tests on PostgreSQL 18.7 at current PR HEAD `e0d2278b14180e65a67da8560b99ef903dbd8588`. This run includes the forward minimal-scope migration, pseudonymous subject storage, and negative regression tests proving that profile scopes are rejected before OAuth state consumption and legacy profile-scoped connections cannot reach the worker dispatch-intent boundary.
+
+This is an experimental bootstrap test, not a production migration approval. Do not apply the profile manifest to Neon, a shared database, or an existing KAPPA environment. The HTTP route/profile switch and draft API identity grants are included and CI-validated, but the LinkedIn-only runtime is not yet deployable until OTP delivery, Android App Links, LinkedIn terms, independent security review, and runtime credential/membership provisioning are cleared. No production LOGIN, membership, or secret has been provisioned.
+
+
+
+
+### OTP delivery capability roles
+
+The profile includes `kappa_otp_outbox_capability_owner` and `kappa_otp_outbox_worker_executor` as separate NOLOGIN/NOINHERIT roles. Migration 0032 creates the six OTP outbox SECURITY DEFINER functions; migration 0036 applies the consumed-challenge cleanup correction. The worker executor receives function EXECUTE only, not direct table or sequence privileges. The runtime login `kappa_otp_worker_runtime_login` is activated separately through `ops/homologation/activate_otp_outbox_worker_executor_membership.sql`, with INHERIT=true, SET=false, ADMIN=false. The profile does not use the combined Gmail/OTP membership script.
+
+### API identity role and account-deletion capability
+
+- `0062_account_deletion_global_admin_capability.sql` creates `kappa_is_global_admin_revoked_for_account_deletion(uuid)` as SECURITY DEFINER with fixed `pg_catalog` search path. Its NOLOGIN owner alone receives the UPDATE-column privilege needed for `SELECT ... FOR UPDATE` on `global_administrators`; PUBLIC execution is revoked.
+- `0002_api_identity_runtime_grants.sql` grants column-scoped privileges to `kappa_api_identity_executor` for the Android identity/session, OTP, consent/audit, and account-deletion request/status routes. It does not grant access to LinkedIn queue, OAuth state/ticket, external-connection, or token tables. Outbox payloads are INSERT-only; identity ciphertext is INSERT-only; audit/consent are INSERT-only; global-admin rows are SELECT-only.
+- Concurrent signup cleanup now tombstones the losing pending user rather than requiring DELETE on `app_users`.
+- `activate_linkedin_api_oauth_executor_membership.sql` grants the web LOGIN exactly two NOLOGIN memberships: `kappa_api_oauth_executor` and `kappa_api_identity_executor`, with INHERIT/SET enabled and ADMIN disabled. The LOGIN receives no direct table/column/sequence ACLs. The identity capability owner is never granted to a runtime login.
+- The clean-bootstrap harness validates the dual membership, identity/OTP/audit/account-request DML, global-admin check/lock behavior, and denial of ciphertext reads, outbox reads, LinkedIn table access, global-admin UPDATE, and DDL.
+
+
+
+
+
+### Minimal LinkedIn OAuth scope — forward-only migration 0064
+
+The current publisher OAuth adapter requests exactly `openid w_member_social`. KAPPA derives a one-way SHA-256 pseudonym from the OIDC subject as the connection identifier and displays a generic account label; the raw subject is not persisted. It does not request profile or email scopes, and does not request headline, photo, contacts, or posts.
+
+Migration 0064 redefines only the latest OAuth completion and worker token-read SECURITY DEFINER functions. It preserves their existing owner, pinned search_path, EXECUTE ACLs, and historical migrations. The OAuth callback validates the exact scope set in Python; the SQL callback capability rejects scopes outside the reduced allowlist; the worker token-read capability requires the exact reduced array. Existing full-profile accounts with the old four-scope token set must not be silently migrated; reconnect them under the new consent flow if/when the new profile is approved.
+
+### Android consent synchronization and LinkedIn OAuth gate
+
+- Android's `KappaConsentRepository` posts pending consent decisions to `POST /api/v1/consents/sync`. The backend now implements that route; it validates the Bearer session and `X-Tenant-ID`, then calls `kappa_sync_consent_events_for_session`.
+- Migration 0063 stores client event UUIDs as consent-event primary keys, making retries idempotent. It preserves the client decision timestamp so an older offline batch arriving later cannot override a newer grant/revocation. The capability accepts only known consent document IDs/current versions and rejects cross-tenant or expired-session submissions.
+- `kappa_api_identity_executor` and `kappa_api_oauth_executor` receive EXECUTE only; the SECURITY DEFINER owner performs ledger reads/inserts. The web runtime does not receive SELECT on the consent ledger.
+- LinkedIn OAuth start now calls `kappa_linkedin_publish_consent_is_granted_for_session`; no OAuth state is created unless the latest server-recorded `linkedin-publish` decision is affirmative for the active user and tenant.
+- The profile harness verifies append-only consent migration, cross-tenant rejection, idempotent replay, ordering of offline batches, and that a newer denial disables the LinkedIn OAuth consent gate.
+
+### HTTP deployment profile gate
+
+The same Draft PR now adds `KAPPA_DEPLOYMENT_PROFILE` to `app.py`:
+- `full` (default) preserves existing Gmail, tenant LinkedIn OAuth, legacy single-account LinkedIn, scheduler and analytics route registration.
+- `linkedin_publisher` preserves Android identity/session routes, tenant-scoped `linkedin_oauth_bp` (including App Links), and tenant-scoped `linkedin_publications`; it does not register the Gmail OAuth blueprint.
+- A request guard returns 404 before handler execution for legacy Google/Drive, Gmail triage, single-account LinkedIn, scheduler, analytics and debug/test routes.
+- Profile readiness excludes Google/Gmail and `PUBLISH_SECRET`, and instead requires LinkedIn OAuth settings, token encryption, Android App Links fingerprint configuration, and the existing identity/auth readiness gate.
+
+Important naming correction: `linkedin_oauth_bp` is the customer-owned tenant-scoped OAuth flow and must remain enabled. The legacy single-account browser endpoints are direct routes in `app.py` (`/linkedin/login`, `/linkedin/callback`, `/linkedin/publish`).
+
+`tests/test_deployment_profile_routes.py` runs isolated subprocess imports to prove both the reduced route surface and unchanged default full profile. The route gate is not a substitute for the deployment's independent worker preflight or role/secret provisioning.
+
+The publisher readiness check also rejects any `LINKEDIN_CUSTOMER_REDIRECT_URI` override that differs byte-for-byte from the canonical callback URI declared by `linkedin_oauth.py`.
+
+The worker preflight contract remains independent: `python linkedin_publish_worker.py --check` validates only `LINKEDIN_WORKER_DATABASE_URL`, `LINKEDIN_WORKER_EXPECTED_LOGIN`, the actual session login, and the dedicated executor membership. It must not claim, decrypt, or publish a queue item and does not require `TOKEN_ENCRYPTION_KEY` or `LINKEDIN_API_VERSION`; those are required only for publishing modes.
+
+Operational deployment and release gates are maintained in [`docs/security/linkedin-publisher-deployment-matrix.md`](../docs/security/linkedin-publisher-deployment-matrix.md). It documents the current Render resources, API/worker/OTP environment boundaries, OAuth/App Links, role contracts, and the coordinated scheduler cutover. It is a planning artifact, not deployment authorization.

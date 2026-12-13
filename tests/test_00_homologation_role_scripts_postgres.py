@@ -25,6 +25,8 @@ CAPABILITY_ROLE_NAMES = (
     "kappa_otp_outbox_worker_executor",
     "kappa_oauth_capability_owner",
     "kappa_api_oauth_executor",
+    "kappa_api_identity_executor",
+    "kappa_identity_capability_owner",
     "kappa_linkedin_publish_worker_executor",
 )
 RUNTIME_ROLE_NAMES = (
@@ -44,6 +46,40 @@ class HomologationRoleScriptTests(unittest.TestCase):
         # Mirrors migration 0050's schema-level prerequisite for the API executor.
         self.conn.execute(
             "GRANT USAGE ON SCHEMA public TO kappa_api_oauth_executor"
+        )
+        self.conn.execute(
+            "GRANT USAGE ON SCHEMA public TO kappa_api_identity_executor"
+        )
+        self.conn.execute(
+            """CREATE TABLE public.global_administrators(
+                   user_id uuid PRIMARY KEY,
+                   status text NOT NULL,
+                   revoked_at timestamptz
+               )"""
+        )
+        self.conn.execute(
+            "GRANT CREATE ON SCHEMA public TO kappa_identity_capability_owner"
+        )
+        self.conn.execute(
+            """CREATE FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
+               RETURNS boolean LANGUAGE sql SECURITY DEFINER
+               SET search_path=pg_catalog AS 'SELECT true'"""
+        )
+        self.conn.execute(
+            "ALTER FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid) "
+            "OWNER TO kappa_identity_capability_owner"
+        )
+        self.conn.execute(
+            "REVOKE CREATE ON SCHEMA public FROM kappa_identity_capability_owner"
+        )
+        self.conn.execute(
+            "REVOKE ALL ON FUNCTION "
+            "public.kappa_is_global_admin_revoked_for_account_deletion(uuid) FROM PUBLIC"
+        )
+        self.conn.execute(
+            "GRANT EXECUTE ON FUNCTION "
+            "public.kappa_is_global_admin_revoked_for_account_deletion(uuid) "
+            "TO kappa_api_identity_executor"
         )
         signatures = (
             "kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer)",
@@ -178,6 +214,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
         )
         activation = activation_path.read_text(encoding="utf-8")
         self.assertIn("GRANT kappa_api_oauth_executor TO kappa_web_runtime_login", activation)
+        self.assertIn("GRANT kappa_api_identity_executor TO kappa_web_runtime_login", activation)
         self.assertIn("WITH INHERIT TRUE, SET TRUE, ADMIN FALSE", activation)
         self.assertNotIn("PASSWORD =", activation.upper())
         self.assertNotIn("GRANT EXECUTE", activation.upper())
@@ -189,15 +226,23 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute(activation, prepare=False)
             membership = self.conn.execute(
                 """
-                SELECT m.inherit_option,m.set_option,m.admin_option
+                SELECT granted_role.rolname,m.inherit_option,m.set_option,m.admin_option
                   FROM pg_catalog.pg_auth_members m
                   JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
                   JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
                  WHERE member_role.rolname='kappa_web_runtime_login'
-                   AND granted_role.rolname='kappa_api_oauth_executor'
+                   AND granted_role.rolname IN (
+                       'kappa_api_oauth_executor',
+                       'kappa_api_identity_executor'
+                   )
+                 ORDER BY granted_role.rolname
                 """
-            ).fetchone()
-            self.assertEqual(membership, (True, True, False))
+            ).fetchall()
+            self.assertEqual(
+                membership,
+                [("kappa_api_identity_executor", True, True, False),
+                 ("kappa_api_oauth_executor", True, True, False)],
+            )
         finally:
             self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_activation")
             self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_activation")
@@ -214,15 +259,23 @@ class HomologationRoleScriptTests(unittest.TestCase):
             self.conn.execute(activation, prepare=False)
             membership = self.conn.execute(
                 """
-                SELECT m.inherit_option,m.set_option,m.admin_option
+                SELECT granted_role.rolname,m.inherit_option,m.set_option,m.admin_option
                   FROM pg_catalog.pg_auth_members m
                   JOIN pg_catalog.pg_roles member_role ON member_role.oid=m.member
                   JOIN pg_catalog.pg_roles granted_role ON granted_role.oid=m.roleid
                  WHERE member_role.rolname='kappa_web_runtime_login'
-                   AND granted_role.rolname='kappa_api_oauth_executor'
+                   AND granted_role.rolname IN (
+                       'kappa_api_oauth_executor',
+                       'kappa_api_identity_executor'
+                   )
+                 ORDER BY granted_role.rolname
                 """
-            ).fetchone()
-            self.assertEqual(membership, (True, True, False))
+            ).fetchall()
+            self.assertEqual(
+                membership,
+                [("kappa_api_identity_executor", True, True, False),
+                 ("kappa_api_oauth_executor", True, True, False)],
+            )
         finally:
             self.conn.execute("ROLLBACK TO SAVEPOINT linkedin_api_executor_idempotency")
             self.conn.execute("RELEASE SAVEPOINT linkedin_api_executor_idempotency")
@@ -240,7 +293,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "Existing web runtime membership has unsafe options"
+                psycopg.Error, "Existing OAuth executor membership has unsafe options"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -283,7 +336,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn queue privileges"
+                psycopg.Error, "Web runtime has direct table/column/sequence ACL entries"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -367,7 +420,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn approval-table privileges"
+                psycopg.Error, "Web runtime has direct table/column/sequence ACL entries"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -390,7 +443,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
+                psycopg.Error, "Web runtime has direct table/column/sequence ACL entries"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -413,7 +466,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn token-table privileges"
+                psycopg.Error, "Web runtime has direct table/column/sequence ACL entries"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -436,7 +489,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "ON public.external_connections TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
+                psycopg.Error, "Web runtime has direct table/column/sequence ACL entries"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -459,7 +512,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "ON public.linkedin_publish_queue TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn queue, approval, or token column privileges"
+                psycopg.Error, "Web runtime has direct table/column/sequence ACL entries"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:
@@ -482,7 +535,7 @@ class HomologationRoleScriptTests(unittest.TestCase):
                 "TO kappa_web_runtime_login"
             )
             with self.assertRaisesRegex(
-                psycopg.Error, "direct LinkedIn queue sequence privileges"
+                psycopg.Error, "Web runtime has direct table/column/sequence ACL entries"
             ):
                 self.conn.execute(activation, prepare=False)
         finally:

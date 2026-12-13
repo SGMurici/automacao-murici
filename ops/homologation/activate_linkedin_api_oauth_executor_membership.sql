@@ -1,15 +1,19 @@
--- LinkedIn API OAuth executor membership — HOMOLOGATION ONLY.
--- Apply only after migrations 0050-0058 and capability-role provisioning
--- have been reviewed and applied to a disposable homologation database.
+-- LinkedIn API runtime memberships — HOMOLOGATION ONLY.
+-- Apply only after identity migration 0062 and publisher profile migrations 0001-0002,
+-- capability-role provisioning, CI, and independent review on a disposable DB.
 --
--- This grants the web runtime only the NOLOGIN OAuth/API executor role.
--- It does not create passwords, change secrets, grant table/sequence access,
--- or activate the LinkedIn worker. Do not run against production/shared DBs.
+-- Grants the web runtime two NOLOGIN roles:
+--   * kappa_api_oauth_executor: SECURITY DEFINER LinkedIn OAuth/publication APIs
+--   * kappa_api_identity_executor: narrow identity/OTP/consent/audit/account-request DML
+-- It does not grant direct table privileges to the LOGIN, set passwords/secrets,
+-- or activate the LinkedIn worker. Never run against production/shared DBs.
 
 DO $kappa$
 DECLARE
     v_login_oid oid;
     v_executor_oid oid;
+    v_identity_executor_oid oid;
+    v_identity_owner_oid oid;
     v_login_can_login boolean;
     v_login_inherit boolean;
     v_login_super boolean;
@@ -24,8 +28,17 @@ DECLARE
     v_executor_createrole boolean;
     v_executor_replication boolean;
     v_executor_bypassrls boolean;
+    v_identity_executor_can_login boolean;
+    v_identity_executor_inherit boolean;
+    v_identity_executor_super boolean;
+    v_identity_executor_createdb boolean;
+    v_identity_executor_createrole boolean;
+    v_identity_executor_replication boolean;
+    v_identity_executor_bypassrls boolean;
     v_membership record;
+    v_identity_membership record;
     v_function regprocedure;
+    v_identity_function regprocedure;
     v_linkedin_api_functions regprocedure[] := ARRAY[
         'public.kappa_create_linkedin_oauth_state_for_session(text,uuid,text,integer)'::regprocedure,
         'public.kappa_linkedin_oauth_state_valid_for_callback(text)'::regprocedure,
@@ -72,6 +85,37 @@ BEGIN
         RAISE EXCEPTION 'kappa_api_oauth_executor is missing or violates the NOLOGIN/NOINHERIT non-admin contract';
     END IF;
 
+    SELECT oid,rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,
+           rolreplication,rolbypassrls
+      INTO v_identity_executor_oid,v_identity_executor_can_login,
+           v_identity_executor_inherit,v_identity_executor_super,
+           v_identity_executor_createdb,v_identity_executor_createrole,
+           v_identity_executor_replication,v_identity_executor_bypassrls
+      FROM pg_catalog.pg_roles
+     WHERE rolname='kappa_api_identity_executor';
+
+    IF v_identity_executor_oid IS NULL
+       OR v_identity_executor_can_login IS DISTINCT FROM false
+       OR v_identity_executor_inherit IS DISTINCT FROM false
+       OR v_identity_executor_super OR v_identity_executor_createdb
+       OR v_identity_executor_createrole OR v_identity_executor_replication
+       OR v_identity_executor_bypassrls
+    THEN
+        RAISE EXCEPTION 'kappa_api_identity_executor is missing or violates the NOLOGIN/NOINHERIT non-admin contract';
+    END IF;
+
+    SELECT oid INTO v_identity_owner_oid
+      FROM pg_catalog.pg_roles
+     WHERE rolname='kappa_identity_capability_owner';
+    IF v_identity_owner_oid IS NULL OR EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+         WHERE oid=v_identity_owner_oid
+           AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb
+                OR rolcreaterole OR rolreplication OR rolbypassrls)
+    ) THEN
+        RAISE EXCEPTION 'kappa_identity_capability_owner is missing or unsafe';
+    END IF;
+
     SELECT inherit_option,set_option,admin_option
       INTO v_membership
       FROM pg_catalog.pg_auth_members
@@ -82,24 +126,76 @@ BEGIN
            OR v_membership.set_option IS DISTINCT FROM true
            OR v_membership.admin_option IS DISTINCT FROM false
         THEN
-            RAISE EXCEPTION 'Existing web runtime membership has unsafe options; reconcile manually';
+            RAISE EXCEPTION 'Existing OAuth executor membership has unsafe options; reconcile manually';
         END IF;
     ELSE
         EXECUTE 'GRANT kappa_api_oauth_executor TO kappa_web_runtime_login '
              || 'WITH INHERIT TRUE, SET TRUE, ADMIN FALSE';
     END IF;
 
-    -- The API executor is a narrowly scoped capability role. The web login
+    SELECT inherit_option,set_option,admin_option
+      INTO v_identity_membership
+      FROM pg_catalog.pg_auth_members
+     WHERE member=v_login_oid AND roleid=v_identity_executor_oid;
+
+    IF FOUND THEN
+        IF v_identity_membership.inherit_option IS DISTINCT FROM true
+           OR v_identity_membership.set_option IS DISTINCT FROM true
+           OR v_identity_membership.admin_option IS DISTINCT FROM false
+        THEN
+            RAISE EXCEPTION 'Existing identity executor membership has unsafe options; reconcile manually';
+        END IF;
+    ELSE
+        EXECUTE 'GRANT kappa_api_identity_executor TO kappa_web_runtime_login '
+             || 'WITH INHERIT TRUE, SET TRUE, ADMIN FALSE';
+    END IF;
+
+    -- The web login must have exactly these two memberships. Neither executor
+    -- may inherit other roles or be granted to another runtime principal.
     -- must be its only member; neither role may participate in any other
     -- membership chain. This prevents accidental privilege inheritance.
     IF EXISTS (
-        SELECT 1 FROM pg_catalog.pg_auth_members AS m
-         WHERE (m.member=v_login_oid AND m.roleid<>v_executor_oid)
+        SELECT 1
+          FROM pg_catalog.pg_auth_members AS m
+          LEFT JOIN pg_catalog.pg_roles AS member_role ON member_role.oid=m.member
+          LEFT JOIN pg_catalog.pg_roles AS grantor_role ON grantor_role.oid=m.grantor
+         WHERE (m.member=v_login_oid
+                AND m.roleid NOT IN (v_executor_oid,v_identity_executor_oid))
             OR (m.roleid=v_login_oid)
-            OR (m.member=v_executor_oid)
-            OR (m.roleid=v_executor_oid AND m.member<>v_login_oid)
+            OR (m.member IN (v_executor_oid,v_identity_executor_oid))
+            OR (
+                m.roleid IN (v_executor_oid,v_identity_executor_oid)
+                AND m.member<>v_login_oid
+                AND NOT (
+                    member_role.rolname='neondb_owner'
+                    AND grantor_role.rolname='cloud_admin'
+                    AND m.admin_option
+                    AND NOT m.inherit_option
+                    AND NOT m.set_option
+                )
+            )
     ) THEN
-        RAISE EXCEPTION 'Web runtime or OAuth executor has an unexpected role membership';
+        RAISE EXCEPTION 'Web runtime or API executor has an unexpected role membership';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_auth_members AS m
+          LEFT JOIN pg_catalog.pg_roles AS member_role ON member_role.oid=m.member
+          LEFT JOIN pg_catalog.pg_roles AS grantor_role ON grantor_role.oid=m.grantor
+         WHERE m.member=v_identity_owner_oid
+            OR (
+                m.roleid=v_identity_owner_oid
+                AND NOT (
+                    member_role.rolname='neondb_owner'
+                    AND grantor_role.rolname='cloud_admin'
+                    AND m.admin_option
+                    AND NOT m.inherit_option
+                    AND NOT m.set_option
+                )
+            )
+    ) THEN
+        RAISE EXCEPTION 'Identity capability owner has an unexpected role membership';
     END IF;
 
     IF NOT pg_catalog.has_schema_privilege(
@@ -131,6 +227,44 @@ BEGIN
             RAISE EXCEPTION 'Web runtime has a PUBLIC or direct EXECUTE grant instead of inherited capability: %',v_function;
         END IF;
     END LOOP;
+
+    -- The account-deletion row-lock capability must be inherited through
+    -- the identity executor; the web runtime must not UPDATE global admins.
+    v_identity_function :=
+        'public.kappa_is_global_admin_revoked_for_account_deletion(uuid)'::regprocedure;
+    IF NOT pg_catalog.has_function_privilege(
+        'kappa_web_runtime_login',v_identity_function,'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'Web runtime is missing the account-deletion lock capability';
+    END IF;
+    IF pg_catalog.has_table_privilege(
+        'kappa_web_runtime_login','public.global_administrators','UPDATE'
+    ) THEN
+        RAISE EXCEPTION 'Web runtime must not UPDATE global_administrators';
+    END IF;
+
+    -- The web LOGIN must not receive direct table/column ACL entries. It
+    -- inherits only from the two explicit executor roles.
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_class AS c
+          CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) AS acl
+         WHERE c.relnamespace='public'::pg_catalog.regnamespace
+           AND c.relacl IS NOT NULL
+           AND c.relkind IN ('r','p','v','m','f','S')
+           AND acl.grantee=v_login_oid
+    ) OR EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_attribute AS a
+          JOIN pg_catalog.pg_class AS c ON c.oid=a.attrelid
+          CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) AS acl
+         WHERE c.relnamespace='public'::pg_catalog.regnamespace
+           AND a.attacl IS NOT NULL
+           AND a.attnum>0 AND NOT a.attisdropped
+           AND acl.grantee=v_login_oid
+    ) THEN
+        RAISE EXCEPTION 'Web runtime has direct table/column/sequence ACL entries';
+    END IF;
 
     -- The runtime must receive capabilities only through SECURITY DEFINER
     -- functions, never direct access to queue, approval, or OAuth token tables.
@@ -212,7 +346,7 @@ BEGIN
 END;
 $kappa$;
 
--- Read-only postcondition: exactly the intended membership options.
+-- Read-only postcondition: exactly the two intended membership edges.
 SELECT member_role.rolname AS member,
        granted_role.rolname AS granted_role,
        membership.inherit_option,
@@ -222,4 +356,8 @@ SELECT member_role.rolname AS member,
   JOIN pg_catalog.pg_roles AS member_role ON member_role.oid=membership.member
   JOIN pg_catalog.pg_roles AS granted_role ON granted_role.oid=membership.roleid
  WHERE member_role.rolname='kappa_web_runtime_login'
-   AND granted_role.rolname='kappa_api_oauth_executor';
+   AND granted_role.rolname IN (
+       'kappa_api_oauth_executor',
+       'kappa_api_identity_executor'
+   )
+ ORDER BY granted_role.rolname;

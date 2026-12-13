@@ -27,15 +27,54 @@ import otp_email_outbox
 import account_deletion_core
 import global_admin_core
 from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_triage_items
-from gmail_oauth import gmail_oauth_bp
-from linkedin_oauth import linkedin_oauth_bp
+from linkedin_oauth import CUSTOMER_REDIRECT_URI, linkedin_oauth_bp
 from linkedin_publications_api import create_linkedin_publications_blueprint
+
+
+DEPLOYMENT_PROFILE = os.environ.get("KAPPA_DEPLOYMENT_PROFILE", "full").strip().lower()
+if DEPLOYMENT_PROFILE not in {"full", "linkedin_publisher"}:
+    raise RuntimeError("KAPPA_DEPLOYMENT_PROFILE must be 'full' or 'linkedin_publisher'")
+
+if DEPLOYMENT_PROFILE == "full":
+    from gmail_oauth import gmail_oauth_bp
 
 
 app = Flask(__name__)
 
-app.register_blueprint(gmail_oauth_bp)
+if DEPLOYMENT_PROFILE == "full":
+    app.register_blueprint(gmail_oauth_bp)
 app.register_blueprint(linkedin_oauth_bp)
+
+
+PUBLISHER_DISABLED_ROUTE_PREFIXES = (
+    "/google",
+    "/google-drive",
+    "/internal/gmail",
+    "/linkedin/login",
+    "/linkedin/callback",
+    "/linkedin/publish",
+    "/scheduler",
+    "/analytics",
+    "/db-test",
+    "/crypto-test",
+    "/storage-test",
+)
+
+
+@app.before_request
+def disable_non_publisher_routes():
+    if DEPLOYMENT_PROFILE != "linkedin_publisher":
+        return None
+    path = request.path.rstrip("/") or "/"
+    if any(
+        path == prefix or path.startswith(prefix + "/")
+        for prefix in PUBLISHER_DISABLED_ROUTE_PREFIXES
+    ):
+        return jsonify({
+            "status": "not_found",
+            "mensagem": "Rota indisponível neste perfil de implantação.",
+        }), 404
+    return None
 
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 app.config.update(
@@ -1315,7 +1354,53 @@ def health():
 
 @app.get("/readiness")
 def readiness():
-    """Return configuration readiness without exposing secret values or touching the database."""
+    """Return configuration readiness for the selected deployment profile."""
+    if DEPLOYMENT_PROFILE == "linkedin_publisher":
+        required_settings = {
+            "FLASK_SECRET_KEY": app.secret_key,
+            "DATABASE_URL": DATABASE_URL,
+            "LINKEDIN_CLIENT_ID": LINKEDIN_CLIENT_ID,
+            "LINKEDIN_CLIENT_SECRET": LINKEDIN_CLIENT_SECRET,
+            "LINKEDIN_CUSTOMER_REDIRECT_URI_CANONICAL": (
+                "canonical"
+                if os.environ.get(
+                    "LINKEDIN_CUSTOMER_REDIRECT_URI", CUSTOMER_REDIRECT_URI
+                ) == CUSTOMER_REDIRECT_URI
+                else None
+            ),
+            "TOKEN_ENCRYPTION_KEY": TOKEN_ENCRYPTION_KEY,
+            "ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS": os.environ.get(
+                "ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS"
+            ),
+            "AUTH_ROUTES_CONFIGURATION": (
+                "configured" if auth_routes_ready() else None
+            ),
+        }
+        configured = sorted(
+            name for name, value in required_settings.items()
+            if isinstance(value, str) and value.strip()
+        )
+        missing = sorted(set(required_settings) - set(configured))
+        return jsonify({
+            "status": "ready" if not missing else "configuration_incomplete",
+            "deployment_profile": DEPLOYMENT_PROFILE,
+            "configured_count": len(configured),
+            "required_count": len(required_settings),
+            "missing_settings": missing,
+            "features": {
+                "linkedin_oauth_configured": bool(LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET),
+                "tenant_linkedin_oauth_enabled": True,
+                "tenant_linkedin_publications_enabled": True,
+                "scheduled_dispatch_enabled": False,
+                "scheduled_dispatch_authorization_required": True,
+                "google_oauth_configured": False,
+                "gmail_monitor_configured": False,
+                "automatic_linkedin_analytics": False,
+            },
+            "secrets_exposed": False,
+            "database_checked": False,
+        }), (200 if not missing else 503)
+
     auth_error = require_publish_secret()
     if auth_error:
         return auth_error
@@ -1338,6 +1423,7 @@ def readiness():
 
     return jsonify({
         "status": "ready" if not missing else "configuration_incomplete",
+        "deployment_profile": DEPLOYMENT_PROFILE,
         "configured_count": len(configured),
         "required_count": len(required_settings),
         "missing_settings": missing,
@@ -1716,6 +1802,67 @@ def bearer_session_token():
     ):
         return None
     return token
+
+
+@app.post("/api/v1/consents/sync")
+def api_sync_consent_events():
+    """Synchronize append-only Android consent decisions for the active tenant."""
+    token = bearer_session_token()
+    if not token:
+        return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
+    try:
+        tenant_id = uuid.UUID(request.headers.get("X-Tenant-ID", ""))
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
+    if not request.is_json:
+        return jsonify({"status": "erro", "mensagem": "Envie os consentimentos em JSON."}), 400
+
+    data = request.get_json(silent=True)
+    events = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(events, list) or not 1 <= len(events) <= 6:
+        return jsonify({"status": "erro", "mensagem": "Envie de um a seis eventos de consentimento."}), 400
+
+    session_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    try:
+        with get_db_connection() as conn:
+            user_id = identity_core.validate_session(conn, token)
+            if not user_id:
+                return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
+            if not authorization_core.active_tenant_role(conn, user_id, tenant_id):
+                return jsonify({"status": "erro", "mensagem": "Tenant sem vínculo ativo para esta sessão."}), 403
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT public.kappa_sync_consent_events_for_session(
+                           %s,%s,%s::jsonb
+                       )""",
+                    (session_hash, tenant_id, json.dumps(events, separators=(",", ":"))),
+                )
+                processed = int(cur.fetchone()[0])
+            authorization_core.record_audit_event(
+                conn,
+                action="consent.sync",
+                result="success",
+                actor_user_id=user_id,
+                tenant_id=tenant_id,
+                metadata={"event_count": processed},
+            )
+            conn.commit()
+
+        response = jsonify({"status": "ok", "synced_events": processed})
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return response
+    except psycopg.Error as error:
+        if error.sqlstate == "22023":
+            return jsonify({"status": "erro", "mensagem": "Evento de consentimento inválido ou versão desatualizada."}), 400
+        if error.sqlstate == "28000":
+            return jsonify({"status": "erro", "mensagem": "Sessão ou vínculo de tenant inválido."}), 401
+        app.logger.exception("Falha ao sincronizar decisões de consentimento")
+        return safe_error_response("Não foi possível sincronizar as decisões de consentimento.", 503)
+    except Exception:
+        app.logger.exception("Falha ao sincronizar decisões de consentimento")
+        return safe_error_response("Não foi possível sincronizar as decisões de consentimento.", 503)
 
 
 @app.get("/api/v1/me")

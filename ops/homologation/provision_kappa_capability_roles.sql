@@ -23,6 +23,8 @@ DECLARE
         'kappa_otp_outbox_worker_executor',
         'kappa_oauth_capability_owner',
         'kappa_api_oauth_executor',
+        'kappa_api_identity_executor',
+        'kappa_identity_capability_owner',
         'kappa_linkedin_publish_worker_executor'
     ];
     role_record record;
@@ -74,6 +76,10 @@ COMMENT ON ROLE kappa_oauth_capability_owner IS
     'KAPPA OAuth capability owner; NOLOGIN/NOINHERIT.';
 COMMENT ON ROLE kappa_api_oauth_executor IS
     'KAPPA API OAuth executor; NOLOGIN/NOINHERIT. Runtime membership is a separate release gate.';
+COMMENT ON ROLE kappa_api_identity_executor IS
+    'KAPPA API identity executor; NOLOGIN/NOINHERIT. Receives narrowly scoped identity/OTP/audit/account-request grants; never receives LinkedIn queue/token table access.';
+COMMENT ON ROLE kappa_identity_capability_owner IS
+    'KAPPA identity capability owner; NOLOGIN/NOINHERIT. Owns narrow SECURITY DEFINER account-deletion authorization capabilities; never grant to runtime logins.';
 COMMENT ON ROLE kappa_linkedin_publish_worker_executor IS
     'KAPPA LinkedIn publication capability executor; NOLOGIN/NOINHERIT. Dedicated worker LOGIN membership is a separate release gate.';
 
@@ -94,6 +100,8 @@ SELECT rolname,rolcanlogin,rolinherit,rolsuper,rolcreatedb,
         'kappa_otp_outbox_worker_executor',
         'kappa_oauth_capability_owner',
         'kappa_api_oauth_executor',
+        'kappa_api_identity_executor',
+        'kappa_identity_capability_owner',
         'kappa_linkedin_publish_worker_executor'
  ])
  ORDER BY rolname;

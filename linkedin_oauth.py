@@ -93,7 +93,7 @@ TOKEN_URL = "https://www.linkedin.com/oauth/v2/accessToken"
 INTROSPECT_URL = "https://www.linkedin.com/oauth/v2/introspectToken"
 USERINFO_URL = "https://api.linkedin.com/v2/userinfo"
 
-PUBLISHING_SCOPES = frozenset({"openid", "profile", "email", "w_member_social"})
+PUBLISHING_SCOPES = frozenset({"openid", "w_member_social"})
 STATE_TTL_SECONDS = 600
 TICKET_TTL_SECONDS = 600
 STATE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
@@ -158,6 +158,13 @@ def _fernet():
     if not key:
         raise RuntimeError("TOKEN_ENCRYPTION_KEY unavailable")
     return Fernet(key.encode("ascii"))
+
+
+def _linkedin_oauth_connections_enabled():
+    """Real LinkedIn account connections stay disabled until legal retention approval."""
+    return os.environ.get(
+        "LINKEDIN_OAUTH_CONNECTIONS_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _required_config():
@@ -233,11 +240,9 @@ def _get_userinfo(access_token):
     if (not isinstance(subject, str) or not subject.strip() or len(subject) > 255
             or any(ch.isspace() for ch in subject)):
         raise ValueError("LinkedIn userinfo subject is invalid")
-    label = payload.get("name")
-    if not isinstance(label, str) or not label.strip():
-        label = "LinkedIn member"
-    label = label.strip()[:160]
-    return subject.strip(), label
+    # Do not read or persist profile claims. The publisher needs only the OIDC
+    # subject; the client displays a generic connection label.
+    return subject.strip(), "LinkedIn member"
 
 
 def _introspect_and_validate(access_token, client_id, client_secret):
@@ -259,6 +264,8 @@ def _introspect_and_validate(access_token, client_id, client_secret):
 
 @linkedin_oauth_bp.post("/api/v1/linkedin/oauth/start")
 def linkedin_oauth_start():
+    if not _linkedin_oauth_connections_enabled():
+        return _error("A conexão OAuth LinkedIn está desabilitada nesta versão.", 403)
     raw_token, tenant_id = _bearer_and_tenant()
     if not raw_token:
         return _error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
@@ -268,6 +275,16 @@ def linkedin_oauth_start():
         state_hash = _sha256_hex(state)
         with _db_connection() as conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT public.kappa_linkedin_publish_consent_is_granted_for_session(%s,%s)",
+                    (_session_hash(raw_token), tenant_id),
+                )
+                consent_granted = bool(cur.fetchone()[0])
+                if not consent_granted:
+                    return _error(
+                        "A autorização específica de publicação LinkedIn precisa estar vigente antes do OAuth.",
+                        428,
+                    )
                 cur.execute(
                     "SELECT public.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)",
                     (_session_hash(raw_token), tenant_id, state_hash, STATE_TTL_SECONDS),
@@ -301,6 +318,22 @@ def linkedin_oauth_callback():
     code = request.args.get("code", "")
     if not STATE_PATTERN.fullmatch(state):
         return _error("Estado OAuth ausente ou inválido.", 400)
+    if not _linkedin_oauth_connections_enabled():
+        # Consume any outstanding state without exchanging the provider code.
+        try:
+            with _db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT public.kappa_consume_linkedin_oauth_state_denial(%s)",
+                        (_sha256_hex(state),),
+                    )
+                    state_consumed = bool(cur.fetchone()[0])
+                conn.commit()
+            if not state_consumed:
+                return _error("Estado OAuth expirado, consumido ou inválido.", 403)
+            return _error("A conexão OAuth LinkedIn está desabilitada nesta versão.", 403)
+        except Exception:
+            return _error("Não foi possível encerrar a tentativa OAuth com segurança.", 502)
     if request.args.get("error"):
         # A provider denial is still a callback: atomically consume its state
         # so it cannot be replayed or reused for a later authorization response.
@@ -354,7 +387,9 @@ def linkedin_oauth_callback():
             raise ValueError("Invalid LinkedIn token response")
 
         granted_scopes = _introspect_and_validate(access_token, client_id, client_secret)
-        external_account_id, account_label = _get_userinfo(access_token)
+        provider_subject, account_label = _get_userinfo(access_token)
+        # Persist only a one-way pseudonymous identifier, never the raw OIDC sub.
+        external_account_id = hashlib.sha256(provider_subject.encode("utf-8")).hexdigest()
         encrypted_access_token = _fernet().encrypt(access_token.encode("utf-8"))
         ticket = secrets.token_hex(32)
         ticket_hash = _sha256_hex(ticket)

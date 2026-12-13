@@ -1,0 +1,105 @@
+{
+  "manifest_version": 1,
+  "profile": "linkedin_publisher",
+  "status": "experimental_clean_bootstrap",
+  "postgres_versions": [
+    "16",
+    "18.7"
+  ],
+  "execution_policy": {
+    "fresh_database_only": true,
+    "schema_scope": "isolated_schema_in_disposable_test_database",
+    "never_apply_to_shared_or_production_database": true,
+    "roles_are_provisioned_out_of_band": true
+  },
+  "identity_migrations": [
+    "migrations/0001_oauth_states.sql",
+    "migrations/0002_identity_core.sql",
+    "migrations/0003_account_deletion.sql",
+    "migrations/0005_otp_request_limits.sql",
+    "migrations/0006_session_authentication_freshness.sql",
+    "migrations/0009_identity_otp_hardening.sql",
+    "migrations/0010_otp_signup_policy_versions.sql",
+    "migrations/0011_otp_email_transactional_outbox.sql",
+    "migrations/0012_global_administrators.sql",
+    "migrations/0013_otp_delivery_uncertainty.sql",
+    "migrations/0014_identity_hash_format_constraints.sql",
+    "migrations/0020_consent_acknowledgement.sql",
+    "migrations/0045_consent_events_append_only.sql"
+  ],
+  "profile_foundation_migrations": [
+    "migrations/profiles/linkedin_publisher/0001_foundation.sql",
+    "migrations/0062_account_deletion_global_admin_capability.sql",
+    "migrations/0063_android_consent_sync_capabilities.sql",
+    "migrations/profiles/linkedin_publisher/0002_api_identity_runtime_grants.sql"
+  ],
+  "linkedin_capability_migrations": [
+    "migrations/0050_linkedin_session_bound_oauth_capabilities.sql",
+    "migrations/0051_linkedin_tenant_publication_worker.sql",
+    "migrations/0052_linkedin_publication_api_capabilities.sql",
+    "migrations/0053_linkedin_dispatch_intent_revocation_serialization.sql",
+    "migrations/0054_linkedin_publication_uncertain_reconciliation.sql",
+    "migrations/0055_linkedin_pre_dispatch_lease_recovery.sql",
+    "migrations/0056_linkedin_uncertain_requires_dispatch_intent.sql",
+    "migrations/0057_linkedin_server_side_editorial_approval.sql",
+    "migrations/0058_linkedin_worker_requires_server_approval.sql",
+    "migrations/0059_linkedin_dispatch_requires_active_account.sql",
+    "migrations/0060_linkedin_oauth_denial_state_consumption.sql",
+    "migrations/0061_linkedin_capability_owner_column_update_scope.sql",
+    "migrations/0064_linkedin_minimal_oauth_scopes.sql"
+  ],
+  "required_nologin_roles": [
+    "kappa_oauth_capability_owner",
+    "kappa_api_oauth_executor",
+    "kappa_linkedin_publish_worker_executor",
+    "kappa_api_identity_executor",
+    "kappa_identity_capability_owner",
+    "kappa_otp_outbox_capability_owner",
+    "kappa_otp_outbox_worker_executor"
+  ],
+  "deliberately_excluded_objects": [
+    "editorial_posts",
+    "linkedin_post_metrics",
+    "linkedin_post_analytics_snapshots",
+    "linkedin_metrics_collection_runs",
+    "client_google_oauth_states",
+    "client_google_oauth_tickets",
+    "client_microsoft_oauth_states",
+    "client_microsoft_oauth_tickets",
+    "legacy_global_scheduler"
+  ],
+  "notes": [
+    "This is an experimental profile manifest. It is not a production deployment or migration authorization.",
+    "Migration 0001 is retained for identity hash-schema compatibility; legacy browser OAuth routes must still be disabled by the HTTP profile switch.",
+    "Identity/outbox migrations are retained to preserve the existing Android OTP signup/login contract.",
+    "The profile foundation recreates the provider-neutral session resolver and LinkedIn-only relational prerequisites without importing Gmail/Google tables.",
+    "The capability migrations 0050-0061 are reused unchanged; any future incompatibility must be fixed with forward-only profile migrations, never by editing historical files.",
+    "The API identity executor receives narrowly scoped column grants for HTTP identity/OTP/consent/audit/account-request SQL; global-admin row locking and append-only consent synchronization are isolated behind SECURITY DEFINER capabilities. Runtime LOGIN memberships remain out-of-band.",
+    "Migrations 0020 and 0045 are retained because the Android consent center records privacy-notice acknowledgement and requires an append-only consent ledger.",
+    "Migration 0063 provides idempotent, session/tenant-bound consent synchronization; LinkedIn OAuth start requires a current affirmative linkedin-publish consent event.",
+    "Migration 0062 adds a SECURITY DEFINER global-admin row-lock check for account deletion; the web identity executor can call it but never receives UPDATE on global_administrators.",
+    "The profile includes OTP outbox capability migrations 0032 and 0036. OTP delivery requires a separate kappa_otp_worker_runtime_login membership; Gmail worker roles are deliberately not provisioned for this profile."
+  ],
+  "otp_capability_migrations": [
+    "migrations/0032_otp_outbox_worker_capabilities.sql",
+    "migrations/0036_otp_consumed_challenge_outbox_cleanup.sql"
+  ],
+  "runtime_login_contracts": [
+    {
+      "purpose": "http_api",
+      "role": "kappa_web_runtime_login",
+      "required_for_profile": true
+    },
+    {
+      "purpose": "otp_delivery_worker",
+      "role": "kappa_otp_worker_runtime_login",
+      "required_for_profile": true
+    },
+    {
+      "purpose": "linkedin_publisher_worker",
+      "role": "kappa_linkedin_publish_worker_runtime_login",
+      "required_for_profile": false,
+      "activation_gate": "written LinkedIn authorization"
+    }
+  ]
+}

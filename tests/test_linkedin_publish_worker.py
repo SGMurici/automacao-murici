@@ -112,6 +112,13 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
         with patch("linkedin_publish_worker.open_no_redirect") as urlopen:
             with self.assertRaises(worker.PermanentLinkedInError):
                 worker._provider_publish("token", "member with spaces", "Approved publication text", "202608")
+            with self.assertRaisesRegex(
+                worker.PermanentLinkedInError,
+                "linkedin_member_subject_pseudonym_not_valid_person_id",
+            ):
+                worker._provider_publish(
+                    "token", "a" * 64, "Approved publication text", "202608"
+                )
             with self.assertRaises(worker.PermanentLinkedInError):
                 worker._provider_publish("token", "member-123", "short", "202608")
         urlopen.assert_not_called()
@@ -155,11 +162,27 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
         run_once.assert_not_called()
         run_forever.assert_not_called()
 
+    def test_main_once_fails_closed_when_automatic_publishing_flag_is_missing(self):
+        with patch.dict("os.environ", {
+            "TOKEN_ENCRYPTION_KEY": "test-key",
+            "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
+            "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
+            "LINKEDIN_API_VERSION": "202608",
+        }, clear=True), patch.object(worker, "_worker_connection_factory") as connection_factory, \
+             patch.object(worker, "run_once") as run_once, patch.object(worker, "run_forever") as run_forever:
+            with self.assertRaisesRegex(RuntimeError, "disabled until explicitly authorized"):
+                worker.main(["--once"])
+
+        connection_factory.assert_not_called()
+        run_once.assert_not_called()
+        run_forever.assert_not_called()
+
     @patch.dict("os.environ", {
         "TOKEN_ENCRYPTION_KEY": "test-key",
         "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
         "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
         "LINKEDIN_API_VERSION": "202608",
+        "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
     }, clear=True)
     @patch.object(worker, "run_once", return_value={"status": "idle"})
     @patch.object(worker, "run_forever")
@@ -174,6 +197,7 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
         "LINKEDIN_WORKER_DATABASE_URL": "postgresql://worker.invalid/db",
         "LINKEDIN_WORKER_EXPECTED_LOGIN": "linkedin_worker",
         "LINKEDIN_API_VERSION": "202608",
+        "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
     }, clear=True)
     @patch.object(worker, "run_forever")
     def test_main_without_once_preserves_continuous_worker_mode(self, run_forever):

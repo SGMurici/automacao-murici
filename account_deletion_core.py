@@ -59,19 +59,14 @@ def request_account_deletion(conn, user_id):
                 raise DeletionAlreadyRequested()
             raise AccountNotEligibleForDeletion()
 
-        # A suspended grant still has an FK to app_users and therefore blocks
-        # physical deletion. Require an explicit revocation before queueing.
+        # Lock and inspect the global-admin grant through a narrow
+        # SECURITY DEFINER capability. The web runtime must not receive
+        # UPDATE on global_administrators merely to issue SELECT ... FOR UPDATE.
         cur.execute(
-            """SELECT status, revoked_at
-               FROM global_administrators
-               WHERE user_id = %s
-               FOR UPDATE""",
+            "SELECT kappa_is_global_admin_revoked_for_account_deletion(%s)",
             (user_id,),
         )
-        global_grant = cur.fetchone()
-        if global_grant and (
-            global_grant[0] != "revoked" or global_grant[1] is None
-        ):
+        if not cur.fetchone()[0]:
             raise GlobalAdministratorMustBeRevoked()
 
         cur.execute(

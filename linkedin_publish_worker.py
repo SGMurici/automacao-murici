@@ -27,7 +27,7 @@ from linkedin_http import open_no_redirect
 
 logger = logging.getLogger("kappa.linkedin.publisher")
 PUBLISH_URL = "https://api.linkedin.com/rest/posts"
-APPROVED_SCOPES = frozenset({"email", "openid", "profile", "w_member_social"})
+APPROVED_SCOPES = frozenset({"openid", "w_member_social"})
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 5
 MAX_PROVIDER_RESPONSE_BYTES = 64 * 1024
@@ -85,6 +85,8 @@ def _provider_publish(access_token, external_account_id, content, api_version):
         or any(ch.isspace() for ch in external_account_id)
     ):
         raise PermanentLinkedInError("linkedin_member_subject_invalid")
+    if re.fullmatch(r"[0-9a-f]{64}", external_account_id):
+        raise PermanentLinkedInError("linkedin_member_subject_pseudonym_not_valid_person_id")
     if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
         raise PermanentLinkedInError("approved_text_payload_invalid")
 
@@ -407,6 +409,14 @@ def main(argv=None):
             pass
         logger.info("LinkedIn worker database identity preflight passed")
         return {"status": "ready"}
+
+    automatic_publishing_enabled = os.environ.get(
+        "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    if not automatic_publishing_enabled:
+        raise RuntimeError(
+            "Scheduled LinkedIn publishing is disabled until explicitly authorized"
+        )
 
     token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
     if not token_key:
