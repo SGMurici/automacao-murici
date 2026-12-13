@@ -268,6 +268,7 @@ def process_primary_database_deletion(conn, request_id):
 
         cur.execute(
             """SELECT
+                   pg_catalog.to_regclass('public.linkedin_publish_queue') IS NOT NULL,
                    EXISTS (
                        SELECT 1 FROM information_schema.columns
                         WHERE table_schema='public'
@@ -282,8 +283,21 @@ def process_primary_database_deletion(conn, request_id):
                    )"""
         )
         queue_columns = cur.fetchone()
-        has_linkedin_user_scope = bool(queue_columns and queue_columns[0])
-        has_dispatch_intent = bool(queue_columns and queue_columns[1])
+        has_queue_table = bool(queue_columns and queue_columns[0])
+        has_linkedin_user_scope = bool(queue_columns and queue_columns[1])
+        has_dispatch_intent = bool(queue_columns and queue_columns[2])
+        if has_queue_table and not has_linkedin_user_scope:
+            # A partially upgraded/legacy queue cannot attribute in-flight
+            # publications to this user. Fail closed: retain the account while
+            # any dispatching or uncertain publication exists for any user.
+            cur.execute(
+                """SELECT EXISTS (
+                       SELECT 1 FROM public.linkedin_publish_queue
+                        WHERE status IN ('processando','incerto')
+                   )"""
+            )
+            if cur.fetchone()[0]:
+                return False
         if has_linkedin_user_scope:
             if has_dispatch_intent:
                 # Pre-dispatch leases are safe to cascade: the account lock
