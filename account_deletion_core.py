@@ -63,7 +63,7 @@ def request_account_deletion(conn, user_id):
         # SECURITY DEFINER capability. The web runtime must not receive
         # UPDATE on global_administrators merely to issue SELECT ... FOR UPDATE.
         cur.execute(
-            "SELECT public.kappa_is_global_admin_revoked_for_account_deletion(%s)",
+            "SELECT kappa_is_global_admin_revoked_for_account_deletion(%s)",
             (user_id,),
         )
         if not cur.fetchone()[0]:
