@@ -194,8 +194,15 @@ BEGIN
            OR position('profile' IN item.prosrc)>0
            OR position('w_member_social' IN item.prosrc)=0
         THEN
-            RAISE EXCEPTION 'LinkedIn minimal-scope capability contract failed for %(%)',
-                item.proname,item.args;
+            RAISE EXCEPTION
+                'LinkedIn minimal-scope capability contract failed for %(%) owner_match=% secdef=% config=% email=% profile=% member=%',
+                item.proname,item.args,
+                item.proowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname='kappa_oauth_capability_owner'),
+                item.prosecdef,
+                item.proconfig,
+                position('email' IN item.prosrc),
+                position('profile' IN item.prosrc),
+                position('w_member_social' IN item.prosrc);
         END IF;
     END LOOP;
 END;
