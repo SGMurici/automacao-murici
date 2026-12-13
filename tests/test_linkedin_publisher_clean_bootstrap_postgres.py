@@ -97,6 +97,19 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                         "GRANT {} TO {} WITH INHERIT TRUE, SET TRUE, ADMIN FALSE"
                     ).format(sql.Identifier(executor), sql.Identifier(API_RUNTIME_LOGIN))
                 )
+
+            activation_source = (
+                ROOT / "ops" / "homologation" /
+                "activate_linkedin_api_oauth_executor_membership.sql"
+            ).read_text(encoding="utf-8")
+            isolated_activation = activation_source.replace(
+                "public.", f'"{cls.schema_name}".'
+            ).replace(
+                "SCHEMA public", f'SCHEMA "{cls.schema_name}"'
+            ).replace(
+                "'public'", f"'{cls.schema_name}'"
+            )
+            cls.conn.execute(isolated_activation, prepare=False)
         except Exception:
             cls.conn.close()
             cls.admin.execute(
