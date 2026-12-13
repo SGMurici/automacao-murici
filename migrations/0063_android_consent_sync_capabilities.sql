@@ -64,11 +64,16 @@ BEGIN
     IF p_session_token_hash IS NULL
        OR p_session_token_hash !~ '^[0-9a-f]{64}$'
        OR p_tenant_id IS NULL
+       OR p_events IS NULL
        OR pg_catalog.jsonb_typeof(p_events) IS DISTINCT FROM 'array'
-       OR pg_catalog.jsonb_array_length(p_events) < 1
-       OR pg_catalog.jsonb_array_length(p_events) > 6
     THEN
         RAISE EXCEPTION 'Invalid consent synchronization request'
+            USING ERRCODE='22023';
+    END IF;
+    IF pg_catalog.jsonb_array_length(p_events) < 1
+       OR pg_catalog.jsonb_array_length(p_events) > 6
+    THEN
+        RAISE EXCEPTION 'Consent synchronization batch must contain one to six events'
             USING ERRCODE='22023';
     END IF;
 
@@ -110,12 +115,14 @@ BEGIN
         END;
 
         IF v_event_id IS NULL
+           OR v_document_id IS NULL
+           OR v_policy_version IS NULL
+           OR v_decision IS NULL
            OR v_document_id NOT IN (
                 'core-terms','privacy-notice','academic-documents',
                 'gmail-read','gmail-send','microsoft-mail-read',
                 'linkedin-publish','linkedin-analytics','third-party-sharing'
            )
-           OR v_policy_version IS NULL
            OR v_policy_version !~ '^[0-9]{1,3}\.[0-9]{1,3}$'
            OR v_decision NOT IN ('granted','denied','revoked','acknowledged')
            OR v_decided_at_ms IS NULL
