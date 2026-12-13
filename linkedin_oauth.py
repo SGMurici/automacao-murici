@@ -269,6 +269,16 @@ def linkedin_oauth_start():
         with _db_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
+                    "SELECT public.kappa_linkedin_publish_consent_is_granted_for_session(%s,%s)",
+                    (_session_hash(raw_token), tenant_id),
+                )
+                consent_granted = bool(cur.fetchone()[0])
+                if not consent_granted:
+                    return _error(
+                        "A autorização específica de publicação LinkedIn precisa estar vigente antes do OAuth.",
+                        428,
+                    )
+                cur.execute(
                     "SELECT public.kappa_create_linkedin_oauth_state_for_session(%s,%s,%s,%s)",
                     (_session_hash(raw_token), tenant_id, state_hash, STATE_TTL_SECONDS),
                 )
