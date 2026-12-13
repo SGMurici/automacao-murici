@@ -78,9 +78,22 @@
     "migrations/0032_otp_outbox_worker_capabilities.sql",
     "migrations/0036_otp_consumed_challenge_outbox_cleanup.sql"
   ],
-  "required_runtime_logins": {
-    "http_api": "kappa_web_runtime_login",
-    "otp_delivery_worker": "kappa_otp_worker_runtime_login",
-    "linkedin_publisher_worker": "kappa_linkedin_publish_worker_runtime_login (disabled until written LinkedIn authorization)"
-  }
+  "runtime_login_contracts": [
+    {
+      "purpose": "http_api",
+      "role": "kappa_web_runtime_login",
+      "required_for_profile": true
+    },
+    {
+      "purpose": "otp_delivery_worker",
+      "role": "kappa_otp_worker_runtime_login",
+      "required_for_profile": true
+    },
+    {
+      "purpose": "linkedin_publisher_worker",
+      "role": "kappa_linkedin_publish_worker_runtime_login",
+      "required_for_profile": false,
+      "activation_gate": "written LinkedIn authorization"
+    }
+  ]
 }
