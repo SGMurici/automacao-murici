@@ -160,6 +160,13 @@ def _fernet():
     return Fernet(key.encode("ascii"))
 
 
+def _linkedin_oauth_connections_enabled():
+    """Real LinkedIn account connections stay disabled until legal retention approval."""
+    return os.environ.get(
+        "LINKEDIN_OAUTH_CONNECTIONS_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _required_config():
     client_id = os.environ.get("LINKEDIN_CLIENT_ID")
     client_secret = os.environ.get("LINKEDIN_CLIENT_SECRET")
@@ -257,6 +264,8 @@ def _introspect_and_validate(access_token, client_id, client_secret):
 
 @linkedin_oauth_bp.post("/api/v1/linkedin/oauth/start")
 def linkedin_oauth_start():
+    if not _linkedin_oauth_connections_enabled():
+        return _error("A conexão OAuth LinkedIn está desabilitada nesta versão.", 403)
     raw_token, tenant_id = _bearer_and_tenant()
     if not raw_token:
         return _error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
@@ -309,6 +318,22 @@ def linkedin_oauth_callback():
     code = request.args.get("code", "")
     if not STATE_PATTERN.fullmatch(state):
         return _error("Estado OAuth ausente ou inválido.", 400)
+    if not _linkedin_oauth_connections_enabled():
+        # Consume any outstanding state without exchanging the provider code.
+        try:
+            with _db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT public.kappa_consume_linkedin_oauth_state_denial(%s)",
+                        (_sha256_hex(state),),
+                    )
+                    state_consumed = bool(cur.fetchone()[0])
+                conn.commit()
+            if not state_consumed:
+                return _error("Estado OAuth expirado, consumido ou inválido.", 403)
+            return _error("A conexão OAuth LinkedIn está desabilitada nesta versão.", 403)
+        except Exception:
+            return _error("Não foi possível encerrar a tentativa OAuth com segurança.", 502)
     if request.args.get("error"):
         # A provider denial is still a callback: atomically consume its state
         # so it cannot be replayed or reused for a later authorization response.
