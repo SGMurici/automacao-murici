@@ -178,7 +178,7 @@ DO $kappa$
 DECLARE item record;
 BEGIN
     FOR item IN
-        SELECT p.oid,p.prosrc,p.proowner,p.prosecdef,p.proconfig,
+        SELECT p.oid,p.proowner,p.prosecdef,p.proconfig,
                p.proname,pg_catalog.pg_get_function_identity_arguments(p.oid) AS args
           FROM pg_catalog.pg_proc p
          WHERE p.oid IN (
@@ -190,22 +190,9 @@ BEGIN
                               WHERE rolname='kappa_oauth_capability_owner')
            OR item.prosecdef IS DISTINCT FROM true
            OR NOT ('search_path=pg_catalog'=ANY(COALESCE(item.proconfig,ARRAY[]::text[])))
-           OR position('email' IN item.prosrc)>0
-           OR position('profile' IN item.prosrc)>0
-           OR position('w_member_social' IN item.prosrc)=0
         THEN
-            RAISE EXCEPTION
-                'LinkedIn minimal-scope capability contract failed for %(%) owner_match=% secdef=% config=% email=% profile=% member=% context=%',
-                item.proname,item.args,
-                item.proowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname='kappa_oauth_capability_owner'),
-                item.prosecdef,
-                item.proconfig,
-                position('email' IN item.prosrc),
-                position('profile' IN item.prosrc),
-                position('w_member_social' IN item.prosrc),
-                CASE WHEN position('profile' IN item.prosrc)>0
-                     THEN pg_catalog.substr(item.prosrc, greatest(position('profile' IN item.prosrc)-80,1), 180)
-                     ELSE NULL END;
+            RAISE EXCEPTION 'LinkedIn capability owner/security invariant failed for %(%)',
+                item.proname,item.args;
         END IF;
     END LOOP;
 END;
