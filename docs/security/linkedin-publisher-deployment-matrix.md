@@ -19,7 +19,9 @@ Current environment **key names only** on `automacao-murici`: `DATABASE_URL`, `F
 
 Current scheduler environment key names: Google credentials and `PUBLISH_SECRET`. It does not yet have the LinkedIn worker DSN/login, token key, or API version.
 
-No dedicated OTP outbox worker service appears in the current Render workspace resource list. This is a material check because Android signup/login commits OTP delivery intents asynchronously; it does not send the email in the HTTP request.
+The following publisher/authentication keys are not present in the current web service's listed environment key names: `KAPPA_DEPLOYMENT_PROFILE`, `ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS`, `AUTH_ROUTES_ENABLED`, the three identity/OTP peppers, `IDENTITY_ENCRYPTION_KEY`, `OTP_DELIVERY_ENCRYPTION_KEY`, `TERMS_POLICY_VERSION`, `PRIVACY_NOTICE_VERSION`, `TRUSTED_PROXY_HOPS`, and `TRUSTED_PROXY_CIDRS`. `LINKEDIN_CUSTOMER_REDIRECT_URI` is intentionally optional because code supplies a canonical constant. No secret values were read.
+
+No dedicated OTP outbox worker service appears in the current Render workspace resource list. This is a material check because Android signup/login commits delivery intents asynchronously and does not send the email in the HTTP request. The OTP worker must be located in another system or deployed before the publisher profile can preserve signup/login.
 
 ## 2. HTTP API service — `automacao-murici`
 
@@ -32,6 +34,8 @@ Set `KAPPA_DEPLOYMENT_PROFILE=linkedin_publisher` only after the database, auth,
 | `KAPPA_DEPLOYMENT_PROFILE` | Exact value `linkedin_publisher`. Default `full` preserves the existing application. |
 | `FLASK_SECRET_KEY` | Flask session/signing key; keep secret and stable across deploys. |
 | `DATABASE_URL` | API database connection. Must use a dedicated, least-privilege web identity, not a superuser/owner connection. The exact identity/OTP privilege contract still needs a final live negative-privilege test. |
+
+**API database privilege finding:** the current HTTP identity and account lifecycle code still performs direct SQL (not only SECURITY DEFINER calls). Signup/login and session paths touch `app_users`, `user_identities`, `auth_sessions`, `tenant_memberships`, `tenants`, `otp_challenges`, `otp_request_limits`, and `otp_email_outbox`; account-deletion request/status paths touch `account_deletion_requests`, `account_deletion_steps`, `global_administrators`, and related user/session rows. The tenant LinkedIn endpoints use the dedicated `kappa_api_oauth_executor` capabilities. Therefore, membership in that executor alone is NOT sufficient for the complete HTTP API, and broad table-owner credentials are not an acceptable workaround. A separate API-role grant contract plus positive/negative integration tests is a hard release blocker. The current homologation role script creates `kappa_web_runtime_login` without memberships or direct grants; it is not ready to be used as the production `DATABASE_URL` identity.
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Customer-owned LinkedIn OAuth application credentials. |
 | `TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt LinkedIn tokens. Must be byte-for-byte identical in the API and LinkedIn worker, and independent from identity/outbox keys and peppers. |
 | `ANDROID_APP_LINK_SHA256_CERT_FINGERPRINTS` | SHA-256 signing certificate fingerprint(s), colon-delimited or contiguous hex; endpoint validates 64 hex characters. Include the certificate used by the APK being tested and the release certificate before release. |
