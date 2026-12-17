@@ -2014,7 +2014,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             thread.join(timeout=10)
         self.assertTrue(
             observed_lock_wait,
-            f"account deletion must wait for token-read dispatch intent; activity={activity}; finished={finished.is_set()}",
+            f"account deletion must wait for the durable dispatch-intent transaction; activity={activity}; finished={finished.is_set()}",
         )
         self.assertTrue(finished.is_set(), "account deletion status update did not finish after dispatch commit")
         self.assertFalse(thread_errors, f"account deletion update failed: {thread_errors}")
