@@ -26,8 +26,8 @@ CREATE TABLE public.linkedin_editorial_generation_reservations (
     total_tokens integer CHECK (total_tokens IS NULL OR total_tokens>=0),
     created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
     completed_at timestamptz,
-    FOREIGN KEY (tenant_id,user_id)
-        REFERENCES public.tenant_memberships(tenant_id,user_id) ON DELETE RESTRICT,
+    FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT,
+    FOREIGN KEY (user_id) REFERENCES public.app_users(id) ON DELETE RESTRICT,
     UNIQUE (tenant_id,client_request_id),
     CHECK (pg_catalog.date_trunc('month',month_start)::date=month_start),
     CHECK (
@@ -138,7 +138,7 @@ DECLARE
 BEGIN
     IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
        OR p_tenant_id IS NULL OR p_reservation_id IS NULL
-       OR p_status NOT IN ('completed','indeterminate')
+       OR p_status IS NULL OR p_status NOT IN ('completed','indeterminate')
        OR (p_model IS NOT NULL AND pg_catalog.length(p_model) NOT BETWEEN 1 AND 100)
        OR (p_input_tokens IS NOT NULL AND p_input_tokens<0)
        OR (p_output_tokens IS NOT NULL AND p_output_tokens<0)
