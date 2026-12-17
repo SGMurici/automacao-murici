@@ -1389,10 +1389,18 @@ def readiness():
             "missing_settings": missing,
             "features": {
                 "linkedin_oauth_configured": bool(LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET),
-                "tenant_linkedin_oauth_enabled": True,
+                "tenant_linkedin_oauth_enabled": os.environ.get(
+                    "LINKEDIN_OAUTH_CONNECTIONS_ENABLED", "false"
+                ).strip().lower() in {"1", "true", "yes", "on"},
                 "tenant_linkedin_publications_enabled": True,
-                "scheduled_dispatch_enabled": False,
-                "scheduled_dispatch_authorization_required": True,
+                "scheduled_dispatch_enabled": os.environ.get(
+                    "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED", "false"
+                ).strip().lower() in {"1", "true", "yes", "on"},
+                "scheduled_dispatch_authorization_required": False,
+                "scheduled_dispatch_release_approval_required": True,
+                "editorial_ai_generation_enabled": os.environ.get(
+                    "OPENAI_EDITORIAL_ENABLED", "false"
+                ).strip().lower() in {"1", "true", "yes", "on"},
                 "google_oauth_configured": False,
                 "gmail_monitor_configured": False,
                 "automatic_linkedin_analytics": False,
