@@ -514,7 +514,7 @@ def create_linkedin_publications_blueprint(
                 posts_per_week,
                 evidence_ids,
                 api_key=api_key,
-                model=os.environ.get("OPENAI_EDITORIAL_MODEL"),
+                model=os.environ.get("OPENAI_EDITORIAL_MODEL") or None,
                 opener=open_no_redirect,
             )
         except linkedin_editorial_ai.EditorialGenerationError as error:
