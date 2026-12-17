@@ -65,18 +65,17 @@ The adapter is now registered behind `POST /api/v1/linkedin/editorial/drafts`. T
 
 Runtime activation remains off by default with `OPENAI_EDITORIAL_ENABLED=false`. The default budget is four generation packages per tenant/month (configurable up to twelve). The budget ledger stores only request ID, consent version, status, model and token usage; it does not store prompt, evidence descriptions or draft text. A failed/ambiguous provider request consumes a reservation to prevent accidental duplicate billing.
 
-The Android client is not yet connected. It must display and require the following consent before sending a request:
+The Android client integration is implemented in the stacked Android PR #114. It displays and requires the following consent before sending a request:
 
 > Para gerar rascunhos, o KAPPA enviará à OpenAI o contexto profissional e os identificadores de evidência selecionados. Envie somente informações necessárias à publicação; não inclua documentos de identidade, conteúdo de e-mails, tokens ou dados sem relação com o post. O retorno será apenas um rascunho e exigirá sua revisão. O armazenamento de estado da resposta na aplicação do provedor fica desativado, mas retenção de dados para monitoramento de abuso pode ocorrer conforme a política do provedor.
 
 A resposta inclui `provider_application_state_storage=false` e `provider_abuse_monitoring_retention_may_apply=true`; não deve ser apresentada como retenção zero.
 
-Before endpoint integration:
-1. Connect the Android client to the route using a stable request UUID and the exact consent version; do not send full CVs, identity files or email bodies.
-2. Build the consent screen and revalidate each returned personal claim against the local Portfolio source before saving any draft.
-3. Add provider-mock and PostgreSQL CI validation on the exact branch HEAD; CI has not yet been observed for this stacked PR.
-4. Only after owner approval, configure the server-side API key and set `OPENAI_EDITORIAL_ENABLED=true` in an isolated pilot. Keep the monthly request limit at four initially.
-5. Evaluate quality manually against a small set of professional topics; do not add generated drafts directly to the publishing queue.
+Remaining activation gates:
+1. Validate the stacked Android PR #114 and this backend PR #83 together, including provider-mock and PostgreSQL CI on the exact HEADs. Backend CI has not yet been observed for this stacked PR; Android CI failed without exposing job logs, so neither result is conclusive.
+2. Review the consent wording and data minimization in the actual Android UI; the client sends selected evidence identifiers and labels/excerpts, not complete documents, CVs, identity files or email bodies.
+3. Only after explicit owner approval, configure the server-side API key and set `OPENAI_EDITORIAL_ENABLED=true` in an isolated pilot. Keep the monthly request limit at four initially.
+4. Evaluate quality manually against a small set of professional topics. Generated drafts remain drafts and must not enter the publishing queue without explicit human review and approval.
 
 ## References
 
