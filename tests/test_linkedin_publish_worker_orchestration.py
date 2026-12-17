@@ -46,6 +46,16 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
             "access_token_ciphertext": cipher.encrypt(b"opaque-token"),
             "token_expires_at": datetime.now(timezone.utc) + timedelta(hours=1),
         }
+        self.userinfo_patch = patch.object(
+            worker, "_get_linkedin_member_subject", return_value="member-123"
+        )
+        self.userinfo_mock = self.userinfo_patch.start()
+        self.addCleanup(self.userinfo_patch.stop)
+        self.dispatch_intent_patch = patch.object(
+            worker.capabilities, "mark_dispatch_intent", return_value=True
+        )
+        self.dispatch_intent_mock = self.dispatch_intent_patch.start()
+        self.addCleanup(self.dispatch_intent_patch.stop)
 
     def _base_patches(self):
         return [
@@ -296,6 +306,61 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         recover.assert_called_once()
         claim.assert_called_once()
 
+
+    def test_userinfo_preflight_and_dispatch_intent_precede_provider_post(self):
+        events = []
+        self.userinfo_mock.side_effect = lambda _token: events.append("userinfo") or "member-123"
+        self.dispatch_intent_mock.side_effect = (
+            lambda *_args: events.append("dispatch_intent") or True
+        )
+        patches = self._base_patches()
+        with patches[0], patches[1], patches[2], patches[5], patch.object(
+            worker, "_provider_publish",
+            side_effect=lambda *_args: (
+                events.append("post") or
+                ("urn:li:share:73", "https://www.linkedin.com/feed/update/urn:li:share:73")
+            ),
+        ):
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(events, ["userinfo", "dispatch_intent", "post"])
+
+    def test_userinfo_failure_retries_before_dispatch_intent_without_post(self):
+        self.userinfo_mock.side_effect = worker.RetryableLinkedInError(
+            "linkedin_userinfo_network_error", 60
+        )
+        patches = self._base_patches()
+        with patches[0], patches[1], patches[2], patches[3] as mark_uncertain, \
+             patches[4] as retry, patch.object(worker, "_provider_publish") as publish:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "retry_scheduled")
+        retry.assert_called_once_with(
+            unittest.mock.ANY, self.queue_id, self.lease,
+            "linkedin_userinfo_network_error", 60,
+        )
+        self.dispatch_intent_mock.assert_not_called()
+        mark_uncertain.assert_not_called()
+        publish.assert_not_called()
+
+    def test_rejected_dispatch_intent_blocks_provider_post(self):
+        self.dispatch_intent_mock.return_value = False
+        patches = self._base_patches()
+        with patches[0], patches[1], patches[2], patch.object(
+            worker.capabilities, "mark_reauthorization_required", return_value=True
+        ) as reauthorize, patch.object(worker, "_provider_publish") as publish:
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "reauthorization_required")
+        reauthorize.assert_called_once_with(unittest.mock.ANY, self.queue_id, self.lease)
+        publish.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
