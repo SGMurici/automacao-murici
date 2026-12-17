@@ -1,7 +1,8 @@
 -- Resolve the LinkedIn Person subject just-in-time without persisting the raw OIDC sub.
 -- Read the token and perform the idempotent UserInfo preflight before durable dispatch intent.
--- The final intent capability re-locks both queue and connection rows so revocation wins
--- whenever it commits before the POST authorization point.
+-- Token reads and final intent lock the owning account before the connection.
+-- Account deletion or revocation that commits before intent wins; after the durable
+-- intent commits, the provider POST is treated as an authorized in-flight action.
 
 CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication(
     p_queue_id bigint,p_lease_token uuid
