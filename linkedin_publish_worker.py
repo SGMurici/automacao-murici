@@ -489,7 +489,7 @@ def main(argv=None):
     ).strip().lower() in {"1", "true", "yes", "on"}
     if not automatic_publishing_enabled:
         raise RuntimeError(
-            "Scheduled LinkedIn publishing is disabled until explicitly authorized"
+            "Scheduled LinkedIn publishing is disabled; enable the rollout flag only after technical readiness checks"
         )
 
     token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
