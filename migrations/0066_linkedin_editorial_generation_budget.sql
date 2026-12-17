@@ -178,6 +178,7 @@ ALTER FUNCTION public.kappa_finalize_linkedin_editorial_generation_for_session(t
 REVOKE ALL ON public.linkedin_editorial_generation_monthly_budget,
               public.linkedin_editorial_generation_reservations
     FROM PUBLIC,kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
+GRANT SELECT (id) ON public.tenants TO kappa_oauth_capability_owner;
 GRANT SELECT,INSERT,UPDATE,DELETE
     ON public.linkedin_editorial_generation_monthly_budget,
        public.linkedin_editorial_generation_reservations
