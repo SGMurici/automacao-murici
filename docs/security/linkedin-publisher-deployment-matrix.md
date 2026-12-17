@@ -191,7 +191,7 @@ Recommended topology:
 - Keep scheduled dispatch disabled until the worker, OAuth flow, reconciliation and production configuration pass QA and the owner explicitly authorizes rollout. The LinkedIn platform-permission question for KAPPA's own scheduler is resolved; the native LinkedIn scheduler is not used. Reuse the existing Cron only after checking its current cost and whether its schedule can be safely shared; do not add a separate paid service without a cost decision.
 - Do not combine OTP SMTP credentials and LinkedIn publishing credentials in one worker process merely to save a Cron resource.
 
-This avoids a second web service and avoids adding a new OTP Cron if the existing scheduler resource can be safely repurposed. If OTP is already handled externally, the existing Cron can remain reserved for a future LinkedIn worker after the legal gate. Confirm the actual OTP delivery topology before accepting the schedule/cost change.
+This avoids a second web service and avoids adding a new OTP Cron if the existing scheduler resource can be safely repurposed. If OTP is already handled externally, the existing Cron can remain reserved for a future LinkedIn worker after technical QA and explicit rollout approval. Confirm the actual OTP delivery topology before accepting the schedule/cost change.
 
 ## 7. Database and release gates
 
@@ -219,7 +219,7 @@ No Render variables, services, schedules, deploys, Neon migrations, database rol
 A separate legal review surfaced a material issue that must be resolved before enabling the worker:
 
 - LinkedIn's official [API Terms of Use](https://developer.linkedin.com/legal), section 3.1(26), says developers must not use LinkedIn Content or APIs to automate posting on LinkedIn Services.
-- The official [Share on LinkedIn documentation](https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin) says `w_member_social` is required to create a post on behalf of an authenticated member. The official [Getting Access documentation](https://learn.microsoft.com/en-us/linkedin/shared/authentication/getting-access) also lists this as an open permission.
+- The official [Share on LinkedIn documentation](https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin) says `w_member_social` is required to create a post on behalf of an authenticated member. General API documentation describes access tiers and permission review; for this specific KAPPA-managed scheduler, the project owner has confirmed platform permission separately. Do not infer that the LinkedIn native scheduler is required.
 - Technical permission to create a member post does not, by itself, establish permission to schedule and publish posts automatically in the background. The API Terms state that a separate Vetted API Program agreement or signed partner agreement may apply and control in case of conflict.
 
 **Release decision:** treat scheduled/background auto-publishing as NOT AUTHORIZED until LinkedIn Developer Support or a signed agreement confirms in writing that this exact KAPPA use case is permitted. Do not provision/enable the worker or repurpose the Cron for LinkedIn dispatch before that gate is resolved. This is a compliance blocker, not merely a technical test.
@@ -274,7 +274,7 @@ Do not apply this change to an existing shared environment without a separate mi
 
 The scope reduction and SHA-256 pseudonymization minimize the data KAPPA receives, but pseudonymization is not automatically a legal basis for retention. LinkedIn API Terms section 4.1 prohibits storing Content or information expressed by Content, including hashed/transformed data, except where an express exception applies. Section 4.2 permits storage of Member Tokens and OAuth Access Tokens.
 
-Before any real OAuth connection, obtain written confirmation from LinkedIn that (1) the OIDC `sub` returned by UserInfo qualifies as a permitted Member Token, and (2) retaining a SHA-256-derived value of that identifier is within the section 4.2 exception. Until then, treat persistence of the hash as experimental and do not connect real accounts. This storage question is separate from section 3.1(26), which blocks automated posting absent written authorization or a controlling agreement.
+Before any real OAuth connection, obtain written confirmation from LinkedIn that (1) the OIDC `sub` returned by UserInfo qualifies as a permitted Member Token, and (2) retaining a SHA-256-derived value of that identifier is within the section 4.2 exception. Until then, treat persistence of the hash as experimental and do not connect real accounts. This storage question is separate from section 3.1(26), which is resolved for publication through KAPPA's own scheduler. That resolution does not establish whether retaining a SHA-256-derived OIDC subject is permitted.
 
 ### P0 implementation mismatch — do not enable the API worker
 
