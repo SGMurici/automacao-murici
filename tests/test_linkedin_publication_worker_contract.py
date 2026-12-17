@@ -71,6 +71,7 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
             "CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_dispatch_intent", 1
         )[1]
         self.assertIn("q.dispatch_intent_at IS NULL", read)
+        self.assertIn("ARRAY['openid','w_member_social']::text[]", read)
         self.assertNotIn("SET dispatch_intent_at", read)
         self.assertIn("FOR UPDATE OF c", read)
         self.assertIn("FOR UPDATE OF c", intent)
