@@ -86,7 +86,7 @@ Keep:
 - Android identity/session endpoints;
 - tenant-scoped LinkedIn OAuth and App Links;
 - tenant-scoped publication approvals, queue, status, and reconciliation APIs.
-- readiness explicitly reports `scheduled_dispatch_enabled=false` and `scheduled_dispatch_authorization_required=true` while the legal gate remains unresolved.
+- readiness explicitly reports `scheduled_dispatch_enabled=false` and `scheduled_dispatch_authorization_required=true` while technical QA and explicit owner release authorization remain pending. `scheduled_dispatch_platform_approval_required=false`: the project owner confirmed that LinkedIn permits publication through KAPPA's own scheduler; the native LinkedIn scheduler is not used.
 
 Disable (404 before handler execution):
 - Google/Drive and Gmail OAuth/triage;
@@ -98,7 +98,7 @@ The `linkedin_oauth_bp` remains registered for the customer-owned tenant-scoped 
 - `LINKEDIN_OAUTH_CONNECTIONS_ENABLED` defaults to `false`. Keep it unset/false until LinkedIn confirms in writing that the OIDC `sub` and its retained SHA-256 pseudonym are permitted under API Terms sections 4.1–4.2.
 - When disabled, OAuth start returns 403 before session/database access. A syntactically valid in-flight callback consumes its OAuth state without exchanging the provider code or storing a token.
 - Status and revocation remain available so an existing connection can still be inspected or removed.
-- This is independent of `LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED`, which separately gates scheduled/background dispatch and remains false pending written authorization under section 3.1(26).
+- This is independent of `LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED`, which gates scheduled/background dispatch and remains false pending technical QA and explicit rollout approval. This is an operational release gate, not an unresolved LinkedIn platform-permission gate.
 
 ## 3. LinkedIn publication worker
 
@@ -110,7 +110,7 @@ The worker is a separate process; it must not share the API's database login.
 | `LINKEDIN_WORKER_EXPECTED_LOGIN` | Must equal the actual PostgreSQL `session_user`, recommended role name `kappa_linkedin_publish_worker_runtime_login`. |
 | `TOKEN_ENCRYPTION_KEY` | Exact same key value as the API service. |
 | `LINKEDIN_API_VERSION` | Required in publishing mode; format `YYYYMM`. Candidate version from the current API-version review: `202611`; confirm active support before activation. |
-| `LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED` | Must remain unset/false while LinkedIn's terms gate is unresolved. The worker refuses `--once` and continuous publishing unless explicitly set true after written authorization and a separate release approval. `--check` remains available without this flag. |
+| `LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED` | Must remain unset/false until technical QA, deployment readiness and explicit owner release approval. The worker refuses `--once` and continuous publishing unless explicitly set true. This is not blocked by the LinkedIn native scheduler or a CNPJ requirement. `--check` remains available without this flag. |
 | `LOG_LEVEL` | Optional operational logging level. Never log DSNs, OAuth tokens, or decrypted payloads. |
 
 The runtime LOGIN must be non-admin, `NOINHERIT`, and have exactly one direct membership in `kappa_linkedin_publish_worker_executor` with `INHERIT FALSE`, `SET TRUE`, `ADMIN FALSE`. It must not own objects, have other memberships, or receive direct table/sequence/function grants. The worker validates this contract on every connection before touching the queue.
@@ -188,7 +188,7 @@ Recommended topology:
 - The existing scheduler Cron cannot continue calling `/scheduler/run` once the publisher profile is enabled.
 - If OTP is not handled externally, repurpose that existing Cron for `python otp_email_outbox_worker.py --once` every minute. Run `--check` first after setting the dedicated OTP DB URL, outbox key, and SMTP variables.
 - Keep OTP SMTP credentials and the OTP database identity isolated from the LinkedIn worker.
-- Keep LinkedIn scheduled publishing disabled until LinkedIn's written terms authorization is obtained. After that legal gate, either create a separate LinkedIn worker Cron (minimum approximately $1/month) or reassess the existing Cron only if OTP delivery has moved elsewhere.
+- Keep scheduled dispatch disabled until the worker, OAuth flow, reconciliation and production configuration pass QA and the owner explicitly authorizes rollout. The LinkedIn platform-permission question for KAPPA's own scheduler is resolved; the native LinkedIn scheduler is not used. Reuse the existing Cron only after checking its current cost and whether its schedule can be safely shared; do not add a separate paid service without a cost decision.
 - Do not combine OTP SMTP credentials and LinkedIn publishing credentials in one worker process merely to save a Cron resource.
 
 This avoids a second web service and avoids adding a new OTP Cron if the existing scheduler resource can be safely repurposed. If OTP is already handled externally, the existing Cron can remain reserved for a future LinkedIn worker after the legal gate. Confirm the actual OTP delivery topology before accepting the schedule/cost change.
@@ -258,7 +258,7 @@ The publisher profile now includes generic consent compatibility migrations `002
 - LinkedIn OAuth start now requires the latest server-recorded `linkedin-publish` decision to be affirmative for the authenticated user and active tenant. A local-only checkbox cannot bypass this backend gate.
 - CI clean-bootstrap coverage verifies acknowledgement support, append-only trigger, idempotent replay, cross-tenant denial, ordering, and revocation behavior.
 
-The Android LinkedIn consent copy now enumerates the minimal scopes and explains that KAPPA receives the OIDC subject only long enough to derive a one-way SHA-256 pseudonym, persists that hash instead of the raw subject, displays a generic connection label, and does not request profile/email data. It explains encrypted token retention and revocation/deletion paths, and explicitly says that this version does not dispatch LinkedIn publications.
+The Android LinkedIn consent copy enumerates the minimal scopes and explains that KAPPA receives the OIDC subject only long enough to derive a one-way SHA-256 pseudonym, persists that hash instead of the raw subject, displays a generic connection label, and does not request profile/email data. It explains encrypted token retention and revocation/deletion paths. The publishing UI uses KAPPA's own scheduler, not LinkedIn's native scheduler; actual dispatch remains off until backend QA and worker activation. The AI creation card separately requests explicit consent before sending only selected evidence excerpts to OpenAI.
 
 
 ## 11. Data minimization — profile and email scopes removed
@@ -282,7 +282,7 @@ The callback currently stores SHA-256(OIDC `sub`) in `external_account_id`, but 
 
 Before any worker activation, choose and validate one of these designs:
 1. Store the raw OIDC `sub` only if LinkedIn confirms in writing that it qualifies as a storable Member Token under §4.2; then use it as the Person URN suffix.
-2. Persist no provider identifier and add a lease-bound, read-only UserInfo preflight before the durable dispatch-intent boundary; only after a successful preflight should the worker revalidate the connection and mark dispatch intent.
+2. The worker now performs a lease-bound, read-only UserInfo preflight, revalidates the connection, and marks durable dispatch intent before the provider POST. It persists only a one-way SHA-256 pseudonym of the OIDC subject, not the raw subject. Account deletion and revocation serialize with token release and dispatch intent; this is covered by PostgreSQL concurrency tests.
 3. Prefer the no-API manual-share fallback for the initial release; it does not require an OAuth subject or LinkedIn token.
 
 The API OAuth and automatic-publishing flags remain default false. Do not treat the green PostgreSQL CI as proof of a successful live LinkedIn publication contract.
