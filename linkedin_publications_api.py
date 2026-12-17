@@ -562,7 +562,8 @@ def create_linkedin_publications_blueprint(
             "automatically_approved": False,
             "automatically_scheduled": False,
             "automatically_published": False,
-            "provider_application_storage": False,
+            "provider_application_state_storage": False,
+            "provider_abuse_monitoring_retention_may_apply": True,
             "evidence_validation": "IDs recebidos do app; o Android deve revalidar cada afirmação contra a fonte local antes de salvar.",
             "ai_processing_consent_version": consent_version,
         })
