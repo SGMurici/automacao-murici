@@ -161,7 +161,7 @@ def _fernet():
 
 
 def _linkedin_oauth_connections_enabled():
-    """Real LinkedIn account connections stay disabled until legal retention approval."""
+    """Keep OAuth off by default until controlled technical rollout and consent checks."""
     return os.environ.get(
         "LINKEDIN_OAUTH_CONNECTIONS_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
@@ -265,7 +265,7 @@ def _introspect_and_validate(access_token, client_id, client_secret):
 @linkedin_oauth_bp.post("/api/v1/linkedin/oauth/start")
 def linkedin_oauth_start():
     if not _linkedin_oauth_connections_enabled():
-        return _error("A conexão OAuth LinkedIn está desabilitada nesta versão.", 403)
+        return _error("A conexão OAuth LinkedIn está desabilitada nesta implantação.", 403)
     raw_token, tenant_id = _bearer_and_tenant()
     if not raw_token:
         return _error("Autenticação Bearer e tenant ativo são obrigatórios.", 401)
@@ -331,7 +331,7 @@ def linkedin_oauth_callback():
                 conn.commit()
             if not state_consumed:
                 return _error("Estado OAuth expirado, consumido ou inválido.", 403)
-            return _error("A conexão OAuth LinkedIn está desabilitada nesta versão.", 403)
+            return _error("A conexão OAuth LinkedIn está desabilitada nesta implantação.", 403)
         except Exception:
             return _error("Não foi possível encerrar a tentativa OAuth com segurança.", 502)
     if request.args.get("error"):
