@@ -902,6 +902,41 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
 
 
 
+    def test_editorial_generation_budget_tables_are_capability_only(self):
+        for table in (
+            "linkedin_editorial_generation_monthly_budget",
+            "linkedin_editorial_generation_reservations",
+        ):
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                allowed = self.conn.execute(
+                    "SELECT has_table_privilege(%s,%s,%s)",
+                    (self.executor, f"{self.schema}.{table}", privilege),
+                ).fetchone()[0]
+                self.assertFalse(allowed, f"API executor unexpectedly has {privilege} on {table}")
+
+        for name, signature in (
+            ("kappa_reserve_linkedin_editorial_generation_for_session", "text,uuid,uuid,integer,integer,text"),
+            ("kappa_finalize_linkedin_editorial_generation_for_session", "text,uuid,uuid,text,text,integer,integer,integer"),
+        ):
+            function_name = f"{self.schema}.{name}({signature})"
+            self.assertTrue(self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (self.executor,function_name),
+            ).fetchone()[0])
+            self.assertFalse(self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",
+                (self.worker,function_name),
+            ).fetchone()[0])
+            security = self.conn.execute("""
+                SELECT pg_catalog.pg_get_userbyid(p.proowner),p.prosecdef,
+                       COALESCE(p.proconfig,ARRAY[]::text[])
+                  FROM pg_catalog.pg_proc p
+                 WHERE p.oid=%s::regprocedure
+            """,(function_name,)).fetchone()
+            self.assertEqual(security[0],self.owner)
+            self.assertTrue(security[1])
+            self.assertIn("search_path=pg_catalog",security[2])
+
     def _editorial_payload(self, request_id=None):
         return {
             "client_request_id": request_id or str(uuid.uuid4()),
