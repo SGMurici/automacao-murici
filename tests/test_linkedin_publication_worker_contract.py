@@ -7,6 +7,7 @@ MIGRATION = (ROOT / "migrations" / "0051_linkedin_tenant_publication_worker.sql"
 WORKER = (ROOT / "linkedin_publish_worker.py").read_text(encoding="utf-8")
 RECOVERY_MIGRATION = (ROOT / "migrations" / "0055_linkedin_pre_dispatch_lease_recovery.sql").read_text(encoding="utf-8")
 UNCERTAIN_INTENT_MIGRATION = (ROOT / "migrations" / "0056_linkedin_uncertain_requires_dispatch_intent.sql").read_text(encoding="utf-8")
+PREFLIGHT_MIGRATION = (ROOT / "migrations" / "0065_linkedin_userinfo_preflight_before_dispatch_intent.sql").read_text(encoding="utf-8")
 
 
 class LinkedInPublicationWorkerContractTests(unittest.TestCase):
@@ -59,6 +60,29 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
     def test_uncertain_quarantine_requires_durable_dispatch_intent(self):
         self.assertIn("q.dispatch_intent_at IS NOT NULL", UNCERTAIN_INTENT_MIGRATION)
         self.assertIn("test_uncertain_capability_refuses_pre_dispatch_lease_and_accepts_dispatch_intent", (ROOT / "tests" / "test_linkedin_session_bound_oauth_postgres.py").read_text(encoding="utf-8"))
+
+    def test_userinfo_preflight_is_separate_from_durable_dispatch_intent(self):
+        read = PREFLIGHT_MIGRATION.split(
+            "CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication", 1
+        )[1].split(
+            "CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_dispatch_intent", 1
+        )[0]
+        intent = PREFLIGHT_MIGRATION.split(
+            "CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_publication_dispatch_intent", 1
+        )[1]
+        self.assertIn("q.dispatch_intent_at IS NULL", read)
+        self.assertIn("ARRAY['openid','w_member_social']::text[]", read)
+        self.assertNotIn("SET dispatch_intent_at", read)
+        self.assertIn("FOR UPDATE OF c", read)
+        self.assertIn("FOR UPDATE OF c", intent)
+        self.assertIn("SET dispatch_intent_at=pg_catalog.clock_timestamp()", intent)
+        self.assertIn("TO kappa_linkedin_publish_worker_executor", PREFLIGHT_MIGRATION)
+        self.assertIn("FROM PUBLIC,kappa_api_oauth_executor", PREFLIGHT_MIGRATION)
+
+        process = WORKER.split("def process_one(", 1)[1].split("def run_forever(", 1)[0]
+        self.assertLess(process.index("_get_linkedin_member_subject"), process.index("capabilities.mark_dispatch_intent"))
+        self.assertLess(process.index("capabilities.mark_dispatch_intent"), process.index("_provider_publish"))
+        self.assertNotIn('token_data["external_account_id"]', process)
 
     def test_worker_never_uses_legacy_global_credential_or_retries_ambiguous_post(self):
         self.assertNotIn("PUBLISH_SECRET", WORKER)

@@ -1,4 +1,5 @@
 import io
+import json
 import urllib.error
 import unittest
 from contextlib import nullcontext
@@ -19,6 +20,23 @@ class _FakeResponse:
 
     def read(self):
         return b"{}"
+
+
+class _FakeUserInfoResponse:
+    status = 200
+    headers = {}
+
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self, limit=-1):
+        return self.body if limit < 0 else self.body[:limit]
 
 
 class LinkedInPublishWorkerProviderTests(unittest.TestCase):
@@ -112,16 +130,74 @@ class LinkedInPublishWorkerProviderTests(unittest.TestCase):
         with patch("linkedin_publish_worker.open_no_redirect") as urlopen:
             with self.assertRaises(worker.PermanentLinkedInError):
                 worker._provider_publish("token", "member with spaces", "Approved publication text", "202608")
-            with self.assertRaisesRegex(
-                worker.PermanentLinkedInError,
-                "linkedin_member_subject_pseudonym_not_valid_person_id",
-            ):
-                worker._provider_publish(
-                    "token", "a" * 64, "Approved publication text", "202608"
-                )
             with self.assertRaises(worker.PermanentLinkedInError):
                 worker._provider_publish("token", "member-123", "short", "202608")
         urlopen.assert_not_called()
+
+    @patch("linkedin_publish_worker.open_no_redirect", return_value=_FakeUserInfoResponse(b'{"sub":"member-123"}'))
+    def test_userinfo_returns_provider_subject_without_persisting_or_logging_it(self, urlopen):
+        subject = worker._get_linkedin_member_subject("opaque-access-token")
+        self.assertEqual(subject, "member-123")
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.full_url, worker.USERINFO_URL)
+        self.assertEqual(request.get_header("Authorization"), "Bearer opaque-access-token")
+
+    @patch("linkedin_publish_worker.open_no_redirect")
+    def test_userinfo_unauthorized_requires_reauthorization(self, urlopen):
+        urlopen.side_effect = urllib.error.HTTPError(
+            worker.USERINFO_URL, 401, "unauthorized", {}, io.BytesIO(b"private body")
+        )
+        with self.assertRaises(worker.ReauthorizationRequired) as raised:
+            worker._get_linkedin_member_subject("token")
+        self.assertNotIn("private body", str(raised.exception))
+
+    @patch("linkedin_publish_worker.open_no_redirect")
+    def test_userinfo_rate_limit_is_retryable(self, urlopen):
+        urlopen.side_effect = urllib.error.HTTPError(
+            worker.USERINFO_URL, 429, "rate limited",
+            {"Retry-After": "45"}, io.BytesIO(b"private body")
+        )
+        with self.assertRaises(worker.RetryableLinkedInError) as raised:
+            worker._get_linkedin_member_subject("token")
+        self.assertEqual(raised.exception.code, "linkedin_userinfo_rate_limited")
+        self.assertEqual(raised.exception.delay_seconds, 45)
+        self.assertNotIn("private body", str(raised.exception))
+
+    @patch("linkedin_publish_worker.open_no_redirect")
+    def test_userinfo_server_error_is_retryable_before_dispatch(self, urlopen):
+        urlopen.side_effect = urllib.error.HTTPError(
+            worker.USERINFO_URL, 503, "unavailable", {}, io.BytesIO(b"private body")
+        )
+        with self.assertRaises(worker.RetryableLinkedInError) as raised:
+            worker._get_linkedin_member_subject("token")
+        self.assertEqual(raised.exception.code, "linkedin_userinfo_temporarily_unavailable")
+
+    @patch("linkedin_publish_worker.open_no_redirect")
+    def test_userinfo_network_timeout_is_retryable(self, urlopen):
+        urlopen.side_effect = TimeoutError("socket timed out")
+        with self.assertRaises(worker.RetryableLinkedInError) as raised:
+            worker._get_linkedin_member_subject("token")
+        self.assertEqual(raised.exception.code, "linkedin_userinfo_network_error")
+
+    @patch("linkedin_publish_worker.open_no_redirect", return_value=_FakeUserInfoResponse(b'{"sub":"bad subject"}'))
+    def test_userinfo_rejects_malformed_subject(self, _urlopen):
+        with self.assertRaisesRegex(worker.PermanentLinkedInError, "linkedin_userinfo_subject_invalid"):
+            worker._get_linkedin_member_subject("token")
+
+    @patch("linkedin_publish_worker.open_no_redirect", return_value=_FakeUserInfoResponse(b'{"sub":"member-123"}'))
+    def test_userinfo_rejects_oversized_response(self, _urlopen):
+        response = _FakeUserInfoResponse(b'{"sub":"member-123"}' + b"x" * worker.MAX_USERINFO_RESPONSE_BYTES)
+        with patch("linkedin_publish_worker.open_no_redirect", return_value=response):
+            with self.assertRaisesRegex(worker.PermanentLinkedInError, "linkedin_userinfo_response_too_large"):
+                worker._get_linkedin_member_subject("token")
+
+    @patch("linkedin_publish_worker.open_no_redirect", return_value=_FakeResponse())
+    def test_hex_shaped_provider_subject_is_not_mistaken_for_stored_pseudonym(self, urlopen):
+        subject = "a" * 64
+        worker._provider_publish("token", subject, "Approved publication text", "202608")
+        payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(payload["author"], f"urn:li:person:{subject}")
 
 
 if __name__ == "__main__":
@@ -170,7 +246,7 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
             "LINKEDIN_API_VERSION": "202608",
         }, clear=True), patch.object(worker, "_worker_connection_factory") as connection_factory, \
              patch.object(worker, "run_once") as run_once, patch.object(worker, "run_forever") as run_forever:
-            with self.assertRaisesRegex(RuntimeError, "disabled until explicitly authorized"):
+            with self.assertRaisesRegex(RuntimeError, "enable the rollout flag only after technical readiness checks"):
                 worker.main(["--once"])
 
         connection_factory.assert_not_called()

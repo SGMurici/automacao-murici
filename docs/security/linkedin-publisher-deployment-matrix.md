@@ -1,6 +1,8 @@
 # LinkedIn Publisher — deployment and operations matrix
 
 **Status:** implementation-ready for isolated homologation; NOT approved for production deployment.  
+
+**Product decision (16/12/2026):** The owner confirms that LinkedIn permits publication through KAPPA's own scheduler. The product does not depend on LinkedIn's native scheduled-post feature. Older references that treat LinkedIn permission for the KAPPA-managed scheduler as unresolved are superseded. Runtime flags remain default-off only as operational release safeguards pending technical QA, consent checks and an explicit deployment decision.  
 **Code reference:** Draft PR #73, branch `feat/linkedin-publisher-clean-bootstrap-2026-12-13`.  
 **Validated HEAD:** `e0d2278b14180e65a67da8560b99ef903dbd8588`.  
 **CI:** run #1973 SUCCESS — 654 tests on PostgreSQL 16 and 654 on PostgreSQL 18.7.

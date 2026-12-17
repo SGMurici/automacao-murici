@@ -51,6 +51,13 @@ def read_token(conn, queue_id, lease_token):
     }
 
 
+def mark_dispatch_intent(conn, queue_id, lease_token):
+    return bool(conn.execute(
+        "SELECT public.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)",
+        (queue_id, lease_token),
+    ).fetchone()[0])
+
+
 def finalize_success(conn, queue_id, lease_token, post_id, post_url):
     return bool(conn.execute(
         "SELECT public.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)",

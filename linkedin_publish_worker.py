@@ -27,6 +27,8 @@ from linkedin_http import open_no_redirect
 
 logger = logging.getLogger("kappa.linkedin.publisher")
 PUBLISH_URL = "https://api.linkedin.com/rest/posts"
+USERINFO_URL = "https://api.linkedin.com/v2/userinfo"
+MAX_USERINFO_RESPONSE_BYTES = 16 * 1024
 APPROVED_SCOPES = frozenset({"openid", "w_member_social"})
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 5
@@ -77,21 +79,83 @@ def _decrypt_access_token(ciphertext, cipher):
     return token
 
 
-def _provider_publish(access_token, external_account_id, content, api_version):
+def _get_linkedin_member_subject(access_token):
+    """Resolve the provider Person subject in memory; never persist or log it."""
+    if not isinstance(access_token, str) or not access_token or len(access_token) > 4096:
+        raise PermanentLinkedInError("linkedin_access_token_invalid")
+
+    req = urllib.request.Request(
+        USERINFO_URL,
+        headers={
+            "Authorization": "Bearer " + access_token,
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with open_no_redirect(req, timeout=15) as response:
+            status = getattr(response, "status", 200)
+            if status in (401, 403):
+                raise ReauthorizationRequired("linkedin_userinfo_authorization_rejected")
+            if status == 429:
+                retry_after = response.headers.get("Retry-After")
+                try:
+                    delay = int(retry_after) if retry_after else 60
+                except (TypeError, ValueError):
+                    delay = 60
+                raise RetryableLinkedInError("linkedin_userinfo_rate_limited", delay)
+            if status == 408 or status >= 500:
+                raise RetryableLinkedInError("linkedin_userinfo_temporarily_unavailable", 60)
+            if status != 200:
+                raise PermanentLinkedInError("linkedin_userinfo_request_rejected")
+            raw = response.read(MAX_USERINFO_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise ReauthorizationRequired("linkedin_userinfo_authorization_rejected") from None
+        if error.code == 429:
+            retry_after = error.headers.get("Retry-After") if error.headers else None
+            try:
+                delay = int(retry_after) if retry_after else 60
+            except (TypeError, ValueError):
+                delay = 60
+            raise RetryableLinkedInError("linkedin_userinfo_rate_limited", delay) from None
+        if error.code == 408 or error.code >= 500:
+            raise RetryableLinkedInError("linkedin_userinfo_temporarily_unavailable", 60) from None
+        raise PermanentLinkedInError("linkedin_userinfo_request_rejected") from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        # UserInfo is an idempotent GET and runs before durable dispatch intent.
+        raise RetryableLinkedInError("linkedin_userinfo_network_error", 60) from None
+
+    if len(raw) > MAX_USERINFO_RESPONSE_BYTES:
+        raise PermanentLinkedInError("linkedin_userinfo_response_too_large")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise PermanentLinkedInError("linkedin_userinfo_response_invalid") from None
+    subject = payload.get("sub") if isinstance(payload, dict) else None
     if (
-        not isinstance(external_account_id, str)
-        or not external_account_id
-        or len(external_account_id) > 255
-        or any(ch.isspace() for ch in external_account_id)
+        not isinstance(subject, str)
+        or not subject.strip()
+        or len(subject) > 255
+        or any(ch.isspace() for ch in subject)
+    ):
+        raise PermanentLinkedInError("linkedin_userinfo_subject_invalid")
+    return subject.strip()
+
+
+def _provider_publish(access_token, member_subject, content, api_version):
+    if (
+        not isinstance(member_subject, str)
+        or not member_subject
+        or len(member_subject) > 255
+        or any(ch.isspace() for ch in member_subject)
     ):
         raise PermanentLinkedInError("linkedin_member_subject_invalid")
-    if re.fullmatch(r"[0-9a-f]{64}", external_account_id):
-        raise PermanentLinkedInError("linkedin_member_subject_pseudonym_not_valid_person_id")
     if not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
         raise PermanentLinkedInError("approved_text_payload_invalid")
 
     payload = {
-        "author": f"urn:li:person:{external_account_id}",
+        "author": f"urn:li:person:{member_subject}",
         "commentary": content,
         "visibility": "PUBLIC",
         "distribution": {
@@ -222,8 +286,18 @@ def process_one(connection_factory, *, token_encryption_key, linkedin_api_versio
             return {"status": "reauthorization_required", "queue_id": queue_id}
 
         access_token = _decrypt_access_token(token_data["access_token_ciphertext"], cipher)
+        member_subject = _get_linkedin_member_subject(access_token)
+
+        # UserInfo is a read-only preflight. Only after it succeeds do we
+        # serialize dispatch intent against concurrent OAuth revocation.
+        with connection_factory() as conn:
+            dispatch_intent = capabilities.mark_dispatch_intent(conn, queue_id, lease)
+            conn.commit()
+        if not dispatch_intent:
+            raise ReauthorizationRequired("linkedin_dispatch_intent_rejected")
+
         post_id, post_url = _provider_publish(
-            access_token, token_data["external_account_id"], delivery["content"], api_version
+            access_token, member_subject, delivery["content"], api_version
         )
 
         with connection_factory() as conn:
@@ -415,7 +489,7 @@ def main(argv=None):
     ).strip().lower() in {"1", "true", "yes", "on"}
     if not automatic_publishing_enabled:
         raise RuntimeError(
-            "Scheduled LinkedIn publishing is disabled until explicitly authorized"
+            "Scheduled LinkedIn publishing is disabled; enable the rollout flag only after technical readiness checks"
         )
 
     token_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
