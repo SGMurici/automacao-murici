@@ -99,14 +99,14 @@ BEGIN
         RETURN;
     END IF;
 
-    INSERT INTO public.linkedin_editorial_generation_monthly_budget(
+    INSERT INTO public.linkedin_editorial_generation_monthly_budget AS budget(
         tenant_id,month_start,request_count
     ) VALUES (v_tenant_id,v_month_start,1)
     ON CONFLICT (tenant_id,month_start)
     DO UPDATE SET
-        request_count=public.linkedin_editorial_generation_monthly_budget.request_count+1,
+        request_count=budget.request_count+1,
         updated_at=pg_catalog.now()
-    WHERE public.linkedin_editorial_generation_monthly_budget.request_count<p_monthly_limit
+    WHERE budget.request_count<p_monthly_limit
     RETURNING request_count INTO v_request_count;
 
     IF v_request_count IS NULL THEN
