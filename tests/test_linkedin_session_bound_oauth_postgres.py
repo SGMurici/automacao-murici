@@ -1216,6 +1216,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertEqual(token[0],connection_id)
         self.assertEqual(token[5],b"ciphertext")
+        intent=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertTrue(intent[0])
         finalized=self._as_worker(
             sql.SQL("SELECT {}.kappa_finalize_linkedin_publication_success(%s,%s,%s,%s)").format(s),
             (queue_id,lease,"urn:li:share:123","https://www.linkedin.com/feed/update/urn:li:share:123"),
@@ -1318,6 +1323,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertIsNotNone(token)
         self.assertEqual(token[5],b"ciphertext")
+        intent=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertTrue(intent[0])
         intent_at = self.conn.execute(sql.SQL(
             "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(queue_id,)).fetchone()[0]
@@ -1413,6 +1423,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertIsNotNone(token)
         self.assertEqual(token[5],b"ciphertext")
+        intent=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (claimed[0],lease),
+        )
+        self.assertTrue(intent[0])
         intent_at = self.conn.execute(sql.SQL(
             "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(claimed[0],)).fetchone()[0]
@@ -1700,6 +1715,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,lease),
         )
         self.assertIsNotNone(token)
+        intent=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertTrue(intent[0])
         self.conn.commit()
         self.conn.execute(sql.SQL("""
             UPDATE {}.linkedin_publish_queue
@@ -1944,6 +1964,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             (queue_id,lease),
         )
         self.assertIsNotNone(token)
+        intent=self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertTrue(intent[0])
 
         started=threading.Event()
         finished=threading.Event()
