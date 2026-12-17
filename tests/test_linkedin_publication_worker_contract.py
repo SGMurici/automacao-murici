@@ -72,8 +72,8 @@ class LinkedInPublicationWorkerContractTests(unittest.TestCase):
         )[1]
         self.assertIn("q.dispatch_intent_at IS NULL", read)
         self.assertNotIn("SET dispatch_intent_at", read)
-        self.assertIn("FOR UPDATE OF q,c", read)
-        self.assertIn("FOR UPDATE OF q,c", intent)
+        self.assertIn("FOR UPDATE OF c", read)
+        self.assertIn("FOR UPDATE OF c", intent)
         self.assertIn("SET dispatch_intent_at=pg_catalog.clock_timestamp()", intent)
         self.assertIn("TO kappa_linkedin_publish_worker_executor", PREFLIGHT_MIGRATION)
         self.assertIn("FROM PUBLIC,kappa_api_oauth_executor", PREFLIGHT_MIGRATION)
