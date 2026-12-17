@@ -6,6 +6,7 @@ from threading import Barrier, Event
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 from pathlib import Path
 
 import psycopg
@@ -900,6 +901,177 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code,400)
 
 
+
+    def _editorial_payload(self, request_id=None):
+        return {
+            "client_request_id": request_id or str(uuid.uuid4()),
+            "prompt": "Crie conteúdo educativo com base no contexto profissional selecionado.",
+            "posts_per_week": 2,
+            "evidence_ids": ["certificate-excel-001"],
+            "ai_processing_consent": True,
+            "ai_processing_consent_version": "linkedin-editorial-openai-2026-12-16",
+        }
+
+    def test_editorial_generation_requires_feature_flag_and_explicit_consent(self):
+        payload = self._editorial_payload()
+        with patch.dict(os.environ, {
+            "OPENAI_EDITORIAL_ENABLED": "false",
+            "OPENAI_API_KEY": "test-key",
+        }, clear=False):
+            disabled = self.client.post(
+                "/api/v1/linkedin/editorial/drafts", json=payload, headers=self.headers
+            )
+        self.assertEqual(disabled.status_code, 503)
+
+        payload["ai_processing_consent"] = False
+        with patch.dict(os.environ, {
+            "OPENAI_EDITORIAL_ENABLED": "true",
+            "OPENAI_API_KEY": "test-key",
+        }, clear=False):
+            no_consent = self.client.post(
+                "/api/v1/linkedin/editorial/drafts", json=payload, headers=self.headers
+            )
+        self.assertEqual(no_consent.status_code, 400)
+        self.assertEqual(
+            self.conn.execute("SELECT count(*) FROM linkedin_editorial_generation_reservations").fetchone()[0],
+            0,
+        )
+
+    def test_editorial_generation_is_budgeted_idempotent_and_returns_review_only_drafts(self):
+        payload = self._editorial_payload()
+        generated = {
+            "model": "gpt-6-luna",
+            "drafts": [
+                {
+                    "sequence": 1,
+                    "topic": "Gestão de estoques",
+                    "hook": "O estoque também revela decisões de gestão.",
+                    "body": "Conteúdo educativo sobre acuracidade de estoque.",
+                    "image_prompt": "Armazém organizado, sem texto legível.",
+                    "personal_claims": [],
+                    "editorial_status": "Rascunho",
+                },
+                {
+                    "sequence": 2,
+                    "topic": "Indicadores logísticos",
+                    "hook": "Um indicador só é útil quando orienta uma decisão.",
+                    "body": "Conteúdo educativo sobre indicadores de distribuição.",
+                    "image_prompt": "Painel logístico conceitual, sem texto legível.",
+                    "personal_claims": [],
+                    "editorial_status": "Rascunho",
+                },
+            ],
+            "usage": {"input_tokens": 1000, "output_tokens": 800, "total_tokens": 1800},
+            "provider_response_id": "must-not-be-returned",
+            "stored_by_provider": False,
+        }
+        with patch.dict(os.environ, {
+            "OPENAI_EDITORIAL_ENABLED": "true",
+            "OPENAI_API_KEY": "test-key",
+            "OPENAI_EDITORIAL_MODEL": "gpt-6-luna",
+            "OPENAI_EDITORIAL_MONTHLY_REQUEST_LIMIT": "1",
+        }, clear=False), patch.object(
+            publications_api.linkedin_editorial_ai, "generate_weekly_drafts", return_value=generated
+        ) as generate:
+            first = self.client.post(
+                "/api/v1/linkedin/editorial/drafts", json=payload, headers=self.headers
+            )
+            duplicate = self.client.post(
+                "/api/v1/linkedin/editorial/drafts", json=payload, headers=self.headers
+            )
+            second_payload = self._editorial_payload()
+            second = self.client.post(
+                "/api/v1/linkedin/editorial/drafts", json=second_payload, headers=self.headers
+            )
+
+        self.assertEqual(first.status_code, 200)
+        response_body = first.get_json()
+        self.assertTrue(response_body["requires_human_review"])
+        self.assertFalse(response_body["automatically_approved"])
+        self.assertFalse(response_body["automatically_scheduled"])
+        self.assertFalse(response_body["automatically_published"])
+        self.assertEqual(response_body["editorial_status"], "Rascunho")
+        self.assertNotIn("provider_response_id", response_body)
+        self.assertEqual(len(response_body["drafts"]), 2)
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(second.status_code, 429)
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(generate.call_args.args[0], payload["prompt"])
+        self.assertEqual(generate.call_args.args[1], 2)
+        self.assertEqual(generate.call_args.args[2], ["certificate-excel-001"])
+
+        self.conn.commit()
+        reservation = self.conn.execute(
+            "SELECT status,consent_version,model,input_tokens,output_tokens,total_tokens "
+            "FROM linkedin_editorial_generation_reservations WHERE client_request_id=%s",
+            (payload["client_request_id"],),
+        ).fetchone()
+        self.assertEqual(
+            reservation,
+            ("completed","linkedin-editorial-openai-2026-12-16","gpt-6-luna",1000,800,1800),
+        )
+        self.assertEqual(
+            self.conn.execute("SELECT request_count FROM linkedin_editorial_generation_monthly_budget").fetchone()[0],
+            1,
+        )
+        columns = {
+            row[0] for row in self.conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema=current_schema() AND table_name='linkedin_editorial_generation_reservations'"
+            ).fetchall()
+        }
+        self.assertNotIn("prompt", columns)
+        self.assertNotIn("drafts", columns)
+        self.assertNotIn("content", columns)
+
+    def test_editorial_provider_error_marks_reservation_indeterminate(self):
+        payload = self._editorial_payload()
+        with patch.dict(os.environ, {
+            "OPENAI_EDITORIAL_ENABLED": "true",
+            "OPENAI_API_KEY": "test-key",
+            "OPENAI_EDITORIAL_MONTHLY_REQUEST_LIMIT": "1",
+        }, clear=False), patch.object(
+            publications_api.linkedin_editorial_ai,
+            "generate_weekly_drafts",
+            side_effect=publications_api.linkedin_editorial_ai.EditorialGenerationError(
+                "O provedor de geração está temporariamente indisponível."
+            ),
+        ):
+            response = self.client.post(
+                "/api/v1/linkedin/editorial/drafts", json=payload, headers=self.headers
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertTrue(response.get_json()["quota_consumed"])
+        self.conn.commit()
+        state = self.conn.execute(
+            "SELECT status,input_tokens,output_tokens,total_tokens "
+            "FROM linkedin_editorial_generation_reservations WHERE client_request_id=%s",
+            (payload["client_request_id"],),
+        ).fetchone()
+        self.assertEqual(state,("indeterminate",None,None,None))
+        self.assertEqual(
+            self.conn.execute("SELECT request_count FROM linkedin_editorial_generation_monthly_budget").fetchone()[0],
+            1,
+        )
+
+    def test_editorial_generation_is_bound_to_authenticated_tenant(self):
+        payload = self._editorial_payload()
+        wrong_tenant_headers = dict(self.headers, **{"X-Tenant-ID": str(self.other_tenant_id)})
+        with patch.dict(os.environ, {
+            "OPENAI_EDITORIAL_ENABLED": "true",
+            "OPENAI_API_KEY": "test-key",
+        }, clear=False), patch.object(
+            publications_api.linkedin_editorial_ai, "generate_weekly_drafts"
+        ) as generate:
+            response = self.client.post(
+                "/api/v1/linkedin/editorial/drafts", json=payload, headers=wrong_tenant_headers
+            )
+        self.assertEqual(response.status_code, 401)
+        generate.assert_not_called()
+        self.assertEqual(
+            self.conn.execute("SELECT count(*) FROM linkedin_editorial_generation_reservations").fetchone()[0],
+            0,
+        )
 
 if __name__ == "__main__":
     unittest.main()
