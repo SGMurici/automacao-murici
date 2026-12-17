@@ -1396,7 +1396,8 @@ def readiness():
                 "scheduled_dispatch_enabled": os.environ.get(
                     "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED", "false"
                 ).strip().lower() in {"1", "true", "yes", "on"},
-                "scheduled_dispatch_authorization_required": False,
+                "scheduled_dispatch_authorization_required": True,
+                "scheduled_dispatch_platform_approval_required": False,
                 "scheduled_dispatch_release_approval_required": True,
                 "editorial_ai_generation_enabled": os.environ.get(
                     "OPENAI_EDITORIAL_ENABLED", "false"
