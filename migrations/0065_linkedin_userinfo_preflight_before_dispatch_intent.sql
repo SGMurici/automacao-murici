@@ -36,7 +36,7 @@ BEGIN
        AND c.granted_scopes=ARRAY['openid','w_member_social']::text[]
        AND c.access_token_ciphertext IS NOT NULL
        AND c.token_expires_at>pg_catalog.clock_timestamp()+INTERVAL '2 minutes'
-     FOR UPDATE OF q,c;
+     FOR UPDATE OF c;
 END;
 $$;
 
@@ -69,7 +69,7 @@ BEGIN
        AND c.granted_scopes=ARRAY['openid','w_member_social']::text[]
        AND c.access_token_ciphertext IS NOT NULL
        AND c.token_expires_at>pg_catalog.clock_timestamp()+INTERVAL '2 minutes'
-     FOR UPDATE OF q,c;
+     FOR UPDATE OF c;
     IF NOT FOUND THEN RETURN false; END IF;
 
     UPDATE public.linkedin_publish_queue AS q
