@@ -1,6 +1,6 @@
 # KAPPA LinkedIn editorial AI provider — decision and rollout boundary
 
-**Status:** proposed pilot provider; adapter implemented but not connected to an HTTP route or enabled at runtime.  
+**Status:** adapter, authenticated draft-generation route and Android client integration are implemented in stacked Draft PRs #83 and #114; feature flag remains default-off. No real provider call or production activation has occurred.  
 **Decision owner:** product owner.  
 **Scope:** text-only weekly LinkedIn draft generation. Image generation, scheduling, publication and analytics are separate capabilities.
 
@@ -45,7 +45,10 @@ This is a token-based estimate, not a quote or guaranteed ceiling. Actual usage,
 
 Files on this branch:
 - `linkedin_editorial_ai.py`
+- `linkedin_publications_api.py` — authenticated `POST /api/v1/linkedin/editorial/drafts`
+- `migrations/0066_linkedin_editorial_generation_budget.sql` — per-tenant monthly reservation ledger
 - `tests/test_linkedin_editorial_ai.py`
+- `tests/test_linkedin_publications_api.py` — consent, quota, tenant isolation and error-state integration tests
 
 The adapter:
 - Calls `POST /v1/responses` once per request; no automatic retry.
@@ -58,15 +61,21 @@ The adapter:
 
 ## Not implemented / activation gates
 
-This adapter is currently a tested module boundary only. It is not registered as a Flask route and cannot be called by Android yet. Do not configure a real key or enable it in production in this change.
+The adapter is now registered behind `POST /api/v1/linkedin/editorial/drafts`. The route is authenticated by the existing Bearer session and active tenant, requires the versioned per-request AI-processing consent, reserves a persistent monthly request quota, and returns drafts only. It does not store prompts or generated post bodies, approve content, schedule it, or publish it.
 
-Before endpoint integration:
-1. Add an authenticated Bearer-session + active-tenant route; derive user and tenant from the server-validated session, never trust a body-supplied tenant.
-2. Add a separate feature flag defaulting to false and enforce request-size, per-tenant rate, concurrency and monthly spend limits before calling the provider.
-3. Record only non-content usage metadata and idempotency state; define whether generated packages are local-only or server-persisted before adding a database migration.
-4. Keep the generation endpoint separate from publication/approval endpoints. A generated draft must never enter the publishing queue automatically.
-5. Add provider-mock route tests, authorization/tenant-isolation tests, timeout/ambiguous-outcome tests and a manual quality evaluation set.
-6. Only then provision an API key in the server secret manager and run a controlled, low-budget pilot with explicit owner approval.
+Runtime activation remains off by default with `OPENAI_EDITORIAL_ENABLED=false`. The default budget is four generation packages per tenant/month (configurable up to twelve). The budget ledger stores only request ID, consent version, status, model and token usage; it does not store prompt, evidence descriptions or draft text. A failed/ambiguous provider request consumes a reservation to prevent accidental duplicate billing.
+
+The Android client integration is implemented in the stacked Android PR #114. It displays and requires the following consent before sending a request:
+
+> Para gerar rascunhos, o KAPPA enviará à OpenAI o contexto profissional e os identificadores de evidência selecionados. Envie somente informações necessárias à publicação; não inclua documentos de identidade, conteúdo de e-mails, tokens ou dados sem relação com o post. O retorno será apenas um rascunho e exigirá sua revisão. O armazenamento de estado da resposta na aplicação do provedor fica desativado, mas retenção de dados para monitoramento de abuso pode ocorrer conforme a política do provedor.
+
+A resposta inclui `provider_application_state_storage=false` e `provider_abuse_monitoring_retention_may_apply=true`; não deve ser apresentada como retenção zero.
+
+Remaining activation gates:
+1. Validate the stacked Android PR #114 and this backend PR #83 together, including provider-mock and PostgreSQL CI on the exact HEADs. Backend CI has not yet been observed for this stacked PR; Android CI failed without exposing job logs, so neither result is conclusive.
+2. Review the consent wording and data minimization in the actual Android UI; the client sends selected evidence identifiers and labels/excerpts, not complete documents, CVs, identity files or email bodies.
+3. Only after explicit owner approval, configure the server-side API key and set `OPENAI_EDITORIAL_ENABLED=true` in an isolated pilot. Keep the monthly request limit at four initially.
+4. Evaluate quality manually against a small set of professional topics. Generated drafts remain drafts and must not enter the publishing queue without explicit human review and approval.
 
 ## References
 

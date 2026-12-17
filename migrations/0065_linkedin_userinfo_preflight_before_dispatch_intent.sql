@@ -1,7 +1,8 @@
 -- Resolve the LinkedIn Person subject just-in-time without persisting the raw OIDC sub.
 -- Read the token and perform the idempotent UserInfo preflight before durable dispatch intent.
--- The final intent capability re-locks both queue and connection rows so revocation wins
--- whenever it commits before the POST authorization point.
+-- Token reads and final intent lock the owning account before the connection.
+-- Account deletion or revocation that commits before intent wins; after the durable
+-- intent commits, the provider POST is treated as an authorized in-flight action.
 
 CREATE OR REPLACE FUNCTION public.kappa_read_linkedin_token_for_publication(
     p_queue_id bigint,p_lease_token uuid
@@ -15,6 +16,24 @@ AS $$
 BEGIN
     IF p_queue_id IS NULL OR p_queue_id<1 OR p_lease_token IS NULL THEN RETURN; END IF;
 
+    -- Lock the owning account first. Account deletion therefore serializes with
+    -- token release and a deletion_pending account can never receive a token.
+    PERFORM u.id
+      FROM public.linkedin_publish_queue AS q
+      JOIN public.app_users AS u
+        ON u.id=q.requested_by_user_id
+     WHERE q.id=p_queue_id
+       AND q.tenant_id IS NOT NULL
+       AND q.status='processando'
+       AND q.lease_token=p_lease_token
+       AND q.lease_expires_at>pg_catalog.clock_timestamp()
+       AND q.dispatch_intent_at IS NULL
+       AND q.reconciliation_required_at IS NULL
+       AND u.status='active'
+       AND u.deleted_at IS NULL
+     FOR UPDATE OF u;
+    IF NOT FOUND THEN RETURN; END IF;
+
     RETURN QUERY
     SELECT c.id,c.tenant_id,q.requested_by_user_id,c.external_account_id,
            c.granted_scopes,c.access_token_ciphertext,c.token_expires_at
@@ -23,6 +42,8 @@ BEGIN
         ON c.id=q.external_connection_id
        AND c.tenant_id=q.tenant_id
        AND c.user_id=q.requested_by_user_id
+      JOIN public.app_users AS u
+        ON u.id=q.requested_by_user_id
      WHERE q.id=p_queue_id
        AND q.tenant_id IS NOT NULL
        AND q.status='processando'
@@ -30,6 +51,8 @@ BEGIN
        AND q.lease_expires_at>pg_catalog.clock_timestamp()
        AND q.dispatch_intent_at IS NULL
        AND q.reconciliation_required_at IS NULL
+       AND u.status='active'
+       AND u.deleted_at IS NULL
        AND c.provider='linkedin'
        AND c.connection_purpose IS NULL
        AND c.status='active'
@@ -48,9 +71,26 @@ AS $$
 BEGIN
     IF p_queue_id IS NULL OR p_queue_id<1 OR p_lease_token IS NULL THEN RETURN false; END IF;
 
-    -- Revalidate the exact active connection and lease immediately before dispatch.
-    -- Lock order matches revocation: connection state is serialized with the intent.
-    PERFORM q.id
+    -- Lock order is account -> connection -> queue. Deletion or revocation that
+    -- commits first wins; once this transaction commits, the dispatch intent is
+    -- durable and the provider POST is treated as an authorized in-flight action.
+    PERFORM u.id
+      FROM public.linkedin_publish_queue AS q
+      JOIN public.app_users AS u
+        ON u.id=q.requested_by_user_id
+     WHERE q.id=p_queue_id
+       AND q.tenant_id IS NOT NULL
+       AND q.status='processando'
+       AND q.lease_token=p_lease_token
+       AND q.lease_expires_at>pg_catalog.clock_timestamp()
+       AND q.dispatch_intent_at IS NULL
+       AND q.reconciliation_required_at IS NULL
+       AND u.status='active'
+       AND u.deleted_at IS NULL
+     FOR UPDATE OF u;
+    IF NOT FOUND THEN RETURN false; END IF;
+
+    PERFORM c.id
       FROM public.linkedin_publish_queue AS q
       JOIN public.external_connections AS c
         ON c.id=q.external_connection_id

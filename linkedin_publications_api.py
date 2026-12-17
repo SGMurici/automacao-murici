@@ -1,11 +1,12 @@
-"""Tenant-authenticated, text-only LinkedIn publication queue API.
+"""Tenant-authenticated LinkedIn editorial drafting and publication queue API.
 
-The API stores scheduled posts but deliberately does not dispatch tenant rows.
-The legacy scheduler remains restricted to unscoped legacy rows until a
-connection-scoped tenant worker is implemented and validated.
+Draft generation returns review-only text packages. The API stores approved
+scheduled posts but never dispatches them; a separate KAPPA-owned worker handles
+the queue after the member approves the exact content snapshot.
 """
 import hashlib
 import json
+import os
 import uuid
 from urllib.parse import unquote, urlsplit
 
@@ -14,6 +15,8 @@ from datetime import datetime, timezone
 from flask import Blueprint, jsonify, request
 
 import identity_core
+import linkedin_editorial_ai
+from linkedin_http import open_no_redirect
 from psycopg import sql as psql
 
 
@@ -385,5 +388,186 @@ def create_linkedin_publications_blueprint(
             import logging
             logging.getLogger(__name__).exception("Falha ao reconciliar publicação LinkedIn")
             return safe_error_response("Não foi possível reconciliar a publicação.")
+
+
+    @bp.post("/api/v1/linkedin/editorial/drafts")
+    def generate_editorial_drafts():
+        """Generate a review-only draft package; never approve, schedule or publish."""
+        enabled = os.environ.get("OPENAI_EDITORIAL_ENABLED", "false").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        if not enabled:
+            return jsonify({"status": "erro", "mensagem": "A geração editorial por IA está desabilitada nesta implantação."}), 503
+
+        token = _bearer_token()
+        tenant_id = _tenant_id()
+        if not token:
+            return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
+        if not tenant_id:
+            return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
+        if not request.is_json:
+            return jsonify({"status": "erro", "mensagem": "A requisição deve utilizar JSON."}), 400
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"status": "erro", "mensagem": "JSON inválido."}), 400
+
+        try:
+            client_request_id = str(uuid.UUID(str(data.get("client_request_id", ""))))
+        except (ValueError, TypeError, AttributeError):
+            return jsonify({"status": "erro", "mensagem": "client_request_id deve ser um UUID válido."}), 400
+
+        prompt = data.get("prompt")
+        posts_per_week = data.get("posts_per_week")
+        evidence_ids = data.get("evidence_ids")
+        consent_version = "linkedin-editorial-openai-2026-12-16"
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > linkedin_editorial_ai.MAX_PROMPT_CHARS:
+            return jsonify({"status": "erro", "mensagem": "O contexto editorial está vazio ou excede o limite permitido."}), 400
+        if isinstance(posts_per_week, bool) or not isinstance(posts_per_week, int) or not 1 <= posts_per_week <= linkedin_editorial_ai.MAX_POSTS_PER_WEEK:
+            return jsonify({"status": "erro", "mensagem": "posts_per_week deve ser um inteiro entre 1 e 7."}), 400
+        if (
+            not isinstance(evidence_ids, list)
+            or len(evidence_ids) > 250
+            or any(not isinstance(value, str) or not value.strip() or len(value) > 160 for value in evidence_ids)
+            or len(set(evidence_ids)) != len(evidence_ids)
+        ):
+            return jsonify({"status": "erro", "mensagem": "evidence_ids deve conter até 250 identificadores únicos e válidos."}), 400
+        if data.get("ai_processing_consent") is not True or data.get("ai_processing_consent_version") != consent_version:
+            return jsonify({
+                "status": "erro",
+                "mensagem": "É necessário confirmar o envio do contexto profissional ao provedor de IA.",
+                "consent_version": consent_version,
+            }), 400
+
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            return jsonify({"status": "erro", "mensagem": "O provedor de geração não está configurado."}), 503
+        try:
+            monthly_limit = int(os.environ.get("OPENAI_EDITORIAL_MONTHLY_REQUEST_LIMIT", "4"))
+        except (TypeError, ValueError):
+            monthly_limit = 4
+        if not 1 <= monthly_limit <= 12:
+            monthly_limit = 4
+
+        try:
+            token_hash = identity_core.hash_session_token(token)
+        except ValueError:
+            return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
+
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT authorized,reservation_id,reason "
+                            "FROM {}.kappa_reserve_linkedin_editorial_generation_for_session(%s,%s,%s,%s,%s,%s)"
+                        ).format(capability_schema_sql),
+                        (
+                            token_hash, tenant_id, client_request_id, monthly_limit,
+                            linkedin_editorial_ai.MAX_OUTPUT_TOKENS, consent_version,
+                        ),
+                    )
+                    reservation = cur.fetchone()
+                    if not reservation:
+                        conn.rollback()
+                        return safe_error_response("Não foi possível reservar o limite de geração.")
+                    authorized, reservation_id, reason = reservation
+                conn.commit()
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Falha ao reservar cota de geração editorial LinkedIn")
+            return safe_error_response("Não foi possível validar a sessão ou reservar a cota de geração.")
+
+        if not authorized:
+            if reason == "unauthorized":
+                return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+            if reason == "duplicate_request":
+                return jsonify({"status": "erro", "mensagem": "Este client_request_id já foi utilizado; não será cobrada uma segunda geração."}), 409
+            if reason == "monthly_limit":
+                return jsonify({"status": "erro", "mensagem": "O limite mensal de pacotes de geração foi atingido."}), 429
+            return jsonify({"status": "erro", "mensagem": "Os parâmetros da geração foram rejeitados."}), 400
+
+        def finalize_reservation(status, model=None, usage=None):
+            usage = usage or {}
+            input_tokens = usage.get("input_tokens") if status == "completed" else None
+            output_tokens = usage.get("output_tokens") if status == "completed" else None
+            total_tokens = usage.get("total_tokens") if status == "completed" else None
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT {}.kappa_finalize_linkedin_editorial_generation_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+                        ).format(capability_schema_sql),
+                        (
+                            token_hash, tenant_id, reservation_id, status, model,
+                            input_tokens, output_tokens, total_tokens,
+                        ),
+                    )
+                    row = cur.fetchone()
+                    finalized = bool(row and row[0])
+                conn.commit()
+            return finalized
+
+        try:
+            generated = linkedin_editorial_ai.generate_weekly_drafts(
+                prompt,
+                posts_per_week,
+                evidence_ids,
+                api_key=api_key,
+                model=os.environ.get("OPENAI_EDITORIAL_MODEL") or None,
+                opener=open_no_redirect,
+            )
+        except linkedin_editorial_ai.EditorialGenerationError as error:
+            try:
+                finalize_reservation("indeterminate")
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Falha ao fechar reserva de geração editorial LinkedIn")
+            return jsonify({
+                "status": "erro",
+                "mensagem": str(error),
+                "client_request_id": client_request_id,
+                "quota_consumed": True,
+            }), 502
+        except Exception:
+            try:
+                finalize_reservation("indeterminate")
+            except Exception:
+                pass
+            return jsonify({
+                "status": "erro",
+                "mensagem": "Não foi possível concluir a geração editorial.",
+                "client_request_id": client_request_id,
+                "quota_consumed": True,
+            }), 502
+
+        try:
+            usage = generated.get("usage") if isinstance(generated.get("usage"), dict) else {}
+            finalized = finalize_reservation("completed", generated.get("model"), usage)
+        except Exception:
+            finalized = False
+        if not finalized:
+            return safe_error_response(
+                "A geração foi concluída, mas o registro de consumo não foi confirmado; o pacote não será liberado."
+            )
+
+        response = jsonify({
+            "status": "ok",
+            "client_request_id": client_request_id,
+            "model": generated["model"],
+            "drafts": generated["drafts"],
+            "usage": generated["usage"],
+            "editorial_status": "Rascunho",
+            "requires_human_review": True,
+            "automatically_approved": False,
+            "automatically_scheduled": False,
+            "automatically_published": False,
+            "provider_application_state_storage": False,
+            "provider_abuse_monitoring_retention_may_apply": True,
+            "evidence_validation": "IDs recebidos do app; o Android deve revalidar cada afirmação contra a fonte local antes de salvar.",
+            "ai_processing_consent_version": consent_version,
+        })
+        response.headers["Cache-Control"] = "no-store"
+        return response, 200
 
     return bp

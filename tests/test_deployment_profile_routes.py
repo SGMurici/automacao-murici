@@ -120,6 +120,10 @@ class DeploymentProfileRouteTests(unittest.TestCase):
             result["readiness_payload"]["features"]["scheduled_dispatch_authorization_required"],
             True,
         )
+        self.assertEqual(
+            result["readiness_payload"]["features"]["scheduled_dispatch_platform_approval_required"],
+            False,
+        )
 
     def test_publisher_readiness_rejects_noncanonical_customer_redirect_override(self):
         result = run_profile(
