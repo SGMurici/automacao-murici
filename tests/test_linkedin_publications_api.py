@@ -990,6 +990,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertFalse(response_body["automatically_approved"])
         self.assertFalse(response_body["automatically_scheduled"])
         self.assertFalse(response_body["automatically_published"])
+        self.assertFalse(response_body["provider_application_state_storage"])
+        self.assertTrue(response_body["provider_abuse_monitoring_retention_may_apply"])
         self.assertEqual(response_body["editorial_status"], "Rascunho")
         self.assertNotIn("provider_response_id", response_body)
         self.assertEqual(len(response_body["drafts"]), 2)
