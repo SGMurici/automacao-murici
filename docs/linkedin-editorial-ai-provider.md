@@ -1,6 +1,6 @@
 # KAPPA LinkedIn editorial AI provider — decision and rollout boundary
 
-**Status:** adapter and authenticated draft-generation route implemented; feature flag remains default-off and Android client integration is pending. No real provider call or production activation has occurred.  
+**Status:** adapter, authenticated draft-generation route and Android client integration are implemented in stacked Draft PRs #83 and #114; feature flag remains default-off. No real provider call or production activation has occurred.  
 **Decision owner:** product owner.  
 **Scope:** text-only weekly LinkedIn draft generation. Image generation, scheduling, publication and analytics are separate capabilities.
 
