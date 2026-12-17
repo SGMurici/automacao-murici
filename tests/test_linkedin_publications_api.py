@@ -14,6 +14,7 @@ from flask import Flask
 
 import app as application
 import identity_core
+import linkedin_publications_api as publications_api
 from linkedin_publications_api import create_linkedin_publications_blueprint
 
 
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 API_MIGRATION = ROOT / "migrations" / "0052_linkedin_publication_api_capabilities.sql"
 RECONCILIATION_MIGRATION = ROOT / "migrations" / "0054_linkedin_publication_uncertain_reconciliation.sql"
 APPROVAL_MIGRATION = ROOT / "migrations" / "0057_linkedin_server_side_editorial_approval.sql"
+EDITORIAL_BUDGET_MIGRATION = ROOT / "migrations" / "0066_linkedin_editorial_generation_budget.sql"
 
 
 class LinkedInScheduleTimestampUnitTests(unittest.TestCase):
@@ -71,8 +73,11 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
                 authenticated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 revoked_at TIMESTAMPTZ,expires_at TIMESTAMPTZ NOT NULL
             )""")
+            cur.execute("""CREATE TABLE tenants (
+                id UUID PRIMARY KEY
+            )""")
             cur.execute("""CREATE TABLE tenant_memberships (
-                user_id UUID NOT NULL REFERENCES app_users(id),tenant_id UUID NOT NULL,
+                user_id UUID NOT NULL REFERENCES app_users(id),tenant_id UUID NOT NULL REFERENCES tenants(id),
                 role VARCHAR(20) NOT NULL DEFAULT 'member',status VARCHAR(30) NOT NULL,
                 PRIMARY KEY (user_id,tenant_id)
             )""")
@@ -156,6 +161,12 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         approval_migration = approval_migration.replace("kappa_api_oauth_executor", cls.executor)
         approval_migration = approval_migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
         cls.admin.execute(approval_migration, prepare=False)
+        editorial_budget_migration = EDITORIAL_BUDGET_MIGRATION.read_text(encoding="utf-8")
+        editorial_budget_migration = editorial_budget_migration.replace("public.", f'"{cls.schema}".')
+        editorial_budget_migration = editorial_budget_migration.replace("kappa_oauth_capability_owner", cls.owner)
+        editorial_budget_migration = editorial_budget_migration.replace("kappa_api_oauth_executor", cls.executor)
+        editorial_budget_migration = editorial_budget_migration.replace("kappa_linkedin_publish_worker_executor", cls.worker)
+        cls.admin.execute(editorial_budget_migration, prepare=False)
 
     @classmethod
     def tearDownClass(cls):
@@ -169,7 +180,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.conn.execute("SET statement_timeout='20s'")
         self.conn.execute("SET lock_timeout='5s'")
         self.conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
-        self.conn.execute("TRUNCATE linkedin_publish_queue,auth_sessions,tenant_memberships,app_users CASCADE")
+        self.conn.execute("TRUNCATE linkedin_editorial_generation_monthly_budget,linkedin_editorial_generation_reservations,linkedin_publish_queue,auth_sessions,tenant_memberships,tenants,app_users CASCADE")
         self.user_id = uuid.uuid4()
         self.tenant_id = uuid.uuid4()
         self.other_tenant_id = uuid.uuid4()
@@ -181,6 +192,10 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.conn.execute(
             "INSERT INTO auth_sessions(token_hash,user_id,revoked_at,expires_at) VALUES (%s,%s,NULL,NOW()+INTERVAL '1 day')",
             (identity_core.hash_session_token(self.token), self.user_id),
+        )
+        self.conn.execute(
+            "INSERT INTO tenants(id) VALUES (%s),(%s)",
+            (self.tenant_id, self.other_tenant_id),
         )
         self.conn.execute(
             "INSERT INTO tenant_memberships(user_id,tenant_id,status) VALUES (%s,%s,'active')",
