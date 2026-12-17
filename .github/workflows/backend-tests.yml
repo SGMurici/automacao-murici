@@ -69,7 +69,8 @@ jobs:
       - name: Run regression and PostgreSQL integration tests with stack diagnostics
         timeout-minutes: 8
         run: |
-          python - <<'PY'
+          set -o pipefail
+          python - <<'PY' 2>&1 | tee test-output.log
           import faulthandler
           import runpy
           import sys
@@ -89,4 +90,11 @@ jobs:
             echo "=== PostgreSQL container: ${container_id} ==="
             docker inspect --format '{{json .State.Health}}' "${container_id}" || true
             docker logs --tail 300 "${container_id}" 2>&1 || true
+      - name: Upload regression test output
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-regression-output-postgres-${{ matrix.postgres_version }}
+          path: test-output.log
+          retention-days: 7
           done
