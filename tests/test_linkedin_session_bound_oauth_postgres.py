@@ -26,6 +26,7 @@ ACCOUNT_STATE_MIGRATION = ROOT / "migrations" / "0059_linkedin_dispatch_requires
 OAUTH_DENIAL_MIGRATION = ROOT / "migrations" / "0060_linkedin_oauth_denial_state_consumption.sql"
 UPDATE_SCOPE_MIGRATION = ROOT / "migrations" / "0061_linkedin_capability_owner_column_update_scope.sql"
 MINIMAL_SCOPE_MIGRATION = ROOT / "migrations" / "0064_linkedin_minimal_oauth_scopes.sql"
+PREFLIGHT_MIGRATION = ROOT / "migrations" / "0065_linkedin_userinfo_preflight_before_dispatch_intent.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -257,6 +258,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         minimal_scope_migration = minimal_scope_migration.replace("public.", f'"{cls.schema_name}".')
         minimal_scope_migration = minimal_scope_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(minimal_scope_migration, prepare=False)
+        preflight_migration = PREFLIGHT_MIGRATION.read_text(encoding="utf-8")
+        preflight_migration = preflight_migration.replace("public.", f'"{cls.schema_name}".')
+        preflight_migration = preflight_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(preflight_migration, prepare=False)
         # Existing worker tests insert queue rows directly. This fixture trigger
         # marks those rows as synthetic, already-approved test data. Individual
         # legacy/bypass tests set the explicit skip flag to preserve NULL tickets.
@@ -396,6 +401,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         worker_functions = (
             ("kappa_claim_linkedin_publication_for_worker", "uuid,integer"),
             ("kappa_read_linkedin_token_for_publication", "bigint,uuid"),
+            ("kappa_mark_linkedin_publication_dispatch_intent", "bigint,uuid"),
             ("kappa_finalize_linkedin_publication_success", "bigint,uuid,text,text"),
             ("kappa_mark_linkedin_publication_uncertain", "bigint,uuid,text"),
             ("kappa_retry_linkedin_publication", "bigint,uuid,text,integer"),
@@ -490,6 +496,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         worker_functions = (
             ("kappa_claim_linkedin_publication_for_worker", "uuid,integer"),
             ("kappa_read_linkedin_token_for_publication", "bigint,uuid"),
+            ("kappa_mark_linkedin_publication_dispatch_intent", "bigint,uuid"),
             ("kappa_finalize_linkedin_publication_success", "bigint,uuid,text,text"),
             ("kappa_mark_linkedin_publication_uncertain", "bigint,uuid,text"),
             ("kappa_retry_linkedin_publication", "bigint,uuid,text,integer"),
@@ -1078,6 +1085,103 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
         ).format(s),(queue_id,)).fetchone()[0]
         self.assertIsNone(dispatch_intent)
+
+    def test_userinfo_preflight_token_read_does_not_set_dispatch_intent(self):
+        s = self.schema
+        connection_id = uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin',%s,'LinkedIn member',
+                    ARRAY['openid','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,hashlib.sha256(b"ephemeral-sub").hexdigest(),b"ciphertext"))
+        queue_id = self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Preflight','Approved text content',
+                    NOW()-INTERVAL '1 minute','aguardando_conexao',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease = uuid.uuid4()
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        token = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNotNone(token)
+        self.conn.commit()
+        intent_before = self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNone(intent_before)
+
+        accepted = self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertTrue(accepted[0])
+        intent_after = self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNotNone(intent_after)
+        repeated = self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertFalse(repeated[0])
+
+    def test_dispatch_intent_revalidates_connection_after_userinfo_preflight(self):
+        s = self.schema
+        connection_id = uuid.uuid4()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin',%s,'LinkedIn member',
+                    ARRAY['openid','w_member_social']::text[],
+                    %s,NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s),(connection_id,self.user,self.tenant,hashlib.sha256(b"revoked-sub").hexdigest(),b"ciphertext"))
+        queue_id = self.conn.execute(sql.SQL("""
+            INSERT INTO {}.linkedin_publish_queue
+                (tenant_id,requested_by_user_id,title,content,scheduled_for,status,attempts)
+            VALUES (%s,%s,'Revocation race','Approved text content',
+                    NOW()-INTERVAL '1 minute','aguardando_conexao',0)
+            RETURNING id
+        """).format(s),(self.tenant,self.user)).fetchone()[0]
+        lease = uuid.uuid4()
+        claimed = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_claim_linkedin_publication_for_worker(%s,%s)").format(s),
+            (lease,120),
+        )
+        self.assertIsNotNone(claimed)
+        token = self._as_worker(
+            sql.SQL("SELECT * FROM {}.kappa_read_linkedin_token_for_publication(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertIsNotNone(token)
+        self.conn.commit()
+
+        self.conn.execute(sql.SQL("""
+            UPDATE {}.external_connections
+               SET status='revoked',access_token_ciphertext=NULL,revoked_at=NOW()
+             WHERE id=%s
+        """).format(s),(connection_id,))
+        self.conn.commit()
+        intent = self._as_worker(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_publication_dispatch_intent(%s,%s)").format(s),
+            (queue_id,lease),
+        )
+        self.assertFalse(intent[0])
+        dispatch_intent_at = self.conn.execute(sql.SQL(
+            "SELECT dispatch_intent_at FROM {}.linkedin_publish_queue WHERE id=%s"
+        ).format(s),(queue_id,)).fetchone()[0]
+        self.assertIsNone(dispatch_intent_at)
 
     def test_worker_claims_same_tenant_owner_and_finalizes_with_lease(self):
         s=self.schema
