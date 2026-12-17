@@ -1,6 +1,6 @@
 # KAPPA LinkedIn editorial AI provider — decision and rollout boundary
 
-**Status:** proposed pilot provider; adapter implemented but not connected to an HTTP route or enabled at runtime.  
+**Status:** adapter and authenticated draft-generation route implemented; feature flag remains default-off and Android client integration is pending. No real provider call or production activation has occurred.  
 **Decision owner:** product owner.  
 **Scope:** text-only weekly LinkedIn draft generation. Image generation, scheduling, publication and analytics are separate capabilities.
 
@@ -45,7 +45,10 @@ This is a token-based estimate, not a quote or guaranteed ceiling. Actual usage,
 
 Files on this branch:
 - `linkedin_editorial_ai.py`
+- `linkedin_publications_api.py` — authenticated `POST /api/v1/linkedin/editorial/drafts`
+- `migrations/0066_linkedin_editorial_generation_budget.sql` — per-tenant monthly reservation ledger
 - `tests/test_linkedin_editorial_ai.py`
+- `tests/test_linkedin_publications_api.py` — consent, quota, tenant isolation and error-state integration tests
 
 The adapter:
 - Calls `POST /v1/responses` once per request; no automatic retry.
@@ -58,15 +61,22 @@ The adapter:
 
 ## Not implemented / activation gates
 
-This adapter is currently a tested module boundary only. It is not registered as a Flask route and cannot be called by Android yet. Do not configure a real key or enable it in production in this change.
+The adapter is now registered behind `POST /api/v1/linkedin/editorial/drafts`. The route is authenticated by the existing Bearer session and active tenant, requires the versioned per-request AI-processing consent, reserves a persistent monthly request quota, and returns drafts only. It does not store prompts or generated post bodies, approve content, schedule it, or publish it.
+
+Runtime activation remains off by default with `OPENAI_EDITORIAL_ENABLED=false`. The default budget is four generation packages per tenant/month (configurable up to twelve). The budget ledger stores only request ID, consent version, status, model and token usage; it does not store prompt, evidence descriptions or draft text. A failed/ambiguous provider request consumes a reservation to prevent accidental duplicate billing.
+
+The Android client is not yet connected. It must display and require the following consent before sending a request:
+
+> Para gerar rascunhos, o KAPPA enviará à OpenAI o contexto profissional e os identificadores de evidência selecionados. Envie somente informações necessárias à publicação; não inclua documentos de identidade, conteúdo de e-mails, tokens ou dados sem relação com o post. O retorno será apenas um rascunho e exigirá sua revisão. O armazenamento de estado da resposta na aplicação do provedor fica desativado, mas retenção de dados para monitoramento de abuso pode ocorrer conforme a política do provedor.
+
+A resposta inclui `provider_application_state_storage=false` e `provider_abuse_monitoring_retention_may_apply=true`; não deve ser apresentada como retenção zero.
 
 Before endpoint integration:
-1. Add an authenticated Bearer-session + active-tenant route; derive user and tenant from the server-validated session, never trust a body-supplied tenant.
-2. Add a separate feature flag defaulting to false and enforce request-size, per-tenant rate, concurrency and monthly spend limits before calling the provider.
-3. Record only non-content usage metadata and idempotency state; define whether generated packages are local-only or server-persisted before adding a database migration.
-4. Keep the generation endpoint separate from publication/approval endpoints. A generated draft must never enter the publishing queue automatically.
-5. Add provider-mock route tests, authorization/tenant-isolation tests, timeout/ambiguous-outcome tests and a manual quality evaluation set.
-6. Only then provision an API key in the server secret manager and run a controlled, low-budget pilot with explicit owner approval.
+1. Connect the Android client to the route using a stable request UUID and the exact consent version; do not send full CVs, identity files or email bodies.
+2. Build the consent screen and revalidate each returned personal claim against the local Portfolio source before saving any draft.
+3. Add provider-mock and PostgreSQL CI validation on the exact branch HEAD; CI has not yet been observed for this stacked PR.
+4. Only after owner approval, configure the server-side API key and set `OPENAI_EDITORIAL_ENABLED=true` in an isolated pilot. Keep the monthly request limit at four initially.
+5. Evaluate quality manually against a small set of professional topics; do not add generated drafts directly to the publishing queue.
 
 ## References
 
