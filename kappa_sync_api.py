@@ -109,31 +109,83 @@ def validate_sync_request(body, request_id_header, idempotency_header, contract_
     }
 
 
-def _tenant_fernet(master_key, tenant_id):
+def configured_sync_keyring():
+    raw = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEYS", "").strip()
+    if raw:
+        try:
+            values = json.loads(raw)
+        except (TypeError, ValueError) as error:
+            raise RuntimeError("KAPPA_SYNC_ENCRYPTION_KEYS inválida.") from error
+        if not isinstance(values, dict) or not values:
+            raise RuntimeError("KAPPA_SYNC_ENCRYPTION_KEYS inválida.")
+    else:
+        legacy = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY", "").strip()
+        values = {"1": legacy} if legacy else {}
+    keyring = {}
+    for raw_version, encoded_key in values.items():
+        try:
+            version = int(raw_version)
+            master = base64.urlsafe_b64decode(encoded_key.encode("ascii"))
+        except (ValueError, TypeError, AttributeError, UnicodeEncodeError) as error:
+            raise RuntimeError("Chave de sincronização versionada inválida.") from error
+        if version not in range(1, 33) or len(master) != 32:
+            raise RuntimeError("Chave de sincronização versionada inválida.")
+        keyring[version] = encoded_key
+    return keyring
+
+
+def active_sync_key_version():
+    try:
+        version = int(os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY_VERSION", "1"))
+    except (TypeError, ValueError) as error:
+        raise RuntimeError("Versão ativa da chave de sincronização inválida.") from error
+    if version not in range(1, 33):
+        raise RuntimeError("Versão ativa da chave de sincronização inválida.")
+    return version
+
+
+def supported_sync_key_versions():
+    return sorted(configured_sync_keyring())
+
+
+def _master_key_for_version(key_version):
+    key = configured_sync_keyring().get(key_version)
+    if not key:
+        raise RuntimeError("Chave de sincronização solicitada não está disponível.")
+    return key
+
+
+def _tenant_fernet(master_key, tenant_id, key_version=1):
     if not isinstance(master_key, str) or not master_key.strip():
-        raise RuntimeError("KAPPA_SYNC_ENCRYPTION_KEY não configurada.")
+        raise RuntimeError("Chave de sincronização não configurada.")
     try:
         master = base64.urlsafe_b64decode(master_key.encode("ascii"))
     except Exception as error:
-        raise RuntimeError("KAPPA_SYNC_ENCRYPTION_KEY inválida.") from error
-    if len(master) != 32:
-        raise RuntimeError("KAPPA_SYNC_ENCRYPTION_KEY inválida.")
+        raise RuntimeError("Chave de sincronização inválida.") from error
+    if len(master) != 32 or key_version not in range(1, 33):
+        raise RuntimeError("Chave de sincronização inválida.")
     tenant_key = hmac.new(
         master,
-        b"kappa-android-sync:v1:" + str(tenant_id).encode("ascii"),
+        f"kappa-android-sync:v{key_version}:".encode("ascii") + str(tenant_id).encode("ascii"),
         hashlib.sha256,
     ).digest()
     return Fernet(base64.urlsafe_b64encode(tenant_key))
 
 
-def encrypt_sync_payload(payload_bytes, tenant_id, master_key=None):
-    key = master_key if master_key is not None else os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY")
-    return _tenant_fernet(key, tenant_id).encrypt(payload_bytes)
+def encrypt_sync_payload(payload_bytes, tenant_id, master_key=None, key_version=None):
+    version = key_version if key_version is not None else (1 if master_key is not None else active_sync_key_version())
+    key = master_key if master_key is not None else _master_key_for_version(version)
+    return _tenant_fernet(key, tenant_id, version).encrypt(payload_bytes)
+
+
+def decrypt_sync_payload(ciphertext, tenant_id, key_version=1, master_key=None):
+    key = master_key if master_key is not None else _master_key_for_version(key_version)
+    return _tenant_fernet(key, tenant_id, key_version).decrypt(ciphertext)
 
 
 def decrypt_sync_payload_for_test(ciphertext, tenant_id, master_key):
-    """Test helper; production routes never return or log decrypted server payloads."""
-    return _tenant_fernet(master_key, tenant_id).decrypt(ciphertext)
+    """Backward-compatible v1 test helper."""
+    return decrypt_sync_payload(ciphertext, tenant_id, 1, master_key)
 
 
 def _no_store(result):
@@ -182,12 +234,12 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                         """SELECT
                                pg_catalog.to_regclass('public.kappa_android_sync_operations') IS NOT NULL
                                AND pg_catalog.to_regprocedure(
-                                   'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)'
+                                   'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text,smallint)'
                                ) IS NOT NULL
                                AND pg_catalog.has_function_privilege(
                                    current_user,
                                    pg_catalog.to_regprocedure(
-                                       'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)'
+                                       'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text,smallint)'
                                    ),
                                    'EXECUTE'
                                )
@@ -203,26 +255,20 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                                ),true)"""
                     )
                     schema_ready = bool(cursor.fetchone()[0])
-                key = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY")
-                encryption_ready = False
-                if key:
-                    try:
-                        _tenant_fernet(key, tenant_id)
-                        encryption_ready = True
-                    except RuntimeError:
-                        encryption_ready = False
-            enabled = (
-                _enabled()
-                and encryption_ready
-                and os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY_VERSION", "1") == "1"
-                and schema_ready
-            )
+                key_versions = supported_sync_key_versions()
+                active_version = active_sync_key_version()
+                encryption_ready = active_version in key_versions
+                if encryption_ready:
+                    _tenant_fernet(_master_key_for_version(active_version), tenant_id, active_version)
+            enabled = _enabled() and encryption_ready and schema_ready
             response = jsonify({
                 "contractVersion": 1,
                 "syncEnabled": enabled,
                 "idempotencySupported": enabled,
                 "maxOperationsPerRequest": 1,
                 "supportedOperationSchemaVersions": [1],
+                "encryptionKeyVersion": active_version,
+                "supportedEncryptionKeyVersions": key_versions,
             })
             return _no_store(response)
         except (psycopg.Error, RuntimeError):
@@ -230,10 +276,12 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
 
     @blueprint.post("/api/v1/sync/operations")
     def enqueue_sync_operation():
-        if not _enabled() or os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY_VERSION", "1") != "1":
+        if not _enabled():
             return _no_store((jsonify({"code": "SYNC_DISABLED", "message": "Sincronização remota ainda não está habilitada."}), 503))
-        encryption_key = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY")
-        if not encryption_key:
+        try:
+            encryption_key_version = active_sync_key_version()
+            _master_key_for_version(encryption_key_version)
+        except RuntimeError:
             return _no_store((jsonify({"code": "SYNC_DISABLED", "message": "Configuração segura de sincronização indisponível."}), 503))
         if not request.is_json:
             return _no_store((jsonify({"code": "JSON_REQUIRED", "message": "Envie uma operação em JSON."}), 400))
@@ -253,13 +301,13 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                 token, tenant_id, error = authenticated_tenant(conn)
                 if error:
                     return _no_store(error)
-                ciphertext = encrypt_sync_payload(validated["payload_bytes"], tenant_id, encryption_key)
+                ciphertext = encrypt_sync_payload(validated["payload_bytes"], tenant_id, key_version=encryption_key_version)
                 session_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
                 with conn.cursor() as cursor:
                     cursor.execute(
                         """SELECT outcome, operation_id, server_revision
                              FROM public.kappa_enqueue_android_sync_operation_for_session(
-                                 %s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                                 %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
                              )""",
                         (
                             session_hash,
@@ -272,6 +320,7 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                             validated["schema_version"],
                             ciphertext,
                             validated["payload_sha256"],
+                            encryption_key_version,
                         ),
                     )
                     outcome, stored_operation_id, server_revision = cursor.fetchone()
