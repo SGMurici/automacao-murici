@@ -56,7 +56,7 @@ def _canonical_uuid(value, field):
     return parsed
 
 
-def validate_sync_request(body, request_id_header, idempotency_header):
+def validate_sync_request(body, request_id_header, idempotency_header, contract_version_header="1"):
     if not isinstance(body, dict):
         raise KappaSyncContractError("Corpo JSON inválido.")
     expected = {
@@ -66,7 +66,7 @@ def validate_sync_request(body, request_id_header, idempotency_header):
     }
     if set(body) != expected:
         raise KappaSyncContractError("Campos da operação não correspondem ao contrato v1.")
-    if type(body["contractVersion"]) is not int or body["contractVersion"] != 1:
+    if contract_version_header != "1" or type(body["contractVersion"]) is not int or body["contractVersion"] != 1:
         raise KappaSyncContractError("Versão de contrato não suportada.")
     request_id = _canonical_uuid(body["requestId"], "requestId")
     if request_id_header != str(request_id):
@@ -159,6 +159,8 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
     blueprint = Blueprint("kappa_android_sync_api", __name__)
 
     def authenticated_tenant(conn):
+        if request.headers.get("X-Kappa-Contract-Version") != "1":
+            return None, None, (jsonify({"code": "CONTRACT_VERSION_UNSUPPORTED", "message": "Versão de contrato não suportada."}), 400)
         header = request.headers.get("Authorization", "")
         scheme, separator, token = header.partition(" ")
         if not separator or scheme.lower() != "bearer" or not token or len(token) > 512:
@@ -247,6 +249,7 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                 body,
                 request.headers.get("X-Request-ID", ""),
                 request.headers.get("Idempotency-Key", ""),
+                request.headers.get("X-Kappa-Contract-Version", ""),
             )
         except (KappaSyncContractError, ValueError, TypeError):
             return _no_store((jsonify({"code": "SYNC_CONTRACT_INVALID", "message": "Operação fora do contrato de sincronização v1."}), 400))
