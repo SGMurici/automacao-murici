@@ -170,6 +170,7 @@ class KappaSyncApiRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "KAPPA_SYNC_API_ENABLED": "true",
             "KAPPA_SYNC_ENCRYPTION_KEY": self.key,
+            "KAPPA_SYNC_ENCRYPTION_KEY_VERSION": "1",
         }, clear=False):
             response = self.client.get("/api/v1/sync/capabilities", headers=self.headers)
         self.assertFalse(response.get_json()["syncEnabled"])
@@ -182,6 +183,7 @@ class KappaSyncApiRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "KAPPA_SYNC_API_ENABLED": "true",
             "KAPPA_SYNC_ENCRYPTION_KEY": self.key,
+            "KAPPA_SYNC_ENCRYPTION_KEY_VERSION": "1",
         }, clear=False):
             response = self.client.post("/api/v1/sync/operations", json=body, headers=headers)
         self.assertEqual(response.status_code, 202)
@@ -201,6 +203,7 @@ class KappaSyncApiRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "KAPPA_SYNC_API_ENABLED": "true",
             "KAPPA_SYNC_ENCRYPTION_KEY": self.key,
+            "KAPPA_SYNC_ENCRYPTION_KEY_VERSION": "1",
         }, clear=False):
             self.connection.outcome = "REPLAYED"
             replay = self.client.post("/api/v1/sync/operations", json=body, headers=headers)
@@ -219,6 +222,7 @@ class KappaSyncApiRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "KAPPA_SYNC_API_ENABLED": "true",
             "KAPPA_SYNC_ENCRYPTION_KEY": self.key,
+            "KAPPA_SYNC_ENCRYPTION_KEY_VERSION": "1",
         }, clear=False):
             invalid = self.client.post("/api/v1/sync/operations", json=body, headers=headers)
             unauthenticated = self.client.get(
