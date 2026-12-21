@@ -144,6 +144,7 @@ class KappaSyncApiRouteTests(unittest.TestCase):
         self.headers = {
             "Authorization": "Bearer valid-session-token",
             "X-Tenant-ID": str(self.tenant_id),
+            "X-Kappa-Contract-Version": "1",
         }
         self.key = Fernet.generate_key().decode("ascii")
 
@@ -231,6 +232,14 @@ class KappaSyncApiRouteTests(unittest.TestCase):
             )
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(unauthenticated.status_code, 401)
+        missing_contract = self.client.get(
+            "/api/v1/sync/capabilities",
+            headers={
+                "Authorization": "Bearer valid-session-token",
+                "X-Tenant-ID": str(self.tenant_id),
+            },
+        )
+        self.assertEqual(missing_contract.status_code, 400)
 
     def test_disabled_endpoint_does_not_touch_database(self):
         with patch.dict(os.environ, {"KAPPA_SYNC_API_ENABLED": "false"}, clear=False):
