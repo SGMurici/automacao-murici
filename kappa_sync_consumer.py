@@ -150,21 +150,98 @@ def process_one(get_db_connection) -> dict[str, Any] | None:
         }
 
 
+
+def _read_domain_record_for_rekey(get_db_connection, target_key_version):
+    with get_db_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM public.kappa_read_android_sync_domain_record_for_rekey(%s)",
+                (target_key_version,),
+            )
+            return cursor.fetchone()
+
+
+def _write_domain_record_rekey(
+    get_db_connection, tenant_id, aggregate_type, aggregate_id,
+    revision, old_key_version, ciphertext, digest, new_key_version,
+):
+    with get_db_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """SELECT public.kappa_update_android_sync_domain_record_key_for_worker(
+                    %s,%s,%s,%s,%s,%s,%s,%s
+                )""",
+                (
+                    tenant_id, aggregate_type, aggregate_id, revision,
+                    old_key_version, ciphertext, digest, new_key_version,
+                ),
+            )
+            return bool(cursor.fetchone()[0])
+
+
+def reencrypt_one_domain_record(get_db_connection) -> dict[str, Any] | None:
+    """Rotate one stored snapshot to the active key version using optimistic revision checks."""
+    target_version = active_sync_key_version()
+    row = _read_domain_record_for_rekey(get_db_connection, target_version)
+    if row is None:
+        return None
+    tenant_id, aggregate_type, aggregate_id, revision, ciphertext, digest, old_version = row
+    plaintext = decrypt_sync_payload(ciphertext, tenant_id, old_version)
+    try:
+        if hashlib.sha256(plaintext).hexdigest() != digest:
+            raise KappaSyncDomainError("DOMAIN_DIGEST_MISMATCH")
+        encrypted = encrypt_sync_payload(plaintext, tenant_id, key_version=target_version)
+        updated = _write_domain_record_rekey(
+            get_db_connection, tenant_id, aggregate_type, aggregate_id,
+            revision, old_version, encrypted, digest, target_version,
+        )
+        return {
+            "outcome": "REKEYED" if updated else "STALE",
+            "aggregate_type": aggregate_type,
+        }
+    finally:
+        del plaintext
+
+
+def purge_expired_sync_metadata(get_db_connection) -> dict[str, int]:
+    with get_db_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT payloads_purged,metadata_rows_purged FROM public.kappa_purge_android_sync_retention_for_worker()")
+            row = cursor.fetchone()
+            return {"payloads_purged": int(row[0]), "metadata_rows_purged": int(row[1])}
+
+
 def run_forever(get_db_connection, poll_seconds: float = 2.0) -> None:
     if os.environ.get("KAPPA_SYNC_CONSUMER_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}:
         raise RuntimeError("KAPPA_SYNC_CONSUMER_ENABLED precisa estar habilitado no worker de homologação.")
     if not 0.25 <= poll_seconds <= 30:
         raise ValueError("Intervalo de polling fora do limite permitido.")
+    last_retention_sweep = 0.0
     while True:
         try:
             result = process_one(get_db_connection)
             if result is None:
-                time.sleep(poll_seconds)
+                rekey_result = reencrypt_one_domain_record(get_db_connection)
+                if rekey_result is None:
+                    time.sleep(poll_seconds)
+                else:
+                    LOGGER.info(
+                        "sync_consumer key_rotation outcome=%s aggregate_type=%s",
+                        rekey_result["outcome"], rekey_result["aggregate_type"],
+                    )
             else:
                 LOGGER.info(
                     "sync_consumer outcome=%s aggregate_type=%s conflict_code=%s",
                     result["outcome"], result["aggregate_type"], result["conflict_code"],
                 )
+            now = time.monotonic()
+            if now - last_retention_sweep >= 300:
+                counts = purge_expired_sync_metadata(get_db_connection)
+                LOGGER.info(
+                    "sync_consumer retention payloads_purged=%s metadata_rows_purged=%s",
+                    counts["payloads_purged"], counts["metadata_rows_purged"],
+                )
+                last_retention_sweep = now
         except psycopg.Error:
             LOGGER.exception("sync_consumer database operation failed")
             time.sleep(min(poll_seconds * 4, 30))
