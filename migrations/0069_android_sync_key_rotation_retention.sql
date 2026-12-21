@@ -18,6 +18,24 @@ CREATE INDEX IF NOT EXISTS kappa_android_sync_retention_idx
     ON public.kappa_android_sync_operations(metadata_purge_at)
     WHERE metadata_purge_at IS NOT NULL;
 
+-- Existing rows from a staged/early worker deployment receive bounded deadlines.
+UPDATE public.kappa_android_sync_operations
+   SET payload_ciphertext=NULL,
+       payload_purge_at=NULL,
+       metadata_purge_at=COALESCE(metadata_purge_at,received_at+interval '180 days')
+ WHERE status='applied';
+
+UPDATE public.kappa_android_sync_operations
+   SET payload_purge_at=COALESCE(payload_purge_at,received_at+interval '90 days'),
+       metadata_purge_at=COALESCE(metadata_purge_at,received_at+interval '180 days')
+ WHERE status='conflict';
+
+UPDATE public.kappa_android_sync_operations
+   SET payload_ciphertext=NULL,
+       payload_purge_at=NULL,
+       metadata_purge_at=COALESCE(metadata_purge_at,received_at+interval '180 days')
+ WHERE status='rejected';
+
 -- New signature records the key version used for each ciphertext.
 DROP FUNCTION public.kappa_enqueue_android_sync_operation_for_session(
     text,uuid,uuid,text,text,text,text,integer,bytea,text
