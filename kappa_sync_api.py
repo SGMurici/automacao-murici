@@ -128,7 +128,7 @@ def configured_sync_keyring():
             master = base64.urlsafe_b64decode(encoded_key.encode("ascii"))
         except (ValueError, TypeError, AttributeError, UnicodeEncodeError) as error:
             raise RuntimeError("Chave de sincronização versionada inválida.") from error
-        if version not in range(1, 33) or len(master) != 32:
+        if version not in (1, 2) or len(master) != 32:
             raise RuntimeError("Chave de sincronização versionada inválida.")
         keyring[version] = encoded_key
     return keyring
@@ -162,7 +162,7 @@ def _tenant_fernet(master_key, tenant_id, key_version=1):
         master = base64.urlsafe_b64decode(master_key.encode("ascii"))
     except Exception as error:
         raise RuntimeError("Chave de sincronização inválida.") from error
-    if len(master) != 32 or key_version not in range(1, 33):
+    if len(master) != 32 or key_version not in (1, 2):
         raise RuntimeError("Chave de sincronização inválida.")
     tenant_key = hmac.new(
         master,
