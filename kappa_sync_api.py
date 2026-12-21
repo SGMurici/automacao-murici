@@ -142,11 +142,17 @@ def decrypt_sync_payload_for_test(ciphertext, tenant_id, master_key):
     return _tenant_fernet(master_key, tenant_id).decrypt(ciphertext)
 
 
-def _no_store(response):
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Pragma"] = "no-cache"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    return response
+def _no_store(result):
+    if isinstance(result, tuple):
+        response, status = result
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response, status
+    result.headers["Cache-Control"] = "no-store"
+    result.headers["Pragma"] = "no-cache"
+    result.headers["Referrer-Policy"] = "no-referrer"
+    return result
 
 
 def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_tenant_role):
@@ -175,7 +181,27 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                 token, tenant_id, error = authenticated_tenant(conn)
                 if error:
                     return _no_store(error)
-            enabled = _enabled() and bool(os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY"))
+            schema_ready = False
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """SELECT
+                           pg_catalog.to_regclass('public.kappa_android_sync_operations') IS NOT NULL
+                           AND pg_catalog.to_regprocedure(
+                               'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)'
+                           ) IS NOT NULL
+                           AND pg_catalog.has_function_privilege(
+                               current_user,
+                               'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)',
+                               'EXECUTE'
+                           )"""
+                )
+                schema_ready = bool(cursor.fetchone()[0])
+            enabled = (
+                _enabled()
+                and bool(os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY"))
+                and os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY_VERSION", "1") == "1"
+                and schema_ready
+            )
             response = jsonify({
                 "contractVersion": 1,
                 "syncEnabled": enabled,
