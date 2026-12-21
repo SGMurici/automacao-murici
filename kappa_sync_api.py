@@ -178,35 +178,42 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
     def sync_capabilities():
         try:
             with get_db_connection() as conn:
-                token, tenant_id, error = authenticated_tenant(conn)
+                _token, tenant_id, error = authenticated_tenant(conn)
                 if error:
                     return _no_store(error)
-            schema_ready = False
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    """SELECT
-                           pg_catalog.to_regclass('public.kappa_android_sync_operations') IS NOT NULL
-                           AND pg_catalog.to_regprocedure(
-                               'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)'
-                           ) IS NOT NULL
-                           AND pg_catalog.has_function_privilege(
-                               current_user,
-                               'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)',
-                               'EXECUTE'
-                           )
-                           AND pg_catalog.pg_has_role(
-                               current_user,'kappa_api_oauth_executor','member'
-                           )
-                           AND NOT COALESCE((
-                               SELECT r.rolsuper OR r.rolbypassrls
-                                 FROM pg_catalog.pg_roles AS r
-                                WHERE r.rolname=current_user
-                           ),true)"""
-                )
-                schema_ready = bool(cursor.fetchone()[0])
+                with conn.cursor() as cursor:
+                    cursor.execute(
+                        """SELECT
+                               pg_catalog.to_regclass('public.kappa_android_sync_operations') IS NOT NULL
+                               AND pg_catalog.to_regprocedure(
+                                   'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)'
+                               ) IS NOT NULL
+                               AND pg_catalog.has_function_privilege(
+                                   current_user,
+                                   'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)',
+                                   'EXECUTE'
+                               )
+                               AND pg_catalog.pg_has_role(
+                                   current_user,'kappa_api_oauth_executor','member'
+                               )
+                               AND NOT COALESCE((
+                                   SELECT r.rolsuper OR r.rolbypassrls
+                                     FROM pg_catalog.pg_roles AS r
+                                    WHERE r.rolname=current_user
+                               ),true)"""
+                    )
+                    schema_ready = bool(cursor.fetchone()[0])
+                key = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY")
+                encryption_ready = False
+                if key:
+                    try:
+                        _tenant_fernet(key, tenant_id)
+                        encryption_ready = True
+                    except RuntimeError:
+                        encryption_ready = False
             enabled = (
                 _enabled()
-                and bool(os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY"))
+                and encryption_ready
                 and os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY_VERSION", "1") == "1"
                 and schema_ready
             )
@@ -218,7 +225,7 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                 "supportedOperationSchemaVersions": [1],
             })
             return _no_store(response)
-        except psycopg.Error:
+        except (psycopg.Error, RuntimeError):
             return _no_store((jsonify({"code": "SYNC_UNAVAILABLE", "message": "Serviço de sincronização indisponível."}), 503))
 
     @blueprint.post("/api/v1/sync/operations")
