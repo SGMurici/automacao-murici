@@ -12,7 +12,7 @@ import os
 import re
 import uuid
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet
 from flask import Blueprint, jsonify, request
 import psycopg
 
@@ -215,7 +215,7 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
 
     @blueprint.post("/api/v1/sync/operations")
     def enqueue_sync_operation():
-        if not _enabled():
+        if not _enabled() or os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY_VERSION", "1") != "1":
             return _no_store((jsonify({"code": "SYNC_DISABLED", "message": "Sincronização remota ainda não está habilitada."}), 503))
         encryption_key = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY")
         if not encryption_key:
@@ -259,6 +259,8 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                         ),
                     )
                     outcome, stored_operation_id, server_revision = cursor.fetchone()
+            if outcome not in {"CREATED", "REPLAYED", "CONFLICT"}:
+                return _no_store((jsonify({"code": "SYNC_UNAVAILABLE", "message": "Resposta interna de sincronização inválida."}), 503))
             response_body = {
                 "contractVersion": 1,
                 "requestId": validated["request_id"],
