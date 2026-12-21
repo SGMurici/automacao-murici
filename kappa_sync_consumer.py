@@ -15,7 +15,7 @@ from typing import Any
 import psycopg
 from cryptography.fernet import InvalidToken
 
-from kappa_sync_api import decrypt_sync_payload_for_test, encrypt_sync_payload
+from kappa_sync_api import active_sync_key_version, decrypt_sync_payload, encrypt_sync_payload
 
 LOGGER = logging.getLogger("kappa.sync.consumer")
 APPROVED_AGGREGATES = {"CAREER_PROFILE", "COMPETENCY", "CAREER_GOAL", "APPLICATION"}
@@ -96,10 +96,7 @@ def process_one(get_db_connection) -> dict[str, Any] | None:
         key_version, _attempt_count,
     ) = row
     try:
-        if key_version != 1:
-            raise KappaSyncDomainError("ENCRYPTION_KEY_VERSION_UNSUPPORTED")
-        master_key = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY", "")
-        plaintext = decrypt_sync_payload_for_test(payload_ciphertext, tenant_id, master_key)
+        plaintext = decrypt_sync_payload(payload_ciphertext, tenant_id, key_version)
         try:
             if hashlib.sha256(plaintext).hexdigest() != payload_sha256:
                 raise KappaSyncDomainError("PAYLOAD_DIGEST_MISMATCH")
@@ -111,11 +108,16 @@ def process_one(get_db_connection) -> dict[str, Any] | None:
             record_digest = None
             if record is not None:
                 record_bytes = canonical_json(record)
-                encrypted_record = encrypt_sync_payload(record_bytes, tenant_id, master_key)
+                output_key_version = active_sync_key_version()
+                encrypted_record = encrypt_sync_payload(
+                    record_bytes, tenant_id, key_version=output_key_version
+                )
                 record_digest = hashlib.sha256(record_bytes).hexdigest()
+            else:
+                output_key_version = active_sync_key_version()
             outcome, revision, conflict_code = _finish_one(
                 get_db_connection, row_id, base_revision, encrypted_record,
-                record_digest, key_version,
+                record_digest, output_key_version,
             )
             return {
                 "outcome": outcome,
