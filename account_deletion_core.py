@@ -206,6 +206,28 @@ def complete_deletion_step(
         )
     return True
 
+def purge_android_sync_data_for_user(cur, user_id):
+    """Erase sync inbox and encrypted domain snapshots before deleting an account."""
+    cur.execute(
+        """SELECT
+               pg_catalog.to_regclass('public.kappa_android_sync_operations') IS NOT NULL,
+               pg_catalog.to_regclass('public.kappa_android_sync_domain_records') IS NOT NULL"""
+    )
+    available = cur.fetchone()
+    if not available:
+        return
+    if available[0]:
+        cur.execute(
+            "DELETE FROM public.kappa_android_sync_operations WHERE user_id = %s",
+            (user_id,),
+        )
+    if available[1]:
+        cur.execute(
+            "DELETE FROM public.kappa_android_sync_domain_records WHERE user_id = %s",
+            (user_id,),
+        )
+
+
 def process_primary_database_deletion(conn, request_id):
     """Purge known user-linked PostgreSQL identity data after external steps finish.
 
@@ -360,6 +382,11 @@ def process_primary_database_deletion(conn, request_id):
             )
             if cur.rowcount != 1:
                 raise GlobalAdministratorMustBeRevoked()
+
+        # Remove account-scoped sync ciphertext and domain snapshots only after
+        # all provider, app-storage, backup and legal-retention gates have completed.
+        # The migration may not yet exist in older deployments, so resolve tables first.
+        purge_android_sync_data_for_user(cur, user_id)
 
         # Remove user-attributed audit records rather than retaining metadata
         # that could identify the deleted account.
