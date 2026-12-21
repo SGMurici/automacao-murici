@@ -38,6 +38,7 @@ CREATE TABLE public.kappa_android_sync_operations (
     schema_version integer NOT NULL,
     payload_ciphertext bytea NOT NULL,
     payload_sha256 char(64) NOT NULL,
+    encryption_key_version smallint NOT NULL DEFAULT 1 CHECK (encryption_key_version=1),
     status varchar(16) NOT NULL DEFAULT 'received',
     received_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
     updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -135,12 +136,17 @@ BEGIN
     SELECT * INTO v_existing
       FROM public.kappa_android_sync_operations AS existing
      WHERE existing.tenant_id=v_tenant_id
-       AND (existing.idempotency_key=p_idempotency_key OR existing.operation_id=p_operation_id)
-     FOR UPDATE;
+       AND existing.idempotency_key=p_idempotency_key;
 
     IF NOT FOUND THEN
-        RETURN QUERY SELECT 'CONFLICT'::text,p_operation_id,NULL::text;
-        RETURN;
+        SELECT * INTO v_existing
+          FROM public.kappa_android_sync_operations AS existing
+         WHERE existing.tenant_id=v_tenant_id
+           AND existing.operation_id=p_operation_id;
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT 'CONFLICT'::text,p_operation_id,NULL::text;
+            RETURN;
+        END IF;
     END IF;
 
     IF v_existing.user_id=v_user_id
