@@ -162,17 +162,17 @@ def _read_domain_record_for_rekey(get_db_connection, target_key_version):
 
 
 def _write_domain_record_rekey(
-    get_db_connection, tenant_id, aggregate_type, aggregate_id,
+    get_db_connection, tenant_id, user_id, aggregate_type, aggregate_id,
     revision, old_key_version, ciphertext, digest, new_key_version,
 ):
     with get_db_connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(
                 """SELECT public.kappa_update_android_sync_domain_record_key_for_worker(
-                    %s,%s,%s,%s,%s,%s,%s,%s
+                    %s,%s,%s,%s,%s,%s,%s,%s,%s
                 )""",
                 (
-                    tenant_id, aggregate_type, aggregate_id, revision,
+                    tenant_id, user_id, aggregate_type, aggregate_id, revision,
                     old_key_version, ciphertext, digest, new_key_version,
                 ),
             )
@@ -185,14 +185,14 @@ def reencrypt_one_domain_record(get_db_connection) -> dict[str, Any] | None:
     row = _read_domain_record_for_rekey(get_db_connection, target_version)
     if row is None:
         return None
-    tenant_id, aggregate_type, aggregate_id, revision, ciphertext, digest, old_version = row
+    tenant_id, user_id, aggregate_type, aggregate_id, revision, ciphertext, digest, old_version = row
     plaintext = decrypt_sync_payload(ciphertext, tenant_id, old_version)
     try:
         if hashlib.sha256(plaintext).hexdigest() != digest:
             raise KappaSyncDomainError("DOMAIN_DIGEST_MISMATCH")
         encrypted = encrypt_sync_payload(plaintext, tenant_id, key_version=target_version)
         updated = _write_domain_record_rekey(
-            get_db_connection, tenant_id, aggregate_type, aggregate_id,
+            get_db_connection, tenant_id, user_id, aggregate_type, aggregate_id,
             revision, old_version, encrypted, digest, target_version,
         )
         return {
