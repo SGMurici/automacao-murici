@@ -2,7 +2,7 @@
 -- Apply only in disposable PostgreSQL 16/18.7 until reviewed and explicitly approved.
 
 ALTER TABLE public.kappa_android_sync_operations
-    DROP CONSTRAINT kappa_android_sync_operations_encryption_key_version_check,
+    DROP CONSTRAINT IF EXISTS kappa_android_sync_operations_encryption_key_version_check,
     ADD CONSTRAINT kappa_android_sync_operations_encryption_key_version_check
         CHECK (encryption_key_version IN (1,2)),
     ALTER COLUMN payload_ciphertext DROP NOT NULL,
@@ -10,9 +10,13 @@ ALTER TABLE public.kappa_android_sync_operations
     ADD COLUMN metadata_purge_at timestamptz;
 
 ALTER TABLE public.kappa_android_sync_domain_records
-    DROP CONSTRAINT kappa_android_sync_domain_records_encryption_key_version_check,
+    DROP CONSTRAINT IF EXISTS kappa_android_sync_domain_records_encryption_key_version_check,
     ADD CONSTRAINT kappa_android_sync_domain_records_encryption_key_version_check
         CHECK (encryption_key_version IN (1,2));
+
+CREATE INDEX IF NOT EXISTS kappa_android_sync_retention_idx
+    ON public.kappa_android_sync_operations(metadata_purge_at)
+    WHERE metadata_purge_at IS NOT NULL;
 
 -- New signature records the key version used for each ciphertext.
 DROP FUNCTION public.kappa_enqueue_android_sync_operation_for_session(
@@ -189,6 +193,13 @@ AS $$
 DECLARE v_payloads bigint; v_rows bigint;
 BEGIN
     UPDATE public.kappa_android_sync_operations
+       SET payload_ciphertext=NULL,
+           payload_purge_at=NULL,
+           metadata_purge_at=COALESCE(metadata_purge_at,pg_catalog.now()+interval '180 days'),
+           updated_at=pg_catalog.now()
+     WHERE status='rejected' AND metadata_purge_at IS NULL;
+
+    UPDATE public.kappa_android_sync_operations
        SET payload_ciphertext=NULL,updated_at=pg_catalog.now()
      WHERE payload_ciphertext IS NOT NULL
        AND payload_purge_at IS NOT NULL AND payload_purge_at <= pg_catalog.now()
@@ -220,3 +231,70 @@ BEGIN
     THEN RAISE EXCEPTION 'Sync retention capability privilege invariant failed'; END IF;
 END;
 $$;
+
+
+-- Optimistic re-encryption lets a worker rotate stored domain snapshots without
+-- returning plaintext to the API process or exposing direct table DML.
+CREATE OR REPLACE FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(
+    p_target_key_version smallint
+) RETURNS TABLE(
+    tenant_id uuid,aggregate_type text,aggregate_id text,server_revision bigint,
+    payload_ciphertext bytea,payload_sha256 text,encryption_key_version smallint
+)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog
+AS $$
+    SELECT record.tenant_id,record.aggregate_type::text,record.aggregate_id::text,
+           record.server_revision,record.payload_ciphertext,record.payload_sha256::text,
+           record.encryption_key_version
+      FROM public.kappa_android_sync_domain_records AS record
+     WHERE NOT record.is_deleted
+       AND record.payload_ciphertext IS NOT NULL
+       AND record.encryption_key_version <> p_target_key_version
+       AND p_target_key_version IN (1,2)
+     ORDER BY record.updated_at,record.tenant_id,record.aggregate_type,record.aggregate_id
+     LIMIT 1
+$$;
+
+CREATE OR REPLACE FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
+    p_tenant_id uuid,p_aggregate_type text,p_aggregate_id text,
+    p_server_revision bigint,p_old_key_version smallint,
+    p_ciphertext bytea,p_sha256 text,p_new_key_version smallint
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
+AS $$
+DECLARE v_rows integer;
+BEGIN
+    IF p_tenant_id IS NULL
+       OR p_aggregate_type NOT IN ('CAREER_PROFILE','COMPETENCY','CAREER_GOAL','APPLICATION')
+       OR p_aggregate_id IS NULL OR p_server_revision <= 0
+       OR p_old_key_version NOT IN (1,2) OR p_new_key_version NOT IN (1,2)
+       OR p_old_key_version = p_new_key_version
+       OR p_ciphertext IS NULL OR pg_catalog.octet_length(p_ciphertext) NOT BETWEEN 1 AND 90000
+       OR p_sha256 IS NULL OR p_sha256 !~ '^[0-9a-f]{64}$'
+    THEN RAISE EXCEPTION 'Invalid Android sync rekey request'; END IF;
+
+    UPDATE public.kappa_android_sync_domain_records
+       SET payload_ciphertext=p_ciphertext,payload_sha256=p_sha256,
+           encryption_key_version=p_new_key_version,updated_at=pg_catalog.now()
+     WHERE tenant_id=p_tenant_id AND aggregate_type=p_aggregate_type
+       AND aggregate_id=p_aggregate_id AND server_revision=p_server_revision
+       AND encryption_key_version=p_old_key_version AND NOT is_deleted;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    RETURN v_rows=1;
+END;
+$$;
+
+ALTER FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint)
+    OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
+    uuid,text,text,bigint,smallint,bytea,text,smallint
+) OWNER TO kappa_oauth_capability_owner;
+REVOKE ALL ON FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
+    uuid,text,text,bigint,smallint,bytea,text,smallint
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint)
+    TO kappa_sync_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
+    uuid,text,text,bigint,smallint,bytea,text,smallint
+) TO kappa_sync_worker_executor;
