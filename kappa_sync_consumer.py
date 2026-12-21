@@ -242,6 +242,6 @@ def run_forever(get_db_connection, poll_seconds: float = 2.0) -> None:
                     counts["payloads_purged"], counts["metadata_rows_purged"],
                 )
                 last_retention_sweep = now
-        except psycopg.Error:
-            LOGGER.exception("sync_consumer database operation failed")
+        except (psycopg.Error, RuntimeError, InvalidToken, ValueError) as error:
+            LOGGER.error("sync_consumer paused error_type=%s", type(error).__name__)
             time.sleep(min(poll_seconds * 4, 30))
