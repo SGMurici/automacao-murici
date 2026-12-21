@@ -211,37 +211,47 @@ def purge_expired_sync_metadata(get_db_connection) -> dict[str, int]:
             return {"payloads_purged": int(row[0]), "metadata_rows_purged": int(row[1])}
 
 
-def run_forever(get_db_connection, poll_seconds: float = 2.0) -> None:
+def run_forever(get_db_connection, poll_seconds: float = 2.0, stop_event=None) -> None:
+    """Run until stop_event is set; event.wait makes SIGTERM shutdown prompt."""
     if os.environ.get("KAPPA_SYNC_CONSUMER_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}:
         raise RuntimeError("KAPPA_SYNC_CONSUMER_ENABLED precisa estar habilitado no worker de homologação.")
     if not 0.25 <= poll_seconds <= 30:
         raise ValueError("Intervalo de polling fora do limite permitido.")
+    def wait(seconds):
+        if stop_event is None:
+            time.sleep(seconds)
+            return False
+        return stop_event.wait(seconds)
+
     last_retention_sweep = 0.0
-    while True:
+    while stop_event is None or not stop_event.is_set():
         try:
             result = process_one(get_db_connection)
             if result is None:
                 rekey_result = reencrypt_one_domain_record(get_db_connection)
                 if rekey_result is None:
-                    time.sleep(poll_seconds)
+                    if wait(poll_seconds):
+                        break
                 else:
                     LOGGER.info(
-                        "sync_consumer key_rotation outcome=%s aggregate_type=%s",
+                        "sync_consumer metric=key_rotation outcome=%s aggregate_type=%s",
                         rekey_result["outcome"], rekey_result["aggregate_type"],
                     )
             else:
                 LOGGER.info(
-                    "sync_consumer outcome=%s aggregate_type=%s conflict_code=%s",
+                    "sync_consumer metric=operation outcome=%s aggregate_type=%s conflict_code=%s",
                     result["outcome"], result["aggregate_type"], result["conflict_code"],
                 )
             now = time.monotonic()
             if now - last_retention_sweep >= 300:
                 counts = purge_expired_sync_metadata(get_db_connection)
                 LOGGER.info(
-                    "sync_consumer retention payloads_purged=%s metadata_rows_purged=%s",
+                    "sync_consumer metric=retention payloads_purged=%s metadata_rows_purged=%s",
                     counts["payloads_purged"], counts["metadata_rows_purged"],
                 )
                 last_retention_sweep = now
         except (psycopg.Error, RuntimeError, InvalidToken, ValueError) as error:
-            LOGGER.error("sync_consumer paused error_type=%s", type(error).__name__)
-            time.sleep(min(poll_seconds * 4, 30))
+            LOGGER.error("sync_consumer metric=worker_error error_type=%s", type(error).__name__)
+            if wait(min(poll_seconds * 4, 30)):
+                break
+    LOGGER.info("sync_consumer metric=shutdown state=graceful")
