@@ -244,6 +244,16 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                                    ),
                                    'EXECUTE'
                                )
+                               AND pg_catalog.to_regprocedure(
+                                   'public.kappa_get_android_sync_operation_status_for_session(text,uuid,uuid)'
+                               ) IS NOT NULL
+                               AND pg_catalog.has_function_privilege(
+                                   current_user,
+                                   pg_catalog.to_regprocedure(
+                                       'public.kappa_get_android_sync_operation_status_for_session(text,uuid,uuid)'
+                                   ),
+                                   'EXECUTE'
+                               )
                                AND pg_catalog.pg_has_role(
                                    current_user,
                                    pg_catalog.to_regrole('kappa_api_oauth_executor'),
@@ -346,5 +356,47 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
             return _no_store((jsonify({"code": "SYNC_UNAVAILABLE", "message": "Não foi possível registrar a operação de sincronização."}), 503))
         except RuntimeError:
             return _no_store((jsonify({"code": "SYNC_UNAVAILABLE", "message": "Configuração segura de sincronização indisponível."}), 503))
+
+
+    @blueprint.get("/api/v1/sync/operations/<uuid:operation_id>")
+    def get_sync_operation_status(operation_id):
+        if not _enabled():
+            return _no_store((jsonify({"code": "SYNC_DISABLED", "message": "Sincronização remota ainda não está habilitada."}), 503))
+        try:
+            with get_db_connection() as conn:
+                token, tenant_id, error = authenticated_tenant(conn)
+                if error:
+                    return _no_store(error)
+                session_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+                with conn.cursor() as cursor:
+                    cursor.execute(
+                        """SELECT operation_id,aggregate_type,aggregate_id,operation,status,
+                                  last_error_code,server_revision,processed_at
+                             FROM public.kappa_get_android_sync_operation_status_for_session(%s,%s,%s)""",
+                        (session_hash,tenant_id,operation_id),
+                    )
+                    row = cursor.fetchone()
+            if row is None:
+                return _no_store((jsonify({"code": "SYNC_OPERATION_NOT_FOUND", "message": "Operação não encontrada para esta conta."}), 404))
+            (
+                stored_operation_id,aggregate_type,aggregate_id,operation,status,
+                conflict_code,server_revision,processed_at,
+            ) = row
+            response = {
+                "contractVersion": 1,
+                "operationId": str(stored_operation_id),
+                "aggregateType": aggregate_type,
+                "aggregateId": aggregate_id,
+                "operation": operation,
+                "status": status.upper(),
+                "serverRevision": int(server_revision or 0),
+                "conflictCode": conflict_code,
+                "processedAt": processed_at.isoformat() if processed_at else None,
+            }
+            return _no_store(jsonify(response))
+        except psycopg.Error as error:
+            if error.sqlstate in {"28000", "42501"}:
+                return _no_store((jsonify({"code": "SYNC_FORBIDDEN", "message": "Operação não autorizada para esta sessão."}), 403))
+            return _no_store((jsonify({"code": "SYNC_UNAVAILABLE", "message": "Não foi possível consultar o estado da operação."}), 503))
 
     return blueprint
