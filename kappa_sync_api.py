@@ -190,11 +190,15 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
                                ) IS NOT NULL
                                AND pg_catalog.has_function_privilege(
                                    current_user,
-                                   'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)',
+                                   pg_catalog.to_regprocedure(
+                                       'public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text)'
+                                   ),
                                    'EXECUTE'
                                )
                                AND pg_catalog.pg_has_role(
-                                   current_user,'kappa_api_oauth_executor','member'
+                                   current_user,
+                                   pg_catalog.to_regrole('kappa_api_oauth_executor'),
+                                   'member'
                                )
                                AND NOT COALESCE((
                                    SELECT r.rolsuper OR r.rolbypassrls
