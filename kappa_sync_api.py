@@ -5,6 +5,7 @@ It does not apply domain mutations; downstream processing remains a separate,
 capability-bound worker/reconciliation slice.
 """
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -126,7 +127,7 @@ def configured_sync_keyring():
         try:
             version = int(raw_version)
             master = base64.urlsafe_b64decode(encoded_key.encode("ascii"))
-        except (ValueError, TypeError, AttributeError, UnicodeEncodeError) as error:
+        except (ValueError, TypeError, AttributeError, UnicodeEncodeError, binascii.Error) as error:
             raise RuntimeError("Chave de sincronização versionada inválida.") from error
         if version not in (1, 2) or len(master) != 32:
             raise RuntimeError("Chave de sincronização versionada inválida.")
