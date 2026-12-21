@@ -29,6 +29,9 @@ REQUIRED_FUNCTIONS = (
 REQUIRED_STATUS_FUNCTION = (
     "public.kappa_get_android_sync_operation_status_for_session(text,uuid,uuid)"
 )
+REQUIRED_ENQUEUE_FUNCTION = (
+    "public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text,smallint)"
+)
 REQUIRED_TABLES = (
     "public.kappa_android_sync_operations",
     "public.kappa_android_sync_domain_records",
@@ -94,6 +97,7 @@ def readiness_report(connection_factory, *, env=None):
                           pg_catalog.to_regprocedure(%s) IS NOT NULL,
                           pg_catalog.to_regprocedure(%s) IS NOT NULL,
                           pg_catalog.to_regprocedure(%s) IS NOT NULL,
+                          pg_catalog.to_regprocedure(%s) IS NOT NULL,
                           pg_catalog.has_function_privilege(current_user,%s,'EXECUTE'),
                           pg_catalog.has_function_privilege(current_user,%s,'EXECUTE'),
                           pg_catalog.has_function_privilege(current_user,%s,'EXECUTE'),
@@ -101,12 +105,12 @@ def readiness_report(connection_factory, *, env=None):
                           pg_catalog.has_function_privilege(current_user,%s,'EXECUTE')""",
                 (
                     EXPECTED_EXECUTOR_ROLE,*REQUIRED_TABLES,
-                    *REQUIRED_FUNCTIONS,REQUIRED_STATUS_FUNCTION,*REQUIRED_FUNCTIONS,
+                    *REQUIRED_FUNCTIONS,REQUIRED_STATUS_FUNCTION,REQUIRED_ENQUEUE_FUNCTION,*REQUIRED_FUNCTIONS,
                 ),
             )
             row = cur.fetchone()
     (db_user,is_member,operations_table,domain_table,*flags) = row
-    expected = [True,True,True,True,True,True,True,True,True,True,True]
+    expected = [True,True,True,True,True,True,True,True,True,True,True,True]
     if db_user != EXPECTED_RUNTIME_ROLE or not is_member or not operations_table or not domain_table:
         raise RuntimeError("Readiness SQL: principal, membership ou tabelas ausentes.")
     if list(flags) != expected:
