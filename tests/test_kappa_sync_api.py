@@ -228,7 +228,10 @@ class KappaSyncApiRouteTests(unittest.TestCase):
             invalid = self.client.post("/api/v1/sync/operations", json=body, headers=headers)
             unauthenticated = self.client.get(
                 "/api/v1/sync/capabilities",
-                headers={"X-Tenant-ID": str(self.tenant_id)},
+                headers={
+                    "X-Tenant-ID": str(self.tenant_id),
+                    "X-Kappa-Contract-Version": "1",
+                },
             )
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(unauthenticated.status_code, 401)
