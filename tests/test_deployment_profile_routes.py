@@ -50,6 +50,8 @@ disabled = {
     "debug_db": client.get("/db-test").status_code,
     "debug_crypto": client.get("/crypto-test").status_code,
     "debug_storage": client.post("/storage-test").status_code,
+    "sync_capabilities": client.get("/api/v1/sync/capabilities").status_code,
+    "sync_operations": client.post("/api/v1/sync/operations", json={}).status_code,
 }
 consent_sync_unauthenticated = client.post("/api/v1/consents/sync", json={"events": []}).status_code
 readiness = client.get("/readiness")
@@ -139,6 +141,8 @@ class DeploymentProfileRouteTests(unittest.TestCase):
         self.assertEqual(result["profile"], "full")
         self.assertIn("/api/v1/gmail/oauth/start", routes)
         self.assertIn("/api/v1/linkedin/oauth/start", routes)
+        self.assertIn("/api/v1/sync/capabilities", routes)
+        self.assertIn("/api/v1/sync/operations", routes)
         self.assertIn("/linkedin/login", routes)
         self.assertIn("/linkedin/callback", routes)
         self.assertIn("/linkedin/publish", routes)

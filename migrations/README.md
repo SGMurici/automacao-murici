@@ -367,3 +367,14 @@ The publisher readiness check also rejects any `LINKEDIN_CUSTOMER_REDIRECT_URI` 
 The worker preflight contract remains independent: `python linkedin_publish_worker.py --check` validates only `LINKEDIN_WORKER_DATABASE_URL`, `LINKEDIN_WORKER_EXPECTED_LOGIN`, the actual session login, and the dedicated executor membership. It must not claim, decrypt, or publish a queue item and does not require `TOKEN_ENCRYPTION_KEY` or `LINKEDIN_API_VERSION`; those are required only for publishing modes.
 
 Operational deployment and release gates are maintained in [`docs/security/linkedin-publisher-deployment-matrix.md`](../docs/security/linkedin-publisher-deployment-matrix.md). It documents the current Render resources, API/worker/OTP environment boundaries, OAuth/App Links, role contracts, and the coordinated scheduler cutover. It is a planning artifact, not deployment authorization.
+
+
+## Android offline-first synchronization inbox — 0067 (Draft)
+
+- `0067_android_encrypted_sync_inbox.sql` adds a tenant/user-scoped inbox with a unique tenant/idempotency key and operation identity. The server stores only Fernet ciphertext, a plaintext SHA-256 digest, and bounded metadata; it never stores the submitted JSON payload in plaintext.
+- The API encrypts payloads with a tenant-derived Fernet key from the separate `KAPPA_SYNC_ENCRYPTION_KEY`; key version 1 is explicit. The feature flag `KAPPA_SYNC_API_ENABLED` defaults off.
+- The SECURITY DEFINER enqueue capability derives user and tenant from the existing session/tenant resolver. The API executor receives EXECUTE only; it receives no direct DML on the inbox table. The capability owner receives only the table privileges needed to insert and compare idempotency records.
+- `GET /api/v1/sync/capabilities` reports enabled only when the feature flag, encryption key, key version, table, capability and current executor permission are all present.
+- `POST /api/v1/sync/operations` validates the exact v1 envelope, active Bearer session, selected tenant, allowed aggregate/action, bounded JSON payload and matching request/idempotency headers. Exact replay returns REPLAYED; reuse with a different operation or digest returns a conflict.
+- This inbox is a durable encrypted receipt, not yet a domain mutation processor. No worker applies the received profile/application changes in this slice. A separate consumer must be designed with per-aggregate authorization, revision checks and explicit conflict resolution before any domain state is changed.
+- The migration is forward-only and was not applied to Neon or any shared database. Validate in disposable PostgreSQL 16 and 18.7 with the actual capability roles before considering deployment.

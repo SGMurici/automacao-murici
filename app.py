@@ -29,6 +29,7 @@ import global_admin_core
 from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_triage_items
 from linkedin_oauth import CUSTOMER_REDIRECT_URI, linkedin_oauth_bp
 from linkedin_publications_api import create_linkedin_publications_blueprint
+from kappa_sync_api import create_kappa_sync_api_blueprint
 
 
 DEPLOYMENT_PROFILE = os.environ.get("KAPPA_DEPLOYMENT_PROFILE", "full").strip().lower()
@@ -58,6 +59,7 @@ PUBLISHER_DISABLED_ROUTE_PREFIXES = (
     "/db-test",
     "/crypto-test",
     "/storage-test",
+    "/api/v1/sync",
 )
 
 
@@ -185,6 +187,16 @@ def get_db_connection():
         raise RuntimeError("DATABASE_URL nao configurado.")
 
     return psycopg.connect(DATABASE_URL, connect_timeout=10)
+
+
+if DEPLOYMENT_PROFILE == "full":
+    app.register_blueprint(
+        create_kappa_sync_api_blueprint(
+            get_db_connection,
+            identity_core.validate_session,
+            authorization_core.active_tenant_role,
+        )
+    )
 
 
 def require_session_secret():
