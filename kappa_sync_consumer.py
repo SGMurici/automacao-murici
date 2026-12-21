@@ -1,0 +1,168 @@
+"""Idempotent consumer for the encrypted KAPPA sync inbox.
+
+The worker only handles the four approved career aggregates. It decrypts in
+memory, validates a strict revision envelope, and persists domain snapshots
+encrypted with the tenant-derived key. Raw payloads and identifiers are never
+written to logs.
+"""
+import hashlib
+import json
+import logging
+import os
+import time
+from typing import Any
+
+import psycopg
+from cryptography.fernet import InvalidToken
+
+from kappa_sync_api import decrypt_sync_payload_for_test, encrypt_sync_payload
+
+LOGGER = logging.getLogger("kappa.sync.consumer")
+APPROVED_AGGREGATES = {"CAREER_PROFILE", "COMPETENCY", "CAREER_GOAL", "APPLICATION"}
+MAX_RECORD_BYTES = 64 * 1024
+MAX_AGGREGATE_ID = 128
+
+
+class KappaSyncDomainError(ValueError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def canonical_json(value: dict[str, Any]) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def validate_domain_envelope(
+    payload: Any,
+    aggregate_type: str,
+    aggregate_id: str,
+    operation: str,
+) -> tuple[int, dict[str, Any] | None]:
+    if aggregate_type not in APPROVED_AGGREGATES:
+        raise KappaSyncDomainError("AGGREGATE_NOT_APPROVED")
+    if not isinstance(aggregate_id, str) or not 1 <= len(aggregate_id) <= MAX_AGGREGATE_ID:
+        raise KappaSyncDomainError("AGGREGATE_ID_INVALID")
+    if operation not in {"CREATE", "UPDATE", "DELETE"} or not isinstance(payload, dict):
+        raise KappaSyncDomainError("DOMAIN_ENVELOPE_INVALID")
+    expected = {"baseRevision"} if operation == "DELETE" else {"baseRevision", "record"}
+    if set(payload) != expected:
+        raise KappaSyncDomainError("DOMAIN_ENVELOPE_INVALID")
+    revision = payload.get("baseRevision")
+    if type(revision) is not int or revision < 0 or revision > 2**63 - 1:
+        raise KappaSyncDomainError("BASE_REVISION_INVALID")
+    if operation == "DELETE":
+        return revision, None
+    record = payload.get("record")
+    if not isinstance(record, dict) or record.get("id") != aggregate_id:
+        raise KappaSyncDomainError("AGGREGATE_ID_MISMATCH")
+    encoded = canonical_json(record)
+    if not encoded or len(encoded) > MAX_RECORD_BYTES:
+        raise KappaSyncDomainError("DOMAIN_RECORD_TOO_LARGE")
+    return revision, record
+
+
+def _claim_one(get_db_connection):
+    with get_db_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT * FROM public.kappa_claim_android_sync_operation_for_worker()")
+            return cursor.fetchone()
+
+
+def _finish_one(get_db_connection, row_id, base_revision, ciphertext, digest, key_version):
+    with get_db_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """SELECT outcome, server_revision, conflict_code
+                     FROM public.kappa_apply_android_sync_domain_operation_for_worker(
+                         %s,%s,%s,%s,%s
+                     )""",
+                (row_id, base_revision, ciphertext, digest, key_version),
+            )
+            return cursor.fetchone()
+
+
+def process_one(get_db_connection) -> dict[str, Any] | None:
+    """Claim and process one operation. Returns metadata only, never payload data."""
+    row = _claim_one(get_db_connection)
+    if row is None:
+        return None
+    (
+        row_id, tenant_id, _user_id, _operation_id, aggregate_type, aggregate_id,
+        operation, _schema_version, payload_ciphertext, payload_sha256,
+        key_version, _attempt_count,
+    ) = row
+    try:
+        if key_version != 1:
+            raise KappaSyncDomainError("ENCRYPTION_KEY_VERSION_UNSUPPORTED")
+        master_key = os.environ.get("KAPPA_SYNC_ENCRYPTION_KEY", "")
+        plaintext = decrypt_sync_payload_for_test(payload_ciphertext, tenant_id, master_key)
+        try:
+            if hashlib.sha256(plaintext).hexdigest() != payload_sha256:
+                raise KappaSyncDomainError("PAYLOAD_DIGEST_MISMATCH")
+            payload = json.loads(plaintext.decode("utf-8"))
+            base_revision, record = validate_domain_envelope(
+                payload, aggregate_type, aggregate_id, operation
+            )
+            encrypted_record = None
+            record_digest = None
+            if record is not None:
+                record_bytes = canonical_json(record)
+                encrypted_record = encrypt_sync_payload(record_bytes, tenant_id, master_key)
+                record_digest = hashlib.sha256(record_bytes).hexdigest()
+            outcome, revision, conflict_code = _finish_one(
+                get_db_connection, row_id, base_revision, encrypted_record,
+                record_digest, key_version,
+            )
+            return {
+                "outcome": outcome,
+                "aggregate_type": aggregate_type,
+                "server_revision": revision,
+                "conflict_code": conflict_code,
+            }
+        finally:
+            # Python bytes are immutable; release the only application reference promptly.
+            del plaintext
+    except KappaSyncDomainError as error:
+        outcome, revision, conflict_code = _finish_one(
+            get_db_connection, row_id, -1, None, None, key_version
+        )
+        return {
+            "outcome": outcome,
+            "aggregate_type": aggregate_type,
+            "server_revision": revision,
+            "conflict_code": error.code,
+        }
+    except (InvalidToken, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        outcome, revision, conflict_code = _finish_one(
+            get_db_connection, row_id, -1, None, None, key_version
+        )
+        return {
+            "outcome": outcome,
+            "aggregate_type": aggregate_type,
+            "server_revision": revision,
+            "conflict_code": "PAYLOAD_INVALID",
+        }
+
+
+def run_forever(get_db_connection, poll_seconds: float = 2.0) -> None:
+    if os.environ.get("KAPPA_SYNC_CONSUMER_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}:
+        raise RuntimeError("KAPPA_SYNC_CONSUMER_ENABLED precisa estar habilitado no worker de homologação.")
+    if not 0.25 <= poll_seconds <= 30:
+        raise ValueError("Intervalo de polling fora do limite permitido.")
+    while True:
+        try:
+            result = process_one(get_db_connection)
+            if result is None:
+                time.sleep(poll_seconds)
+            else:
+                LOGGER.info(
+                    "sync_consumer outcome=%s aggregate_type=%s conflict_code=%s",
+                    result["outcome"], result["aggregate_type"], result["conflict_code"],
+                )
+        except psycopg.Error:
+            LOGGER.exception("sync_consumer database operation failed")
+            time.sleep(min(poll_seconds * 4, 30))
