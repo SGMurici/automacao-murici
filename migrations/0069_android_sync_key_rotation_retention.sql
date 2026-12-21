@@ -14,6 +14,11 @@ ALTER TABLE public.kappa_android_sync_domain_records
     ADD CONSTRAINT kappa_android_sync_domain_records_encryption_key_version_check
         CHECK (encryption_key_version IN (1,2));
 
+-- A tenant may contain multiple accounts; aggregate identity is always user-scoped.
+ALTER TABLE public.kappa_android_sync_domain_records
+    DROP CONSTRAINT kappa_android_sync_domain_records_pkey,
+    ADD PRIMARY KEY (tenant_id,user_id,aggregate_type,aggregate_id);
+
 CREATE INDEX IF NOT EXISTS kappa_android_sync_retention_idx
     ON public.kappa_android_sync_operations(metadata_purge_at)
     WHERE metadata_purge_at IS NOT NULL;
@@ -152,6 +157,7 @@ BEGIN
      WHERE record.tenant_id=v_operation.tenant_id
        AND record.aggregate_type=v_operation.aggregate_type
        AND record.aggregate_id=v_operation.aggregate_id
+       AND record.user_id=v_operation.user_id
      FOR UPDATE;
     v_current_revision := COALESCE(v_current_revision,0);
 
@@ -187,7 +193,7 @@ BEGIN
         p_key_version,v_operation.operation='DELETE',pg_catalog.now(),
         CASE WHEN v_operation.operation='DELETE' THEN pg_catalog.now() ELSE NULL END
     )
-    ON CONFLICT (tenant_id,aggregate_type,aggregate_id) DO UPDATE SET
+    ON CONFLICT (tenant_id,user_id,aggregate_type,aggregate_id) DO UPDATE SET
         user_id=EXCLUDED.user_id,server_revision=EXCLUDED.server_revision,
         payload_ciphertext=EXCLUDED.payload_ciphertext,payload_sha256=EXCLUDED.payload_sha256,
         encryption_key_version=EXCLUDED.encryption_key_version,is_deleted=EXCLUDED.is_deleted,
@@ -256,12 +262,12 @@ $$;
 CREATE OR REPLACE FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(
     p_target_key_version smallint
 ) RETURNS TABLE(
-    tenant_id uuid,aggregate_type text,aggregate_id text,server_revision bigint,
+    tenant_id uuid,user_id uuid,aggregate_type text,aggregate_id text,server_revision bigint,
     payload_ciphertext bytea,payload_sha256 text,encryption_key_version smallint
 )
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
-    SELECT record.tenant_id,record.aggregate_type::text,record.aggregate_id::text,
+    SELECT record.tenant_id,record.user_id,record.aggregate_type::text,record.aggregate_id::text,
            record.server_revision,record.payload_ciphertext,record.payload_sha256::text,
            record.encryption_key_version
       FROM public.kappa_android_sync_domain_records AS record
@@ -274,7 +280,7 @@ AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
-    p_tenant_id uuid,p_aggregate_type text,p_aggregate_id text,
+    p_tenant_id uuid,p_user_id uuid,p_aggregate_type text,p_aggregate_id text,
     p_server_revision bigint,p_old_key_version smallint,
     p_ciphertext bytea,p_sha256 text,p_new_key_version smallint
 ) RETURNS boolean
@@ -282,7 +288,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
 DECLARE v_rows integer;
 BEGIN
-    IF p_tenant_id IS NULL
+    IF p_tenant_id IS NULL OR p_user_id IS NULL
        OR p_aggregate_type NOT IN ('CAREER_PROFILE','COMPETENCY','CAREER_GOAL','APPLICATION')
        OR p_aggregate_id IS NULL OR p_server_revision <= 0
        OR p_old_key_version NOT IN (1,2) OR p_new_key_version NOT IN (1,2)
@@ -294,8 +300,9 @@ BEGIN
     UPDATE public.kappa_android_sync_domain_records
        SET payload_ciphertext=p_ciphertext,payload_sha256=p_sha256,
            encryption_key_version=p_new_key_version,updated_at=pg_catalog.now()
-     WHERE tenant_id=p_tenant_id AND aggregate_type=p_aggregate_type
-       AND aggregate_id=p_aggregate_id AND server_revision=p_server_revision
+     WHERE tenant_id=p_tenant_id AND user_id=p_user_id
+       AND aggregate_type=p_aggregate_type AND aggregate_id=p_aggregate_id
+       AND server_revision=p_server_revision
        AND encryption_key_version=p_old_key_version AND NOT is_deleted;
     GET DIAGNOSTICS v_rows = ROW_COUNT;
     RETURN v_rows=1;
@@ -305,14 +312,14 @@ $$;
 ALTER FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint)
     OWNER TO kappa_oauth_capability_owner;
 ALTER FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
-    uuid,text,text,bigint,smallint,bytea,text,smallint
+    uuid,uuid,text,text,bigint,smallint,bytea,text,smallint
 ) OWNER TO kappa_oauth_capability_owner;
 REVOKE ALL ON FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
-    uuid,text,text,bigint,smallint,bytea,text,smallint
+    uuid,uuid,text,text,bigint,smallint,bytea,text,smallint
 ) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint)
     TO kappa_sync_worker_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
-    uuid,text,text,bigint,smallint,bytea,text,smallint
+    uuid,uuid,text,text,bigint,smallint,bytea,text,smallint
 ) TO kappa_sync_worker_executor;
