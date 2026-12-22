@@ -173,6 +173,7 @@ class KappaSyncFullLifecycleE2ETests(unittest.TestCase):
             )
 
         with patch.dict(os.environ, {
+            "KAPPA_SYNC_API_ENABLED": "true",
             "KAPPA_SYNC_ENCRYPTION_KEYS": self.keyring,
             "KAPPA_SYNC_ENCRYPTION_KEY_VERSION": "2",
         }, clear=True):
@@ -202,23 +203,32 @@ class KappaSyncFullLifecycleE2ETests(unittest.TestCase):
             self.assertNotIn("idempotencyKey", status_body)
 
         # The account-erasure capability deletes both the inbox and domain snapshots.
-        class ErasureCursor:
+        class ErasureConnection:
             def __init__(self, db):
                 self.db = db
                 self.row = None
+
+            def cursor(self):
+                # Support both connection.cursor().execute(...) and direct
+                # connection.execute(...) adapters used by the erasure core.
+                return self
+
             def execute(self, query, params=None):
                 if "to_regclass" in query:
                     self.row = (True, True)
                 elif "kappa_android_sync_operations" in query:
                     self.db.erased_operations.append(params[0])
+                    self.row = None
                 elif "kappa_android_sync_domain_records" in query:
                     self.db.erased_snapshots.append(params[0])
+                    self.row = None
+                else:
+                    raise AssertionError("Unexpected SQL capability in account-erasure test")
+
             def fetchone(self):
                 return self.row
-        class ErasureConnection:
-            def cursor(self):
-                return ErasureCursor(self.db)
-        purge_android_sync_data_for_user(ErasureConnection(), str(self.user_id))
+
+        purge_android_sync_data_for_user(ErasureConnection(self.db), str(self.user_id))
         self.assertEqual([str(self.user_id)], self.db.erased_operations)
         self.assertEqual([str(self.user_id)], self.db.erased_snapshots)
 
