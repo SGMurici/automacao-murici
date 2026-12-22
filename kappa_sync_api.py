@@ -347,6 +347,7 @@ def create_kappa_sync_api_blueprint(get_db_connection, validate_session, active_
             if server_revision:
                 response_body["serverRevision"] = str(server_revision)
             if outcome == "CONFLICT":
+                response_body["code"] = "IDEMPOTENCY_REPLAY_MISMATCH"
                 response_body["conflictCode"] = "IDEMPOTENCY_REPLAY_MISMATCH"
                 return _no_store((jsonify(response_body), 409))
             return _no_store((jsonify(response_body), 202 if outcome == "CREATED" else 200))
