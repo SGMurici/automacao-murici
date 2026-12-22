@@ -274,6 +274,7 @@ AS $$
 DECLARE
     v_payloads bigint := 0;
     v_rows bigint := 0;
+    v_actual bigint := 0;
     v_payload_days integer;
     v_metadata_days integer;
     v_policy_version bigint;
@@ -291,12 +292,16 @@ BEGIN
      WHERE status IN ('conflict','applied','rejected')
        AND (payload_purge_at IS NULL OR metadata_purge_at IS NULL);
 
-    UPDATE public.kappa_android_sync_operations
-       SET payload_ciphertext=NULL,payload_purge_at=NULL,updated_at=pg_catalog.now()
-     WHERE payload_ciphertext IS NOT NULL
-       AND payload_purge_at IS NOT NULL AND payload_purge_at <= pg_catalog.now()
-       AND status IN ('conflict','applied','rejected');
-    GET DIAGNOSTICS v_payloads = ROW_COUNT;
+    -- Lock the exact due rows, write the audit event first, then purge in the same
+    -- transaction. A count mismatch aborts the transaction, including its audit row.
+    SELECT pg_catalog.count(*) INTO v_payloads
+      FROM (
+          SELECT id FROM public.kappa_android_sync_operations
+           WHERE payload_ciphertext IS NOT NULL
+             AND payload_purge_at IS NOT NULL AND payload_purge_at <= pg_catalog.now()
+             AND status IN ('conflict','applied','rejected')
+           FOR UPDATE
+      ) AS due_payloads;
     IF v_payloads > 0 THEN
         INSERT INTO public.kappa_android_sync_retention_audit(
             action,policy_version,payload_retention_days,metadata_retention_days,
@@ -305,16 +310,37 @@ BEGIN
                   v_payloads,SESSION_USER,'Configured payload retention deadline elapsed');
     END IF;
 
-    DELETE FROM public.kappa_android_sync_operations
-     WHERE metadata_purge_at IS NOT NULL AND metadata_purge_at <= pg_catalog.now()
+    UPDATE public.kappa_android_sync_operations
+       SET payload_ciphertext=NULL,payload_purge_at=NULL,updated_at=pg_catalog.now()
+     WHERE payload_ciphertext IS NOT NULL
+       AND payload_purge_at IS NOT NULL AND payload_purge_at <= pg_catalog.now()
        AND status IN ('conflict','applied','rejected');
-    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    GET DIAGNOSTICS v_actual = ROW_COUNT;
+    IF v_actual <> v_payloads THEN
+        RAISE EXCEPTION 'Payload retention audit/purge row count mismatch: audited %, purged %',v_payloads,v_actual;
+    END IF;
+
+    SELECT pg_catalog.count(*) INTO v_rows
+      FROM (
+          SELECT id FROM public.kappa_android_sync_operations
+           WHERE metadata_purge_at IS NOT NULL AND metadata_purge_at <= pg_catalog.now()
+             AND status IN ('conflict','applied','rejected')
+           FOR UPDATE
+      ) AS due_metadata;
     IF v_rows > 0 THEN
         INSERT INTO public.kappa_android_sync_retention_audit(
             action,policy_version,payload_retention_days,metadata_retention_days,
             affected_rows,actor,rationale
         ) VALUES ('METADATA_PURGE',v_policy_version,v_payload_days,v_metadata_days,
                   v_rows,SESSION_USER,'Configured metadata retention deadline elapsed');
+    END IF;
+
+    DELETE FROM public.kappa_android_sync_operations
+     WHERE metadata_purge_at IS NOT NULL AND metadata_purge_at <= pg_catalog.now()
+       AND status IN ('conflict','applied','rejected');
+    GET DIAGNOSTICS v_actual = ROW_COUNT;
+    IF v_actual <> v_rows THEN
+        RAISE EXCEPTION 'Metadata retention audit/purge row count mismatch: audited %, purged %',v_rows,v_actual;
     END IF;
     RETURN QUERY SELECT v_payloads,v_rows;
 END;
