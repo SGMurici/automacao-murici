@@ -173,6 +173,7 @@ class KappaSyncFullLifecycleE2ETests(unittest.TestCase):
             )
 
         with patch.dict(os.environ, {
+            "KAPPA_SYNC_API_ENABLED": "true",
             "KAPPA_SYNC_ENCRYPTION_KEYS": self.keyring,
             "KAPPA_SYNC_ENCRYPTION_KEY_VERSION": "2",
         }, clear=True):
