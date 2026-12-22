@@ -129,9 +129,13 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
         cls.conn.commit()
         sql = MIGRATIONS[1].read_text(encoding="utf-8")
         with cls.conn.transaction():
-            with cls.assertRaises(psycopg.errors.RaiseException):
+            try:
                 with cls.conn.transaction():
                     cls.conn.execute(sql)
+            except psycopg.errors.RaiseException:
+                pass
+            else:
+                raise AssertionError("0068 accepted unsupported aggregate rows")
         cls.conn.execute(
             "DELETE FROM public.kappa_android_sync_operations WHERE idempotency_key=%s",
             ("unsupported-aggregate-preflight",),
@@ -158,20 +162,26 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
 
     def tearDown(self):
         self.conn.rollback()
+        self.conn.execute("DELETE FROM public.kappa_android_sync_operations WHERE tenant_id IN (%s,%s)", (self.tenant_a,self.tenant_b))
+        self.conn.execute("DELETE FROM public.kappa_android_sync_domain_records WHERE tenant_id IN (%s,%s)", (self.tenant_a,self.tenant_b))
+        self.conn.execute("DELETE FROM public.kappa_test_sync_sessions WHERE tenant_id IN (%s,%s)", (self.tenant_a,self.tenant_b))
+        self.conn.execute("DELETE FROM public.app_users WHERE id IN (%s,%s)", (self.user_a,self.user_b))
+        self.conn.execute("DELETE FROM public.tenants WHERE id IN (%s,%s)", (self.tenant_a,self.tenant_b))
+        self.conn.commit()
 
-    def _enqueue(self, token, tenant, operation_id=None, idem=None, aggregate_id="profile-1"):
+    def _enqueue(self, token, tenant, operation_id=None, idem=None, aggregate_id="profile-1", operation="CREATE"):
         operation_id = operation_id or uuid.uuid4()
         idem = idem or ("sync-" + uuid.uuid4().hex)
         query = """
             SELECT * FROM public.kappa_enqueue_android_sync_operation_for_session(
-                %s,%s,%s,%s,'CAREER_PROFILE',%s,'CREATE',1,%s,%s,1::smallint
+                %s,%s,%s,%s,'CAREER_PROFILE',%s,%s,1,%s,%s,1::smallint
             )
         """
         return self.conn.execute(query, (
             token,tenant,operation_id,idem,aggregate_id,b"\x01\x02","a"*64
         )).fetchone()
 
-    def test_acl_is_least_privilege_and_migrations_are_idempotent_by_contract(self):
+    def test_acl_is_least_privilege_and_idempotency_constraint_exists(self):
         api_can_claim = self.conn.execute("""
             SELECT pg_catalog.has_function_privilege(
                 'kappa_api_oauth_executor',
@@ -208,11 +218,9 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
         self.assertEqual("REPLAYED",replay[0])
         self.assertEqual("CONFLICT",conflict[0])
         with self.assertRaises(psycopg.Error):
-            self.conn.execute("SET ROLE kappa_api_oauth_executor")
-            try:
+            with self.conn.transaction():
+                self.conn.execute("SET ROLE kappa_api_oauth_executor")
                 self._enqueue(self.token_a,self.tenant_b)
-            finally:
-                self.conn.execute("RESET ROLE")
         # A second user in the same tenant cannot read the first user's status.
         self.conn.execute("SET ROLE kappa_api_oauth_executor")
         invisible = self.conn.execute("""
@@ -257,6 +265,29 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
              WHERE tenant_id=%s AND user_id=%s AND aggregate_id='rotation-profile'
         """, (self.tenant_a,self.user_a)).fetchone()[0]
         self.assertEqual(2,version)
+
+        # Revision mismatch is recorded as a conflict; payload remains until its deadline.
+        conflict_operation_id = uuid.uuid4()
+        self.conn.execute("SET ROLE kappa_api_oauth_executor")
+        conflict_created = self._enqueue(self.token_a,self.tenant_a,conflict_operation_id,aggregate_id="rotation-profile-update",operation="UPDATE")
+        self.conn.execute("RESET ROLE")
+        self.assertEqual("CREATED",conflict_created[0])
+        self.conn.execute("SET ROLE kappa_sync_worker_executor")
+        conflict_claim = self.conn.execute("SELECT * FROM public.kappa_claim_android_sync_operation_for_worker()").fetchone()
+        conflict_result = self.conn.execute("""
+            SELECT * FROM public.kappa_apply_android_sync_domain_operation_for_worker(
+                %s,99,%s,%s,2::smallint
+            )
+        """, (conflict_claim[0],b"\\x30\\x31","d"*64)).fetchone()
+        self.conn.execute("RESET ROLE")
+        self.assertEqual("CONFLICT",conflict_result[0])
+        conflict_payload = self.conn.execute("""
+            SELECT payload_ciphertext,payload_purge_at FROM public.kappa_android_sync_operations
+             WHERE operation_id=%s
+        """, (conflict_operation_id,)).fetchone()
+        self.assertIsNotNone(conflict_payload[0])
+        self.assertIsNotNone(conflict_payload[1])
+
         ciphertext = self.conn.execute("""
             SELECT payload_ciphertext,payload_purge_at FROM public.kappa_android_sync_operations
              WHERE operation_id=%s
@@ -304,14 +335,33 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
             SELECT EXISTS (SELECT 1 FROM public.kappa_android_sync_retention_audit
                             WHERE action='PAYLOAD_PURGE' AND affected_rows=1)
         """).fetchone()[0])
+        self.conn.execute("""
+            UPDATE public.kappa_android_sync_operations
+               SET metadata_purge_at=pg_catalog.now()-interval '1 second'
+             WHERE operation_id=%s
+        """, (op_id,))
+        self.conn.execute("SET ROLE kappa_sync_worker_executor")
+        metadata_purged = self.conn.execute("SELECT * FROM public.kappa_purge_android_sync_retention_for_worker()").fetchone()
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(1,metadata_purged[1])
+        self.assertTrue(self.conn.execute("""
+            SELECT EXISTS (SELECT 1 FROM public.kappa_android_sync_retention_audit
+                            WHERE action='METADATA_PURGE' AND affected_rows=1)
+        """).fetchone()[0])
 
         # Erasure is immediate and account-scoped, independent of the retention clock.
         self.conn.execute("SET ROLE kappa_api_oauth_executor")
         erasure_op = self._enqueue(self.token_b,self.tenant_a,aggregate_id="user-b-erasure")
         self.conn.execute("RESET ROLE")
         self.assertEqual("CREATED",erasure_op[0])
+        self.conn.execute("""
+            INSERT INTO public.kappa_android_sync_domain_records(
+                tenant_id,user_id,aggregate_type,aggregate_id,server_revision,
+                payload_ciphertext,payload_sha256,encryption_key_version
+            ) VALUES (%s,%s,'CAREER_PROFILE','user-b-erasure-domain',1,%s,%s,1)
+        """, (self.tenant_a,self.user_b,b"\\x44","e"*64))
         with self.conn.cursor() as cur:
-            purge_android_sync_data_for_user(cur,str(self.user_b))
+            purge_android_sync_data_for_user(cur,self.user_b)
         erased = self.conn.execute("""
             SELECT count(*) FROM public.kappa_android_sync_operations WHERE user_id=%s
         """, (self.user_b,)).fetchone()[0]
