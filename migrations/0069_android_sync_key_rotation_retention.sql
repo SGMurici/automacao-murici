@@ -14,6 +14,54 @@ ALTER TABLE public.kappa_android_sync_domain_records
     ADD CONSTRAINT kappa_android_sync_domain_records_encryption_key_version_check
         CHECK (encryption_key_version IN (1,2));
 
+-- Retention is configurable by a privileged database operator and versioned for audit.
+-- Audit rows contain aggregate counts only; no payload, user identifier, or plaintext is copied.
+CREATE TABLE public.kappa_android_sync_retention_policy (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    payload_retention_days integer NOT NULL DEFAULT 90 CHECK (payload_retention_days BETWEEN 1 AND 3650),
+    metadata_retention_days integer NOT NULL DEFAULT 180 CHECK (metadata_retention_days BETWEEN payload_retention_days AND 3650),
+    policy_version bigint NOT NULL DEFAULT 1 CHECK (policy_version > 0),
+    updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+    updated_by text NOT NULL DEFAULT CURRENT_USER,
+    rationale text NOT NULL DEFAULT 'Initial bounded retention policy'
+);
+INSERT INTO public.kappa_android_sync_retention_policy(singleton)
+VALUES (true) ON CONFLICT (singleton) DO NOTHING;
+
+CREATE TABLE public.kappa_android_sync_retention_audit (
+    audit_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    action text NOT NULL CHECK (action IN ('PAYLOAD_PURGE','METADATA_PURGE','POLICY_UPDATED')),
+    policy_version bigint NOT NULL,
+    payload_retention_days integer NOT NULL,
+    metadata_retention_days integer NOT NULL,
+    affected_rows bigint NOT NULL CHECK (affected_rows >= 0),
+    actor text NOT NULL,
+    rationale text NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+ALTER TABLE public.kappa_android_sync_retention_policy OWNER TO kappa_oauth_capability_owner;
+ALTER TABLE public.kappa_android_sync_retention_audit OWNER TO kappa_oauth_capability_owner;
+
+CREATE OR REPLACE FUNCTION public.kappa_audit_android_sync_retention_policy_change()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
+AS $kappa_retention_policy_audit$
+BEGIN
+    INSERT INTO public.kappa_android_sync_retention_audit(
+        action,policy_version,payload_retention_days,metadata_retention_days,
+        affected_rows,actor,rationale
+    ) VALUES (
+        'POLICY_UPDATED',NEW.policy_version,NEW.payload_retention_days,
+        NEW.metadata_retention_days,0,SESSION_USER,NEW.rationale
+    );
+    RETURN NEW;
+END;
+$kappa_retention_policy_audit$;
+ALTER FUNCTION public.kappa_audit_android_sync_retention_policy_change()
+    OWNER TO kappa_oauth_capability_owner;
+CREATE TRIGGER kappa_android_sync_retention_policy_audit
+AFTER UPDATE ON public.kappa_android_sync_retention_policy
+FOR EACH ROW EXECUTE FUNCTION public.kappa_audit_android_sync_retention_policy_change();
+
 -- A tenant may contain multiple accounts; aggregate identity is always user-scoped.
 ALTER TABLE public.kappa_android_sync_domain_records
     DROP CONSTRAINT kappa_android_sync_domain_records_pkey,
@@ -23,23 +71,23 @@ CREATE INDEX IF NOT EXISTS kappa_android_sync_retention_idx
     ON public.kappa_android_sync_operations(metadata_purge_at)
     WHERE metadata_purge_at IS NOT NULL;
 
--- Existing rows from a staged/early worker deployment receive bounded deadlines.
-UPDATE public.kappa_android_sync_operations
-   SET payload_ciphertext=NULL,
-       payload_purge_at=NULL,
-       metadata_purge_at=COALESCE(metadata_purge_at,received_at+interval '180 days')
- WHERE status='applied';
+-- Existing rows receive future purge deadlines; ciphertext remains available until the
+-- configured deadline is reached and the worker writes an aggregate audit event.
+UPDATE public.kappa_android_sync_operations AS operation_row
+   SET payload_purge_at=COALESCE(operation_row.payload_purge_at,
+           operation_row.received_at + interval '1 day' * policy.payload_retention_days),
+       metadata_purge_at=COALESCE(operation_row.metadata_purge_at,
+           operation_row.received_at + interval '1 day' * policy.metadata_retention_days)
+  FROM public.kappa_android_sync_retention_policy AS policy
+ WHERE policy.singleton AND operation_row.status IN ('applied','rejected');
 
-UPDATE public.kappa_android_sync_operations
-   SET payload_purge_at=COALESCE(payload_purge_at,received_at+interval '90 days'),
-       metadata_purge_at=COALESCE(metadata_purge_at,received_at+interval '180 days')
- WHERE status='conflict';
-
-UPDATE public.kappa_android_sync_operations
-   SET payload_ciphertext=NULL,
-       payload_purge_at=NULL,
-       metadata_purge_at=COALESCE(metadata_purge_at,received_at+interval '180 days')
- WHERE status='rejected';
+UPDATE public.kappa_android_sync_operations AS operation_row
+   SET payload_purge_at=COALESCE(operation_row.payload_purge_at,
+           operation_row.received_at + interval '1 day' * policy.payload_retention_days),
+       metadata_purge_at=COALESCE(operation_row.metadata_purge_at,
+           operation_row.received_at + interval '1 day' * policy.metadata_retention_days)
+  FROM public.kappa_android_sync_retention_policy AS policy
+ WHERE policy.singleton AND operation_row.status='conflict';
 
 -- New signature records the key version used for each ciphertext.
 DROP FUNCTION public.kappa_enqueue_android_sync_operation_for_session(
@@ -123,7 +171,14 @@ DECLARE
     v_current_deleted boolean := false;
     v_next_revision bigint;
     v_conflict text := NULL;
+    v_payload_retention_days integer;
+    v_metadata_retention_days integer;
 BEGIN
+    SELECT payload_retention_days,metadata_retention_days
+      INTO v_payload_retention_days,v_metadata_retention_days
+      FROM public.kappa_android_sync_retention_policy WHERE singleton;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Android sync retention policy is missing'; END IF;
+
     SELECT * INTO v_operation
       FROM public.kappa_android_sync_operations
      WHERE id=p_operation_row_id AND status='processing'
@@ -145,8 +200,8 @@ BEGIN
         UPDATE public.kappa_android_sync_operations
            SET status='rejected',last_error_code='DOMAIN_CONTRACT_INVALID',
                processed_at=pg_catalog.now(),lease_expires_at=NULL,
-               payload_ciphertext=NULL,payload_purge_at=NULL,
-               metadata_purge_at=pg_catalog.now()+interval '180 days',updated_at=pg_catalog.now()
+               payload_purge_at=pg_catalog.now()+interval '1 day' * v_payload_retention_days,
+               metadata_purge_at=pg_catalog.now()+interval '1 day' * v_metadata_retention_days,updated_at=pg_catalog.now()
          WHERE id=p_operation_row_id;
         RETURN QUERY SELECT 'REJECTED'::text,NULL::bigint,'DOMAIN_CONTRACT_INVALID'::text; RETURN;
     END IF;
@@ -175,8 +230,8 @@ BEGIN
         UPDATE public.kappa_android_sync_operations
            SET status='conflict',last_error_code=v_conflict,
                processed_at=pg_catalog.now(),lease_expires_at=NULL,
-               payload_purge_at=pg_catalog.now()+interval '90 days',
-               metadata_purge_at=pg_catalog.now()+interval '180 days',updated_at=pg_catalog.now()
+               payload_purge_at=pg_catalog.now()+interval '1 day' * v_payload_retention_days,
+               metadata_purge_at=pg_catalog.now()+interval '1 day' * v_metadata_retention_days,updated_at=pg_catalog.now()
          WHERE id=p_operation_row_id;
         RETURN QUERY SELECT 'CONFLICT'::text,v_current_revision,v_conflict; RETURN;
     END IF;
@@ -201,8 +256,10 @@ BEGIN
 
     UPDATE public.kappa_android_sync_operations
        SET status='applied',processed_at=pg_catalog.now(),lease_expires_at=NULL,
-           last_error_code=NULL,payload_ciphertext=NULL,payload_purge_at=NULL,
-           metadata_purge_at=pg_catalog.now()+interval '180 days',updated_at=pg_catalog.now()
+           last_error_code=NULL,
+           payload_purge_at=pg_catalog.now()+interval '1 day' * v_payload_retention_days,
+           metadata_purge_at=pg_catalog.now()+interval '1 day' * v_metadata_retention_days,
+           updated_at=pg_catalog.now()
      WHERE id=p_operation_row_id;
     RETURN QUERY SELECT 'APPLIED'::text,v_next_revision,NULL::text;
 END;
@@ -214,26 +271,77 @@ CREATE OR REPLACE FUNCTION public.kappa_purge_android_sync_retention_for_worker(
 RETURNS TABLE(payloads_purged bigint,metadata_rows_purged bigint)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
-DECLARE v_payloads bigint; v_rows bigint;
+DECLARE
+    v_payloads bigint := 0;
+    v_rows bigint := 0;
+    v_actual bigint := 0;
+    v_payload_days integer;
+    v_metadata_days integer;
+    v_policy_version bigint;
 BEGIN
+    SELECT payload_retention_days,metadata_retention_days,policy_version
+      INTO v_payload_days,v_metadata_days,v_policy_version
+      FROM public.kappa_android_sync_retention_policy WHERE singleton;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Android sync retention policy is missing'; END IF;
+
+    -- Repair missing deadlines without deleting data. Existing deadlines are never shortened.
     UPDATE public.kappa_android_sync_operations
-       SET payload_ciphertext=NULL,
-           payload_purge_at=NULL,
-           metadata_purge_at=COALESCE(metadata_purge_at,pg_catalog.now()+interval '180 days'),
+       SET payload_purge_at=COALESCE(payload_purge_at,received_at + interval '1 day' * v_payload_days),
+           metadata_purge_at=COALESCE(metadata_purge_at,received_at + interval '1 day' * v_metadata_days),
            updated_at=pg_catalog.now()
-     WHERE status='rejected' AND metadata_purge_at IS NULL;
+     WHERE status IN ('conflict','applied','rejected')
+       AND (payload_purge_at IS NULL OR metadata_purge_at IS NULL);
+
+    -- Lock the exact due rows, write the audit event first, then purge in the same
+    -- transaction. A count mismatch aborts the transaction, including its audit row.
+    SELECT pg_catalog.count(*) INTO v_payloads
+      FROM (
+          SELECT id FROM public.kappa_android_sync_operations
+           WHERE payload_ciphertext IS NOT NULL
+             AND payload_purge_at IS NOT NULL AND payload_purge_at <= pg_catalog.now()
+             AND status IN ('conflict','applied','rejected')
+           FOR UPDATE
+      ) AS due_payloads;
+    IF v_payloads > 0 THEN
+        INSERT INTO public.kappa_android_sync_retention_audit(
+            action,policy_version,payload_retention_days,metadata_retention_days,
+            affected_rows,actor,rationale
+        ) VALUES ('PAYLOAD_PURGE',v_policy_version,v_payload_days,v_metadata_days,
+                  v_payloads,SESSION_USER,'Configured payload retention deadline elapsed');
+    END IF;
 
     UPDATE public.kappa_android_sync_operations
-       SET payload_ciphertext=NULL,updated_at=pg_catalog.now()
+       SET payload_ciphertext=NULL,payload_purge_at=NULL,updated_at=pg_catalog.now()
      WHERE payload_ciphertext IS NOT NULL
        AND payload_purge_at IS NOT NULL AND payload_purge_at <= pg_catalog.now()
        AND status IN ('conflict','applied','rejected');
-    GET DIAGNOSTICS v_payloads = ROW_COUNT;
+    GET DIAGNOSTICS v_actual = ROW_COUNT;
+    IF v_actual <> v_payloads THEN
+        RAISE EXCEPTION 'Payload retention audit/purge row count mismatch: audited %, purged %',v_payloads,v_actual;
+    END IF;
+
+    SELECT pg_catalog.count(*) INTO v_rows
+      FROM (
+          SELECT id FROM public.kappa_android_sync_operations
+           WHERE metadata_purge_at IS NOT NULL AND metadata_purge_at <= pg_catalog.now()
+             AND status IN ('conflict','applied','rejected')
+           FOR UPDATE
+      ) AS due_metadata;
+    IF v_rows > 0 THEN
+        INSERT INTO public.kappa_android_sync_retention_audit(
+            action,policy_version,payload_retention_days,metadata_retention_days,
+            affected_rows,actor,rationale
+        ) VALUES ('METADATA_PURGE',v_policy_version,v_payload_days,v_metadata_days,
+                  v_rows,SESSION_USER,'Configured metadata retention deadline elapsed');
+    END IF;
 
     DELETE FROM public.kappa_android_sync_operations
      WHERE metadata_purge_at IS NOT NULL AND metadata_purge_at <= pg_catalog.now()
        AND status IN ('conflict','applied','rejected');
-    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    GET DIAGNOSTICS v_actual = ROW_COUNT;
+    IF v_actual <> v_rows THEN
+        RAISE EXCEPTION 'Metadata retention audit/purge row count mismatch: audited %, purged %',v_rows,v_actual;
+    END IF;
     RETURN QUERY SELECT v_payloads,v_rows;
 END;
 $$;

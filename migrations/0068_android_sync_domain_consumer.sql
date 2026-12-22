@@ -15,6 +15,26 @@ BEGIN
 END;
 $$;
 
+-- Fail before changing constraints if 0067 accepted rows outside the domain allowlist.
+-- Never delete, rewrite, or silently reclassify those operations to make this migration pass.
+DO $kappa_aggregate_preflight$
+DECLARE
+    v_invalid_count bigint;
+    v_invalid_types text;
+BEGIN
+    SELECT pg_catalog.count(*),
+           pg_catalog.string_agg(DISTINCT aggregate_type, ', ' ORDER BY aggregate_type)
+      INTO v_invalid_count,v_invalid_types
+      FROM public.kappa_android_sync_operations
+     WHERE aggregate_type NOT IN ('CAREER_PROFILE','COMPETENCY','CAREER_GOAL','APPLICATION');
+    IF v_invalid_count > 0 THEN
+        RAISE EXCEPTION '0068 preflight blocked: unsupported Android sync aggregate types exist'
+            USING DETAIL=pg_catalog.format('rows=%s; aggregate_types=%s',v_invalid_count,v_invalid_types),
+                  HINT='Review and explicitly resolve each operation under an approved compatibility policy; do not delete or reclassify automatically.';
+    END IF;
+END;
+$kappa_aggregate_preflight$;
+
 ALTER TABLE public.kappa_android_sync_operations
     ADD COLUMN attempt_count integer NOT NULL DEFAULT 0
         CHECK (attempt_count BETWEEN 0 AND 10000),
