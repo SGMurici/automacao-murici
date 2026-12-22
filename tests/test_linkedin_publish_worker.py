@@ -246,7 +246,7 @@ class LinkedInPublishWorkerScheduledModeTests(unittest.TestCase):
             "LINKEDIN_API_VERSION": "202608",
         }, clear=True), patch.object(worker, "_worker_connection_factory") as connection_factory, \
              patch.object(worker, "run_once") as run_once, patch.object(worker, "run_forever") as run_forever:
-            with self.assertRaisesRegex(RuntimeError, "enable the rollout flag only after technical readiness checks"):
+            with self.assertRaisesRegex(RuntimeError, "disabled until explicitly authorized for rollout after technical readiness checks"):
                 worker.main(["--once"])
 
         connection_factory.assert_not_called()
