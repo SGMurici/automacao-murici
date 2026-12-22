@@ -44,7 +44,7 @@ ALTER TABLE public.kappa_android_sync_retention_audit OWNER TO kappa_oauth_capab
 
 CREATE OR REPLACE FUNCTION public.kappa_audit_android_sync_retention_policy_change()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
+AS $kappa_retention_policy_audit$
 BEGIN
     INSERT INTO public.kappa_android_sync_retention_audit(
         action,policy_version,payload_retention_days,metadata_retention_days,
@@ -55,7 +55,7 @@ BEGIN
     );
     RETURN NEW;
 END;
-$;
+$kappa_retention_policy_audit$;
 ALTER FUNCTION public.kappa_audit_android_sync_retention_policy_change()
     OWNER TO kappa_oauth_capability_owner;
 CREATE TRIGGER kappa_android_sync_retention_policy_audit
