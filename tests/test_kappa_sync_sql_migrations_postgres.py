@@ -136,6 +136,15 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
                 pass
             else:
                 raise AssertionError("0068 accepted unsupported aggregate rows")
+        attempt_column = cls.conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                 WHERE table_schema='public' AND table_name='kappa_android_sync_operations'
+                   AND column_name='attempt_count'
+            )
+        """).fetchone()[0]
+        if attempt_column:
+            raise AssertionError("0068 preflight failed after partially applying DDL")
         cls.conn.execute(
             "DELETE FROM public.kappa_android_sync_operations WHERE idempotency_key=%s",
             ("unsupported-aggregate-preflight",),
