@@ -15,11 +15,6 @@ BEGIN
 END;
 $$;
 
-ALTER TABLE public.kappa_android_sync_operations
-    ADD COLUMN attempt_count integer NOT NULL DEFAULT 0
-        CHECK (attempt_count BETWEEN 0 AND 10000),
-    ADD COLUMN lease_expires_at timestamptz;
-
 -- Fail before changing constraints if 0067 accepted rows outside the domain allowlist.
 -- Never delete, rewrite, or silently reclassify those operations to make this migration pass.
 DO $kappa_aggregate_preflight$
@@ -39,6 +34,11 @@ BEGIN
     END IF;
 END;
 $kappa_aggregate_preflight$;
+
+ALTER TABLE public.kappa_android_sync_operations
+    ADD COLUMN attempt_count integer NOT NULL DEFAULT 0
+        CHECK (attempt_count BETWEEN 0 AND 10000),
+    ADD COLUMN lease_expires_at timestamptz;
 
 ALTER TABLE public.kappa_android_sync_operations
     DROP CONSTRAINT kappa_android_sync_operation_type_check,
