@@ -11,6 +11,7 @@ on:
       - fix/foundation-batch-2026-11-10
       - 'fix/**'
       - 'feat/**'
+      - 'chore/**'
       - 'integration/**'
       - 'recovery/**'
       - 'security/**'
