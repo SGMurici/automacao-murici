@@ -22,7 +22,7 @@ ALTER TABLE public.kappa_android_sync_operations
 
 -- Fail before changing constraints if 0067 accepted rows outside the domain allowlist.
 -- Never delete, rewrite, or silently reclassify those operations to make this migration pass.
-DO $
+DO $kappa_aggregate_preflight$
 DECLARE
     v_invalid_count bigint;
     v_invalid_types text;
@@ -38,7 +38,7 @@ BEGIN
                   HINT='Review and explicitly resolve each operation under an approved compatibility policy; do not delete or reclassify automatically.';
     END IF;
 END;
-$;
+$kappa_aggregate_preflight$;
 
 ALTER TABLE public.kappa_android_sync_operations
     DROP CONSTRAINT kappa_android_sync_operation_type_check,
