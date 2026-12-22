@@ -178,7 +178,7 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
             )
         """
         return self.conn.execute(query, (
-            token,tenant,operation_id,idem,aggregate_id,b"\x01\x02","a"*64
+            token,tenant,operation_id,idem,aggregate_id,operation,b"\x01\x02","a"*64
         )).fetchone()
 
     def test_acl_is_least_privilege_and_idempotency_constraint_exists(self):
@@ -269,7 +269,7 @@ class KappaSyncSqlMigrationIntegrationTests(unittest.TestCase):
         # Revision mismatch is recorded as a conflict; payload remains until its deadline.
         conflict_operation_id = uuid.uuid4()
         self.conn.execute("SET ROLE kappa_api_oauth_executor")
-        conflict_created = self._enqueue(self.token_a,self.tenant_a,conflict_operation_id,aggregate_id="rotation-profile-update",operation="UPDATE")
+        conflict_created = self._enqueue(self.token_a,self.tenant_a,conflict_operation_id,aggregate_id="rotation-profile",operation="UPDATE")
         self.conn.execute("RESET ROLE")
         self.assertEqual("CREATED",conflict_created[0])
         self.conn.execute("SET ROLE kappa_sync_worker_executor")
