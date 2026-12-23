@@ -1,5 +1,6 @@
 """Route-level PostgreSQL tests for the restricted LinkedIn publication API."""
 import os
+import base64
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
@@ -177,6 +178,9 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         cls.admin.close()
 
     def setUp(self):
+        self._hmac_env = patch.dict(os.environ, {"LINKEDIN_ENVELOPE_HMAC_KEY": base64.urlsafe_b64encode(bytes(range(32))).decode("ascii").rstrip("=")})
+        self._hmac_env.start()
+        self.addCleanup(self._hmac_env.stop)
         self.conn = psycopg.connect(DATABASE_URL)
         self.conn.execute("SET statement_timeout='20s'")
         self.conn.execute("SET lock_timeout='5s'")
@@ -242,7 +246,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         )
         if approval.status_code != 201:
             return approval
-        approved_payload = dict(json, approval_id=approval.get_json()["approval_id"])
+        approval_data = approval.get_json()
+        approved_payload = dict(json, approval_id=approval_data["approval_id"], envelope_signature=approval_data["envelope_signature"])
         return client.post(
             "/api/v1/linkedin/publications", json=approved_payload, headers=headers
         )
@@ -276,6 +281,44 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0], 0)
 
+    def test_approval_returns_server_hmac_and_tampered_envelope_is_rejected(self):
+        approval = self.client.post(
+            "/api/v1/linkedin/publications/approvals", json=self.payload, headers=self.headers
+        )
+        self.assertEqual(approval.status_code, 201)
+        approval_data = approval.get_json()
+        self.assertEqual(approval_data["envelope_version"], 1)
+        self.assertRegex(approval_data["envelope_signature"], r"^v1:[0-9a-f]{64}$")
+
+        approved_payload = dict(
+            self.payload,
+            approval_id=approval_data["approval_id"],
+            envelope_signature=approval_data["envelope_signature"],
+        )
+        tampered = dict(approved_payload, content="Texto adulterado após a aprovação.")
+        response = self.client.post(
+            "/api/v1/linkedin/publications", json=tampered, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0],
+            0,
+        )
+
+    def test_approval_fails_closed_when_backend_hmac_key_is_missing(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LINKEDIN_ENVELOPE_HMAC_KEY", None)
+            response = self.client.post(
+                "/api/v1/linkedin/publications/approvals",
+                json=self.payload,
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            self.conn.execute("SELECT count(*) FROM linkedin_publish_queue").fetchone()[0],
+            0,
+        )
+
     def test_create_rejects_missing_server_approval_ticket(self):
         response = self.client.post(
             "/api/v1/linkedin/publications", json=self.payload, headers=self.headers
@@ -293,8 +336,9 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
             headers=self.headers,
         )
         self.assertEqual(approval.status_code, 201)
-        approval_id = approval.get_json()["approval_id"]
-        approved_payload = dict(self.payload, approval_id=approval_id)
+        approval_data = approval.get_json()
+        approval_id = approval_data["approval_id"]
+        approved_payload = dict(self.payload, approval_id=approval_id, envelope_signature=approval_data["envelope_signature"])
 
         first = self.client.post(
             "/api/v1/linkedin/publications", json=approved_payload, headers=self.headers
@@ -309,7 +353,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.assertEqual(first.status_code, 201)
         self.assertEqual(replay.status_code, 200)
         self.assertEqual(first.get_json()["queue_id"], replay.get_json()["queue_id"])
-        self.assertEqual(mismatch.status_code, 409)
+        self.assertEqual(mismatch.status_code, 403)
         approval_state = self.conn.execute(
             "SELECT consumed_at,revoked_at FROM linkedin_publication_approvals WHERE approval_id=%s",
             (approval_id,),
@@ -340,7 +384,8 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         )
         self.conn.commit()
         other_headers = {"Authorization": "Bearer " + other_token, "X-Tenant-ID": str(self.tenant_id)}
-        payload = dict(self.payload, approval_id=approval.get_json()["approval_id"])
+        approval_data = approval.get_json()
+        payload = dict(self.payload, approval_id=approval_data["approval_id"], envelope_signature=approval_data["envelope_signature"])
         response = self.client.post(
             "/api/v1/linkedin/publications", json=payload, headers=other_headers
         )
@@ -360,7 +405,7 @@ class LinkedInPublicationsApiIntegrationTests(unittest.TestCase):
         self.conn.commit()
         response = self.client.post(
             "/api/v1/linkedin/publications",
-            json=dict(self.payload, approval_id=approval_id),
+            json=dict(self.payload, approval_id=approval_id, envelope_signature=approval.get_json()["envelope_signature"]),
             headers=self.headers,
         )
         self.assertEqual(response.status_code, 409)

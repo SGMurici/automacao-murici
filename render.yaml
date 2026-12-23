@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: automacao-murici
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --workers 1 --threads 4 --timeout 120 app:app
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: KAPPA_DEPLOYMENT_PROFILE
+        value: full
+      - key: FLASK_ENV
+        value: production
+      - key: LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED
+        value: "false"
+      - key: LINKEDIN_ANALYTICS_AUTOMATIC_ENABLED
+        value: "false"
+      - key: AUTH_ROUTES_ENABLED
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: FLASK_SECRET_KEY
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: IDENTITY_ENCRYPTION_KEY
+        sync: false
+      - key: PUBLISH_SECRET
+        sync: false
+      - key: LINKEDIN_ENVELOPE_HMAC_KEY
+        sync: false
+      - key: LINKEDIN_CLIENT_ID
+        sync: false
+      - key: LINKEDIN_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

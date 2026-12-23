@@ -17,6 +17,13 @@ from flask import Blueprint, jsonify, request
 import identity_core
 import linkedin_editorial_ai
 from linkedin_http import open_no_redirect
+from linkedin_envelope_hmac import (
+    EnvelopeHMACError,
+    build_publication_envelope,
+    load_hmac_key,
+    sign_publication_envelope,
+    verify_publication_envelope,
+)
 from psycopg import sql as psql
 
 
@@ -116,8 +123,34 @@ def create_linkedin_publications_blueprint(
                         return jsonify({"status": "erro", "mensagem": "Sess?o inv?lida ou tenant sem v?nculo ativo."}), 401
                     approval_id, expires_at = row[1], row[2]
                 conn.commit()
-            response = jsonify({"status": "ok", "client_post_id": client_post_id,
-                                "approval_id": str(approval_id), "expires_at": expires_at.isoformat()})
+            # The HMAC key is backend-only. Android receives an opaque,
+            # server-issued attestation bound to this exact approved envelope.
+            try:
+                hmac_key = load_hmac_key(os.environ.get("LINKEDIN_ENVELOPE_HMAC_KEY"))
+                envelope = build_publication_envelope(
+                    tenant_id=tenant_id,
+                    client_post_id=client_post_id,
+                    approval_id=str(approval_id),
+                    post_number=post_number,
+                    title=normalized_title,
+                    content=normalized_content,
+                    visibility=visibility,
+                    scheduled_for=scheduled_datetime.isoformat(),
+                )
+                envelope_signature = sign_publication_envelope(envelope, hmac_key)
+            except EnvelopeHMACError:
+                return jsonify({
+                    "status": "indisponivel",
+                    "mensagem": "Assinatura segura do envelope indisponível no servidor.",
+                }), 503
+            response = jsonify({
+                "status": "ok",
+                "client_post_id": client_post_id,
+                "approval_id": str(approval_id),
+                "expires_at": expires_at.isoformat(),
+                "envelope_version": 1,
+                "envelope_signature": envelope_signature,
+            })
             response.headers["Cache-Control"] = "no-store"
             return response, 201
         except Exception:
@@ -177,6 +210,30 @@ def create_linkedin_publications_blueprint(
 
         normalized_title = title.strip() if isinstance(title, str) else None
         normalized_content = content.strip()
+        try:
+            hmac_key = load_hmac_key(os.environ.get("LINKEDIN_ENVELOPE_HMAC_KEY"))
+            envelope = build_publication_envelope(
+                tenant_id=tenant_id,
+                client_post_id=client_post_id,
+                approval_id=approval_id,
+                post_number=post_number,
+                title=normalized_title,
+                content=normalized_content,
+                visibility=visibility,
+                scheduled_for=scheduled_datetime.isoformat(),
+            )
+        except EnvelopeHMACError:
+            return jsonify({
+                "status": "indisponivel",
+                "mensagem": "Assinatura segura do envelope indisponível no servidor.",
+            }), 503
+        envelope_signature = data.get("envelope_signature")
+        if not verify_publication_envelope(envelope, envelope_signature, hmac_key):
+            return jsonify({
+                "status": "erro",
+                "mensagem": "Assinatura do envelope inválida ou incompatível com a aprovação.",
+            }), 403
+
         canonical_payload = {
             "post_number": post_number,
             "title": normalized_title,
