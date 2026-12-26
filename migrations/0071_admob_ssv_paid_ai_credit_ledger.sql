@@ -23,6 +23,7 @@ CREATE TABLE public.kappa_admob_reward_intents (
     status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','credited','expired')),
     expires_at timestamptz NOT NULL,
     transaction_id varchar(128) UNIQUE,
+    reward_timestamp_raw bigint,
     created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
     consumed_at timestamptz,
     UNIQUE (tenant_id,user_id,client_request_id),
@@ -111,6 +112,10 @@ BEGIN
         RETURN QUERY SELECT false,NULL::uuid,NULL::timestamptz,'unauthorized';
         RETURN;
     END IF;
+
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(v_tenant_id::text||':'||v_user_id::text,0)
+    );
 
     SELECT i.id,i.token_hash,i.status,i.expires_at,i.ad_unit_id,
            i.reward_item,i.reward_amount,i.credit_amount
@@ -280,7 +285,8 @@ BEGIN
     RETURNING balance INTO v_balance;
 
     UPDATE public.kappa_admob_reward_intents
-       SET status='credited',consumed_at=pg_catalog.now(),transaction_id=p_transaction_id
+       SET status='credited',consumed_at=pg_catalog.now(),
+           transaction_id=p_transaction_id,reward_timestamp_raw=p_reward_timestamp
      WHERE id=v_intent.id AND status='pending';
 
     RETURN QUERY SELECT true,v_balance,'credited';
@@ -322,7 +328,7 @@ BEGIN
         RETURN;
     END IF;
 
-    v_idempotency_key := 'ai-debit:'||p_client_request_id::text;
+    v_idempotency_key := 'ai-debit:'||v_tenant_id::text||':'||v_user_id::text||':'||p_client_request_id::text;
 
     SELECT l.id,l.credits,l.entry_type INTO v_existing_id,v_existing_credits,v_existing_type
       FROM public.kappa_ai_credit_ledger AS l
