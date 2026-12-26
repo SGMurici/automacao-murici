@@ -28,7 +28,7 @@ services:
       - key: ADMOB_REWARDED_CREDIT_AMOUNT
         value: "1"
       - key: ADMOB_REWARD_INTENT_TTL_SECONDS
-        value: "86400"
+        value: "3600"
       - key: ADMOB_REWARD_INTENT_HMAC_KEY
         sync: false
       - key: AUTH_ROUTES_ENABLED
