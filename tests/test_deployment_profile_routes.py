@@ -16,6 +16,9 @@ def run_profile(profile, redirect_uri=None):
     env.pop("GOOGLE_CLIENT_SECRET", None)
     env.pop("PUBLISH_SECRET", None)
     env.pop("GMAIL_MONITOR_SECRET", None)
+    env.pop("ADMOB_SSV_ENABLED", None)
+    env.pop("ADMOB_REWARDED_AD_UNIT_ID", None)
+    env.pop("ADMOB_REWARD_INTENT_HMAC_KEY", None)
     if profile is None:
         env.pop("KAPPA_DEPLOYMENT_PROFILE", None)
     else:
@@ -54,6 +57,11 @@ disabled = {
     "sync_operations": client.post("/api/v1/sync/operations", json={}).status_code,
 }
 consent_sync_unauthenticated = client.post("/api/v1/consents/sync", json={"events": []}).status_code
+admob_statuses = {
+    "reward_intent": client.post("/api/v1/ads/reward-intents", json={"client_request_id": "4f3d0e7e-7c2e-4f7d-9a6d-9b8e7b1d0a22"}).status_code,
+    "ssv_callback": client.get("/api/v1/ads/ssv-callback").status_code,
+    "ai_credit_balance": client.get("/api/v1/ai/credits").status_code,
+}
 readiness = client.get("/readiness")
 payload = readiness.get_json(silent=True) or {}
 print(json.dumps({
@@ -61,6 +69,7 @@ print(json.dumps({
     "rules": rules,
     "disabled_statuses": disabled,
     "consent_sync_unauthenticated": consent_sync_unauthenticated,
+    "admob_statuses": admob_statuses,
     "readiness_status": readiness.status_code,
     "readiness_payload": payload,
 }))
@@ -99,6 +108,10 @@ class DeploymentProfileRouteTests(unittest.TestCase):
         self.assertIn("/.well-known/assetlinks.json", routes)
         self.assertNotIn("/api/v1/gmail/oauth/start", routes)
         self.assertNotIn("/api/v1/gmail/connections", routes)
+        self.assertNotIn("/api/v1/ads/reward-intents", routes)
+        self.assertNotIn("/api/v1/ads/ssv-callback", routes)
+        self.assertNotIn("/api/v1/ai/credits", routes)
+        self.assertTrue(all(status == 404 for status in result["admob_statuses"].values()))
 
         self.assertTrue(
             all(status == 404 for status in result["disabled_statuses"].values()),
@@ -148,6 +161,10 @@ class DeploymentProfileRouteTests(unittest.TestCase):
         self.assertIn("/linkedin/publish", routes)
         self.assertIn("/scheduler/run", routes)
         self.assertIn("/analytics/prepare", routes)
+        self.assertIn("/api/v1/ads/reward-intents", routes)
+        self.assertIn("/api/v1/ads/ssv-callback", routes)
+        self.assertIn("/api/v1/ai/credits", routes)
+        self.assertTrue(all(status == 503 for status in result["admob_statuses"].values()))
 
 
 if __name__ == "__main__":
