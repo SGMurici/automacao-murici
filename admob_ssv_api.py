@@ -171,11 +171,6 @@ def create_admob_ssv_blueprint(get_db_connection, safe_error_response, capabilit
         if not _enabled():
             return jsonify({"status": "indisponivel"}), 503
         try:
-            ad_unit_id, reward_item, reward_amount, _, _ = _reward_configuration()
-        except ValueError:
-            return jsonify({"status": "indisponivel"}), 503
-
-        try:
             callback = verify_admob_ssv_query(request.query_string)
         except AdMobSSVKeyFetchError:
             logging.getLogger(__name__).warning("Servidor de chaves AdMob indisponível para SSV.")
@@ -183,13 +178,9 @@ def create_admob_ssv_blueprint(get_db_connection, safe_error_response, capabilit
         except AdMobSSVError:
             return jsonify({"status": "erro", "mensagem": "Callback SSV inválido."}), 400
 
-        if (
-            callback["ad_unit"] != ad_unit_id
-            or callback["reward_item"] != reward_item
-            or callback["reward_amount"] != reward_amount
-        ):
-            return jsonify({"status": "erro", "mensagem": "A recompensa não corresponde à configuração ativa."}), 400
-
+        # The intent row stores the ad unit and reward contract used at creation.
+        # Do not compare against mutable current environment values: a valid
+        # callback may arrive after a controlled ad-unit configuration rotation.
         token_hash = hashlib.sha256(callback["custom_data"].encode("ascii")).hexdigest()
         try:
             with get_db_connection() as conn:
