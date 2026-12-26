@@ -82,14 +82,23 @@ def create_admob_ssv_blueprint(get_db_connection, safe_error_response, capabilit
             return None
 
     def _reward_configuration():
-        ad_unit_id = os.environ.get("ADMOB_REWARDED_AD_UNIT_ID", "").strip()
+        configured_ad_unit_id = os.environ.get("ADMOB_REWARDED_AD_UNIT_ID", "").strip()
+        ad_unit_match = re.fullmatch(
+            r"ca-app-pub-[0-9]{16}/([0-9]{10})",
+            configured_ad_unit_id,
+        )
+        if ad_unit_match is None:
+            raise ValueError("reward_configuration_unavailable")
+        # AdMob SSV sends only the 10-digit ad-unit suffix in its signed
+        # `ad_unit` parameter, not the full ca-app-pub-... identifier.
+        ad_unit_id = ad_unit_match.group(1)
         reward_item = os.environ.get("ADMOB_REWARDED_REWARD_ITEM", "kappa_ai_credit").strip()
         reward_amount = _positive_env_int("ADMOB_REWARDED_REWARD_AMOUNT", 1)
         credit_amount = _positive_env_int("ADMOB_REWARDED_CREDIT_AMOUNT", 1)
         ttl_seconds = _positive_env_int(
             "ADMOB_REWARD_INTENT_TTL_SECONDS", 86400, minimum=60, maximum=86400
         )
-        if not ad_unit_id or len(ad_unit_id) > 128 or not reward_item or len(reward_item) > 80:
+        if not reward_item or len(reward_item) > 80:
             raise ValueError("reward_configuration_unavailable")
         return ad_unit_id, reward_item, reward_amount, credit_amount, ttl_seconds
 
