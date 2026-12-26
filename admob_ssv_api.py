@@ -97,7 +97,7 @@ def create_admob_ssv_blueprint(get_db_connection, safe_error_response, capabilit
         reward_amount = _positive_env_int("ADMOB_REWARDED_REWARD_AMOUNT", 1)
         credit_amount = _positive_env_int("ADMOB_REWARDED_CREDIT_AMOUNT", 1)
         ttl_seconds = _positive_env_int(
-            "ADMOB_REWARD_INTENT_TTL_SECONDS", 86400, minimum=60, maximum=86400
+            "ADMOB_REWARD_INTENT_TTL_SECONDS", 3600, minimum=60, maximum=86400
         )
         if not reward_item or len(reward_item) > 80:
             raise ValueError("reward_configuration_unavailable")
