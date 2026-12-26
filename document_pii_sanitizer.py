@@ -11,13 +11,13 @@ import re
 MAX_DOCUMENT_TEXT_CHARS = 200_000
 
 _EMAIL = re.compile(r"(?i)(?<![\w.+-])[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+(?![\w.-])")
-_CPF = re.compile(r"(?<!\d)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})(?!\d)")
+_CPF = re.compile(r"(?<!\d)\d{3}[.\s]?\d{3}[.\s]?\d{3}[-.\s]?\d{2}(?!\d)")
 _PHONE = re.compile(
     r"(?<!\d)(?:\+?55[\s.-]*)?\(?[1-9][0-9]\)?[\s.-]*(?:9\d{4}|[2-8]\d{3})[\s.-]*\d{4}(?!\d)"
 )
 _CEP = re.compile(r"(?<!\d)\d{5}-?\d{3}(?!\d)")
 _CPF_LABELLED = re.compile(
-    r"(?i)\bCPF\b\s*(?:n[ºo.]?\s*)?[:#-]?\s*(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})"
+    r"(?i)\bCPF\b\s*(?:n[ºo.]?\s*)?[:#-]?\s*\d{3}[.\s]?\d{3}[.\s]?\d{3}[-.\s]?\d{2}"
 )
 _RG_LABELLED = re.compile(r"(?im)^\s*(?:RG|Registro\s+Geral)\b[^\r\n]*$")
 _WORK_CARD_LABELLED = re.compile(
