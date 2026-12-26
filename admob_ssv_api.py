@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import uuid
 
 from flask import Blueprint, jsonify, request
