@@ -395,3 +395,10 @@ Operational deployment and release gates are maintained in [`docs/security/linke
 - `ADMOB_REWARDED_AD_UNIT_ID` must be the complete AdMob unit identifier (`ca-app-pub-<16-digit-publisher>/<10-digit-unit>`). The backend persists only the 10-digit unit suffix because Google's signed SSV `ad_unit` parameter contains that suffix, not the full publisher-prefixed identifier.
 - Reward intents default to a one-hour lifetime. Keep the TTL short to avoid accumulating abandoned pending intents after ad-load or display failures.
 - Android release uses a separate Gradle property/environment variable `ADMOB_REWARDED_UNIT_ID`; it must refer to the same full unit identifier. Debug builds always use Google's official rewarded test unit.
+
+
+### Paid extraction failure handling
+
+- `kappa_refund_paid_ai_credit_for_session` devolves only a matching, previously committed `ai_debit`, validates the same authenticated session and tenant, and uses a unique refund idempotency key. Repeated refunds do not increase the balance again.
+- The provider-neutral extraction core lives in `document_extraction_service.py`; it calls `document_pii_sanitizer.py` before invoking any provider, and it refunds the same request ID when provider output or validation fails.
+- No HTTP extraction route is registered yet. Provider selection (OpenAI versus Gemini) remains a product-owner decision; no provider key is required for the sanitizer/orchestration core.
