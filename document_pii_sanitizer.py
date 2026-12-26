@@ -16,24 +16,23 @@ _PHONE = re.compile(
     r"(?<!\d)(?:\+?55[\s.-]*)?\(?[1-9][0-9]\)?[\s.-]*(?:9\d{4}|[2-8]\d{3})[\s.-]*\d{4}(?!\d)"
 )
 _CEP = re.compile(r"(?<!\d)\d{5}-?\d{3}(?!\d)")
-_CPF_LABELLED = re.compile(r"(?im)^[^\r\n]{0,240}\bCPF\b[^\r\n]{0,240}$")
-_RG_LABELLED = re.compile(r"(?im)^[^\r\n]{0,240}\b(?:RG|Registro\s+Geral)\b[^\r\n]{0,240}$")
+_CPF_LABELLED = re.compile(r"(?im)^[^\r\n]*\bCPF\b[^\r\n]*$")
+_RG_LABELLED = re.compile(r"(?im)^[^\r\n]*\b(?:RG|Registro\s+Geral)\b[^\r\n]*$")
 _WORK_CARD_LABELLED = re.compile(
-    r"(?im)^[^\r\n]{0,240}\b(?:CTPS|Carteira\s+de\s+Trabalho(?:\s+e\s+Previd[eê]ncia\s+Social)?|"
-    r"PIS|PASEP|NIT)\b[^\r\n]{0,240}$"
+    r"(?im)^[^\r\n]*\b(?:CTPS|Carteira\s+de\s+Trabalho(?:\s+e\s+Previd[eê]ncia\s+Social)?|"
+    r"PIS|PASEP|NIT)\b[^\r\n]*$"
 )
 _ADDRESS_LINE = re.compile(
     r"(?im)^\s*(?:endere[cç]o(?:\s+residencial)?|logradouro|rua|r\.|avenida|av\.?|"
-    r"travessa|alameda|rodovia|estrada|bairro|cep|complemento)\b\s*[:#-]?[^\r\n]{0,240}"
+    r"travessa|alameda|rodovia|estrada|bairro|cep|complemento)\b\s*[:#-]?[^\r\n]*"
 )
 _STREET_LINE = re.compile(
     r"(?im)^\s*(?:Rua|R\.|Avenida|Av\.?|Travessa|Alameda|Rodovia|Estrada)\s+"
-    r"[^\r\n]{1,220}"
+    r"[^\r\n]*"
 )
 _NAME_LINE = re.compile(
-    r"(?im)^\s*(?:nome\s+completo|nome\s+do\s+titular|titular)\s*[:#-]\s*[^\r\n]{1,120}"
+    r"(?im)^\s*(?:nome(?:\s+completo)?|nome\s+do\s+titular|titular)\s*[:#-]\s*[^\r\n]*"
 )
-
 
 @dataclass(frozen=True)
 class SanitizedDocumentText:
