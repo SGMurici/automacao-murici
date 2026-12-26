@@ -17,23 +17,23 @@ _PHONE = re.compile(
 )
 _CEP = re.compile(r"(?<!\d)\d{5}-?\d{3}(?!\d)")
 _CPF_LABELLED = re.compile(
-    r"(?i)\\bCPF\\b\\s*(?:n[ºo.]?\\s*)?[:#-]?\\s*(?:\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}|\\d{11})"
+    r"(?i)\bCPF\b\s*(?:n[ºo.]?\s*)?[:#-]?\s*(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11})"
 )
-_RG_LABELLED = re.compile(r"(?im)^\\s*(?:RG|Registro\\s+Geral)\\b[^\\r\\n]*$")
+_RG_LABELLED = re.compile(r"(?im)^\s*(?:RG|Registro\s+Geral)\b[^\r\n]*$")
 _WORK_CARD_LABELLED = re.compile(
-    r"(?im)^\\s*(?:CTPS|Carteira\\s+de\\s+Trabalho(?:\\s+e\\s+Previd[eê]ncia\\s+Social)?|"
-    r"PIS|PASEP|NIT)\\b[^\\r\\n]*$"
+    r"(?im)^\s*(?:CTPS|Carteira\s+de\s+Trabalho(?:\s+e\s+Previd[eê]ncia\s+Social)?|"
+    r"PIS|PASEP|NIT)\b[^\r\n]*$"
 )
 _ADDRESS_LINE = re.compile(
-    r"(?im)^\\s*(?:endere[cç]o(?:\\s+residencial)?|logradouro|rua|r\\.|avenida|av\\.?|"
-    r"travessa|alameda|rodovia|estrada|bairro|cep|complemento)\\b\\s*[:#-]?[^\\r\\n]*"
+    r"(?im)^\s*(?:endere[cç]o(?:\s+residencial)?|logradouro|rua|r\.|avenida|av\.?|"
+    r"travessa|alameda|rodovia|estrada|bairro|cep|complemento)\b\s*[:#-]?[^\r\n]*"
 )
 _STREET_LINE = re.compile(
-    r"(?im)^\\s*(?:Rua|R\\.|Avenida|Av\\.?|Travessa|Alameda|Rodovia|Estrada)\\s+"
-    r"[^\\r\\n]*"
+    r"(?im)^\s*(?:Rua|R\.|Avenida|Av\.?|Travessa|Alameda|Rodovia|Estrada)\s+"
+    r"[^\r\n]*"
 )
 _NAME_LINE = re.compile(
-    r"(?im)^\\s*(?:nome(?:\\s+completo)?|nome\\s+do\\s+titular|titular)\\s*[:#-]\\s*[^\\r\\n]*"
+    r"(?im)^\s*(?:nome(?:\s+completo)?|nome\s+do\s+titular|titular)\s*[:#-]\s*[^\r\n]*"
 )
 
 @dataclass(frozen=True)
