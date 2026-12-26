@@ -179,6 +179,29 @@ class DocumentExtractionServiceTests(unittest.TestCase):
             )
         self.assertEqual(self.events, [])
 
+    def test_provider_output_is_sanitized_before_returning_to_the_app(self):
+        output = valid_result()
+        output["courses"][0]["institution"] = "pessoa@example.com"
+        output["skills"][0]["evidence"] = "CPF: 529.982.247-25"
+        output["achievements"][0]["evidence"] = "Telefone: +55 (21) 98765-4321"
+
+        result = extract_document_text(
+            "Curso: Excel avançado",
+            request_id=self.request_id,
+            credits=1,
+            provider=lambda text: output,
+            debit_credit=self.debit,
+            refund_credit=self.refund,
+        )
+
+        serialized = str(result["extraction"])
+        self.assertNotIn("pessoa@example.com", serialized)
+        self.assertNotIn("529.982.247-25", serialized)
+        self.assertNotIn("98765-4321", serialized)
+        self.assertIn("[EMAIL_REMOVIDO]", serialized)
+        self.assertIn("[CPF_REMOVIDO]", serialized)
+        self.assertIn("[TELEFONE_REMOVIDO]", serialized)
+
     def test_extraction_schema_rejects_unexpected_fields_and_unbounded_items(self):
         invalid = valid_result()
         invalid["skills"][0]["token"] = "should-not-pass"
