@@ -114,8 +114,14 @@ def parse_admob_ssv_query(raw_query):
         key_id = int(parameters["key_id"], 10)
     except (TypeError, ValueError) as error:
         raise AdMobSSVError("invalid_numeric_parameter") from error
-    if not 1 <= reward_amount <= 1000 or reward_timestamp <= 0 or key_id <= 0:
+    if (
+        not 1 <= reward_amount <= 1000
+        or not 0 < reward_timestamp <= 9_223_372_036_854_775_807
+        or key_id <= 0
+    ):
         raise AdMobSSVError("invalid_numeric_parameter")
+    if not re.fullmatch(r"[0-9]{1,24}", parameters["ad_network"]):
+        raise AdMobSSVError("invalid_ad_network")
 
     signature_text = parameters["signature"]
     if not 8 <= len(signature_text) <= 256:
