@@ -378,3 +378,13 @@ Operational deployment and release gates are maintained in [`docs/security/linke
 - `POST /api/v1/sync/operations` validates the exact v1 envelope, active Bearer session, selected tenant, allowed aggregate/action, bounded JSON payload and matching request/idempotency headers. Exact replay returns REPLAYED; reuse with a different operation or digest returns a conflict.
 - This inbox is a durable encrypted receipt, not yet a domain mutation processor. No worker applies the received profile/application changes in this slice. A separate consumer must be designed with per-aggregate authorization, revision checks and explicit conflict resolution before any domain state is changed.
 - The migration is forward-only and was not applied to Neon or any shared database. Validate in disposable PostgreSQL 16 and 18.7 with the actual capability roles before considering deployment.
+
+
+## AdMob SSV paid AI credits — migration 0071
+
+- `0071_admob_ssv_paid_ai_credit_ledger.sql` creates one-time reward intents, tenant/user credit balances, and an append-only credit ledger.
+- The raw AdMob `custom_data` token is not persisted; only its SHA-256 digest is stored. The API derives the token using a server-only HMAC key and binds it to tenant, session hash, and client request UUID.
+- Credit is applied only after the backend verifies Google's ECDSA/SHA-256 signature and matches ad unit, reward item, amount, one-time intent, and unique transaction ID.
+- Reward credits and document-extraction debits are atomic and idempotent. The debit function is session/tenant-bound and rejects negative balances.
+- Tables are owned by `kappa_oauth_capability_owner`; the API executor receives EXECUTE only. No direct table access is granted to the runtime executor or publisher worker.
+- This migration is additive, OPEN/DRAFT only, and has not been applied to any shared database.
