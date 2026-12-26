@@ -388,3 +388,10 @@ Operational deployment and release gates are maintained in [`docs/security/linke
 - Reward credits and document-extraction debits are atomic and idempotent. The debit function is session/tenant-bound and rejects negative balances.
 - Tables are owned by `kappa_oauth_capability_owner`; the API executor receives EXECUTE only. No direct table access is granted to the runtime executor or publisher worker.
 - This migration is additive, OPEN/DRAFT only, and has not been applied to any shared database.
+
+
+### AdMob configuration contract
+
+- `ADMOB_REWARDED_AD_UNIT_ID` must be the complete AdMob unit identifier (`ca-app-pub-<16-digit-publisher>/<10-digit-unit>`). The backend persists only the 10-digit unit suffix because Google's signed SSV `ad_unit` parameter contains that suffix, not the full publisher-prefixed identifier.
+- Reward intents default to a one-hour lifetime. Keep the TTL short to avoid accumulating abandoned pending intents after ad-load or display failures.
+- Android release uses a separate Gradle property/environment variable `ADMOB_REWARDED_UNIT_ID`; it must refer to the same full unit identifier. Debug builds always use Google's official rewarded test unit.
