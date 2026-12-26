@@ -7,6 +7,8 @@ through the caller's idempotent ledger capability.
 import re
 import uuid
 
+from document_pii_sanitizer import sanitize_document_text
+
 
 MAX_EXTRACTION_ITEMS = 50
 MAX_FIELD_CHARS = 1200
@@ -25,7 +27,13 @@ def _bounded_text(value, field_name, maximum=MAX_FIELD_CHARS):
             "O provedor retornou um campo de extração inválido.",
             code="invalid_provider_output",
         )
-    return value.strip()
+    sanitized_value = sanitize_document_text(value.strip()).text
+    if not sanitized_value.strip():
+        raise DocumentExtractionError(
+            "O provedor retornou um campo sem conteúdo após a proteção de dados pessoais.",
+            code="invalid_provider_output",
+        )
+    return sanitized_value
 
 
 def validate_extraction_result(value):
