@@ -148,6 +148,13 @@ def extract_document_text(
             "Saldo de créditos insuficiente ou reserva não autorizada.",
             code="insufficient_credits",
         )
+    if debit_result.get("reason") != "debited":
+        # The ledger reports already_debited for a reused request UUID. Do not
+        # call the provider again: that could duplicate a billable generation.
+        raise DocumentExtractionError(
+            "Esta solicitação já foi processada ou está em andamento. Use um novo identificador para uma nova extração.",
+            code="duplicate_request",
+        )
 
     try:
         # No original document text is passed beyond the deterministic sanitizer.
