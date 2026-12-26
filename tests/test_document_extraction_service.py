@@ -29,7 +29,7 @@ class DocumentExtractionServiceTests(unittest.TestCase):
 
     def debit(self, request_id, credits):
         self.events.append(("debit", request_id, credits))
-        return {"debited": True, "balance": 8}
+        return {"debited": True, "balance": 8, "reason": "debited"}
 
     def refund(self, request_id, credits):
         self.events.append(("refund", request_id, credits))
@@ -66,7 +66,7 @@ class DocumentExtractionServiceTests(unittest.TestCase):
     def test_insufficient_credit_stops_before_provider(self):
         def no_debit(request_id, credits):
             self.events.append(("debit",))
-            return {"debited": False, "balance": 0}
+            return {"debited": False, "balance": 0, "reason": "insufficient_credits"}
 
         with self.assertRaises(DocumentExtractionError) as caught:
             extract_document_text(
@@ -78,6 +78,23 @@ class DocumentExtractionServiceTests(unittest.TestCase):
                 refund_credit=self.refund,
             )
         self.assertEqual(caught.exception.code, "insufficient_credits")
+        self.assertEqual([event[0] for event in self.events], ["debit"])
+
+    def test_reused_debit_request_id_never_calls_provider_twice(self):
+        def already_debited(request_id, credits):
+            self.events.append(("debit", request_id, credits))
+            return {"debited": True, "balance": 8, "reason": "already_debited"}
+
+        with self.assertRaises(DocumentExtractionError) as caught:
+            extract_document_text(
+                "Curso: Excel",
+                request_id=self.request_id,
+                credits=1,
+                provider=lambda text: self.fail("duplicate provider call must be blocked"),
+                debit_credit=already_debited,
+                refund_credit=self.refund,
+            )
+        self.assertEqual(caught.exception.code, "duplicate_request")
         self.assertEqual([event[0] for event in self.events], ["debit"])
 
     def test_provider_failure_refunds_the_same_idempotency_request(self):
