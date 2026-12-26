@@ -79,7 +79,7 @@ class AdMobSSVApiTests(unittest.TestCase):
             {
                 "ADMOB_SSV_ENABLED": "true",
                 "ADMOB_REWARD_INTENT_HMAC_KEY": "k" * 48,
-                "ADMOB_REWARDED_AD_UNIT_ID": "2747237135",
+                "ADMOB_REWARDED_AD_UNIT_ID": "ca-app-pub-3940256099942544/2747237135",
                 "ADMOB_REWARDED_REWARD_ITEM": "kappa_ai_credit",
                 "ADMOB_REWARDED_REWARD_AMOUNT": "1",
                 "ADMOB_REWARDED_CREDIT_AMOUNT": "2",
