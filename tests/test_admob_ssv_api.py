@@ -118,6 +118,7 @@ class AdMobSSVApiTests(unittest.TestCase):
         self.assertEqual(len(payload["custom_data"]), 43)
         self.assertTrue(payload["requires_server_verification"])
         params = self.database.calls[0][1]
+        self.assertEqual(params[4], "2747237135")
         self.assertEqual(params[3], hashlib.sha256(payload["custom_data"].encode("ascii")).hexdigest())
         self.assertNotEqual(params[3], payload["custom_data"])
         self.assertEqual(self.database.commits, 1)
