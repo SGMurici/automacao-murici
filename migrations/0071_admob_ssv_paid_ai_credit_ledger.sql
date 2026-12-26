@@ -28,7 +28,7 @@ CREATE TABLE public.kappa_admob_reward_intents (
     consumed_at timestamptz,
     UNIQUE (tenant_id,user_id,client_request_id),
     CHECK (
-        (status='pending' AND consumed_at IS NULL AND transaction_id IS NULL)
+        (status='pending' AND consumed_at IS NULL AND transaction_id IS NULL AND reward_timestamp_raw IS NULL)
         OR (status='credited' AND consumed_at IS NOT NULL AND transaction_id IS NOT NULL)
         OR (status='expired' AND consumed_at IS NULL)
     )
