@@ -29,6 +29,7 @@ Curso: Excel avançado e indicadores logísticos
         ):
             self.assertNotIn(secret, result.text)
         self.assertIn("Excel avançado e indicadores logísticos", result.text)
+        self.assertEqual(result.redaction_counts["phone_labelled"], 1)
         self.assertGreaterEqual(result.total_redactions, 7)
 
     def test_redacts_inline_valid_cpf_email_and_phone(self):
