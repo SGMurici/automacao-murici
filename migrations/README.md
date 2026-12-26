@@ -402,3 +402,5 @@ Operational deployment and release gates are maintained in [`docs/security/linke
 - `kappa_refund_paid_ai_credit_for_session` devolves only a matching, previously committed `ai_debit`, validates the same authenticated session and tenant, and uses a unique refund idempotency key. Repeated refunds do not increase the balance again.
 - The provider-neutral extraction core lives in `document_extraction_service.py`; it calls `document_pii_sanitizer.py` before invoking any provider, and it refunds the same request ID when provider output or validation fails.
 - No HTTP extraction route is registered yet. Provider selection (OpenAI versus Gemini) remains a product-owner decision; no provider key is required for the sanitizer/orchestration core.
+
+- Reutilizar o mesmo request UUID retorna `already_debited`; o serviço bloqueia nova chamada ao provedor para não duplicar custo. Uma nova tentativa após refund deve usar um novo UUID. O resultado extraído ainda não é persistido/replayable nesta etapa.
