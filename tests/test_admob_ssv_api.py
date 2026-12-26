@@ -79,7 +79,7 @@ class AdMobSSVApiTests(unittest.TestCase):
             {
                 "ADMOB_SSV_ENABLED": "true",
                 "ADMOB_REWARD_INTENT_HMAC_KEY": "k" * 48,
-                "ADMOB_REWARDED_AD_UNIT_ID": "ca-app-pub-3940256099942544/2747237135",
+                "ADMOB_REWARDED_AD_UNIT_ID": "ca-app-pub-3940256099942544/5224354917",
                 "ADMOB_REWARDED_REWARD_ITEM": "kappa_ai_credit",
                 "ADMOB_REWARDED_REWARD_AMOUNT": "1",
                 "ADMOB_REWARDED_CREDIT_AMOUNT": "2",
@@ -118,7 +118,7 @@ class AdMobSSVApiTests(unittest.TestCase):
         self.assertEqual(len(payload["custom_data"]), 43)
         self.assertTrue(payload["requires_server_verification"])
         params = self.database.calls[0][1]
-        self.assertEqual(params[4], "2747237135")
+        self.assertEqual(params[4], "5224354917")
         self.assertEqual(params[3], hashlib.sha256(payload["custom_data"].encode("ascii")).hexdigest())
         self.assertNotEqual(params[3], payload["custom_data"])
         self.assertEqual(self.database.commits, 1)
@@ -153,7 +153,7 @@ class AdMobSSVApiTests(unittest.TestCase):
         self.database.rows.append((True, 2, "credited"))
         callback = {
             "custom_data": custom_data,
-            "ad_unit": "2747237135",
+            "ad_unit": "5224354917",
             "reward_item": "kappa_ai_credit",
             "reward_amount": 1,
             "timestamp": 1507770365237823,
@@ -167,13 +167,13 @@ class AdMobSSVApiTests(unittest.TestCase):
         params = self.database.calls[0][1]
         self.assertEqual(params[0], hashlib.sha256(custom_data.encode("ascii")).hexdigest())
         self.assertEqual(params[1], callback["transaction_id"])
-        self.assertEqual(params[2], "2747237135")
+        self.assertEqual(params[2], "5224354917")
 
     def test_duplicate_ssv_callback_is_acknowledged_without_second_credit(self):
         self.database.rows.append((False, 2, "duplicate"))
         callback = {
             "custom_data": "C" * 43,
-            "ad_unit": "2747237135",
+            "ad_unit": "5224354917",
             "reward_item": "kappa_ai_credit",
             "reward_amount": 1,
             "timestamp": 1507770365237823,
