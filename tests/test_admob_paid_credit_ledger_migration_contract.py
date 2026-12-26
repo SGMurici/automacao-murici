@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = (ROOT / "migrations" / "0071_admob_ssv_paid_ai_credit_ledger.sql").read_text(encoding="utf-8")
+NORMALIZED_MIGRATION = " ".join(MIGRATION.split())
 
 
 class AdMobPaidCreditLedgerMigrationContractTests(unittest.TestCase):
@@ -52,19 +53,28 @@ class AdMobPaidCreditLedgerMigrationContractTests(unittest.TestCase):
         self.assertIn("REVOKE ALL ON public.kappa_ai_credit_balances", MIGRATION)
         self.assertIn("FROM PUBLIC,kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor", MIGRATION)
         self.assertIn(
-            "ALTER FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer)\n"
-            "    OWNER TO kappa_oauth_capability_owner",
-            MIGRATION,
+            "ALTER FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer) OWNER TO kappa_oauth_capability_owner",
+            NORMALIZED_MIGRATION,
         )
         self.assertIn(
-            "GRANT EXECUTE ON FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer)\n"
-            "    TO kappa_api_oauth_executor",
-            MIGRATION,
+            "GRANT EXECUTE ON FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer) TO kappa_api_oauth_executor",
+            NORMALIZED_MIGRATION,
         )
         self.assertIn(
             "FROM PUBLIC,kappa_linkedin_publish_worker_executor",
-            MIGRATION,
+            NORMALIZED_MIGRATION,
         )
+
+    def test_all_plpgsql_function_bodies_have_balanced_dollar_quotes(self):
+        self.assertEqual(
+            NORMALIZED_MIGRATION.count("AS $$") + NORMALIZED_MIGRATION.count("DO $$"),
+            NORMALIZED_MIGRATION.count("$$;"),
+        )
+        self.assertEqual(
+            NORMALIZED_MIGRATION.count("CREATE OR REPLACE FUNCTION public.kappa_refund_paid_ai_credit_for_session"),
+            1,
+        )
+
 
 
 if __name__ == "__main__":
