@@ -400,6 +400,232 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.kappa_refund_paid_ai_credit_for_session(
+    p_session_token_hash text,
+    p_tenant_id uuid,
+    p_client_request_id uuid,
+    p_credits integer
+) RETURNS TABLE(refunded boolean,balance integer,reason text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $
+DECLARE
+    v_user_id uuid;
+    v_tenant_id uuid;
+    v_debit_key text;
+    v_refund_key text;
+    v_debit_credits integer;
+    v_debit_type text;
+    v_refund_id uuid;
+    v_balance integer;
+BEGIN
+    IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}
+    p_session_token_hash text,
+    p_tenant_id uuid
+) RETURNS TABLE(authorized boolean,balance integer,reason text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_user_id uuid;
+    v_tenant_id uuid;
+    v_balance integer;
+BEGIN
+    IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+       OR p_tenant_id IS NULL
+    THEN
+        RETURN QUERY SELECT false,0,'invalid_request';
+        RETURN;
+    END IF;
+
+    SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
+      FROM public.kappa_resolve_session_tenant_context(
+          p_session_token_hash,p_tenant_id,false
+      ) AS r;
+    IF v_user_id IS NULL OR v_tenant_id IS NULL THEN
+        RETURN QUERY SELECT false,0,'unauthorized';
+        RETURN;
+    END IF;
+
+    SELECT b.balance INTO v_balance
+      FROM public.kappa_ai_credit_balances AS b
+     WHERE b.tenant_id=v_tenant_id AND b.user_id=v_user_id;
+
+    RETURN QUERY SELECT true,COALESCE(v_balance,0),'ok';
+END;
+$$;
+
+ALTER FUNCTION public.kappa_create_admob_reward_intent_for_session(text,uuid,uuid,text,text,text,integer,integer,integer)
+    OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_apply_admob_ssv_reward(text,text,text,text,integer,bigint)
+    OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_debit_paid_ai_credit_for_session(text,uuid,uuid,integer)
+    OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer)
+    OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_get_paid_ai_credit_balance_for_session(text,uuid)
+    OWNER TO kappa_oauth_capability_owner;
+
+REVOKE ALL ON public.kappa_ai_credit_balances,
+              public.kappa_admob_reward_intents,
+              public.kappa_ai_credit_ledger
+    FROM PUBLIC,kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
+GRANT SELECT,INSERT,UPDATE,DELETE
+    ON public.kappa_ai_credit_balances,
+       public.kappa_admob_reward_intents,
+       public.kappa_ai_credit_ledger
+    TO kappa_oauth_capability_owner;
+
+REVOKE ALL ON FUNCTION public.kappa_create_admob_reward_intent_for_session(text,uuid,uuid,text,text,text,integer,integer,integer)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_apply_admob_ssv_reward(text,text,text,text,integer,bigint)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_debit_paid_ai_credit_for_session(text,uuid,uuid,integer)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_get_paid_ai_credit_balance_for_session(text,uuid)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+
+GRANT EXECUTE ON FUNCTION public.kappa_create_admob_reward_intent_for_session(text,uuid,uuid,text,text,text,integer,integer,integer)
+    TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_apply_admob_ssv_reward(text,text,text,text,integer,bigint)
+    TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_debit_paid_ai_credit_for_session(text,uuid,uuid,integer)
+    TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer)
+    TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_get_paid_ai_credit_balance_for_session(text,uuid)
+    TO kappa_api_oauth_executor;
+
+DO $$
+DECLARE
+    f regprocedure;
+    v_owner text;
+    v_config text[];
+    v_secdef boolean;
+BEGIN
+    FOREACH f IN ARRAY ARRAY[
+        'public.kappa_create_admob_reward_intent_for_session(text,uuid,uuid,text,text,text,integer,integer,integer)'::regprocedure,
+        'public.kappa_apply_admob_ssv_reward(text,text,text,text,integer,bigint)'::regprocedure,
+        'public.kappa_debit_paid_ai_credit_for_session(text,uuid,uuid,integer)'::regprocedure,
+        'public.kappa_get_paid_ai_credit_balance_for_session(text,uuid)'::regprocedure
+    ] LOOP
+        SELECT pg_catalog.pg_get_userbyid(p.proowner),p.proconfig,p.prosecdef
+          INTO v_owner,v_config,v_secdef
+          FROM pg_catalog.pg_proc AS p WHERE p.oid=f;
+        IF v_owner IS DISTINCT FROM 'kappa_oauth_capability_owner'
+           OR v_secdef IS DISTINCT FROM true
+           OR NOT COALESCE(v_config @> ARRAY['search_path=pg_catalog'],false)
+           OR NOT pg_catalog.has_function_privilege('kappa_api_oauth_executor',f,'EXECUTE')
+           OR pg_catalog.has_function_privilege('kappa_linkedin_publish_worker_executor',f,'EXECUTE')
+           OR EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc AS p
+                CROSS JOIN LATERAL pg_catalog.aclexplode(
+                    COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+                ) AS acl
+                WHERE p.oid=f AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
+           )
+        THEN RAISE EXCEPTION 'AdMob paid AI credit capability invariant failed'; END IF;
+    END LOOP;
+END;
+$$;
+
+       OR p_tenant_id IS NULL OR p_client_request_id IS NULL
+       OR p_credits IS NULL OR p_credits NOT BETWEEN 1 AND 1000
+    THEN
+        RETURN QUERY SELECT false,NULL::integer,'invalid_request';
+        RETURN;
+    END IF;
+
+    SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
+      FROM public.kappa_resolve_session_tenant_context(
+          p_session_token_hash,p_tenant_id,false
+      ) AS r;
+    IF v_user_id IS NULL OR v_tenant_id IS NULL THEN
+        RETURN QUERY SELECT false,NULL::integer,'unauthorized';
+        RETURN;
+    END IF;
+
+    v_debit_key := 'ai-debit:'||v_tenant_id::text||':'||v_user_id::text||':'||p_client_request_id::text;
+    v_refund_key := 'ai-refund:'||v_tenant_id::text||':'||v_user_id::text||':'||p_client_request_id::text;
+
+    SELECT l.credits,l.entry_type INTO v_debit_credits,v_debit_type
+      FROM public.kappa_ai_credit_ledger AS l
+     WHERE l.idempotency_key=v_debit_key
+       AND l.tenant_id=v_tenant_id AND l.user_id=v_user_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        SELECT b.balance INTO v_balance
+          FROM public.kappa_ai_credit_balances AS b
+         WHERE b.tenant_id=v_tenant_id AND b.user_id=v_user_id;
+        RETURN QUERY SELECT false,COALESCE(v_balance,0),'debit_not_found';
+        RETURN;
+    END IF;
+
+    IF v_debit_type<>'ai_debit' OR v_debit_credits<>p_credits THEN
+        SELECT b.balance INTO v_balance
+          FROM public.kappa_ai_credit_balances AS b
+         WHERE b.tenant_id=v_tenant_id AND b.user_id=v_user_id;
+        RETURN QUERY SELECT false,COALESCE(v_balance,0),'debit_mismatch';
+        RETURN;
+    END IF;
+
+    SELECT l.id INTO v_refund_id
+      FROM public.kappa_ai_credit_ledger AS l
+     WHERE l.idempotency_key=v_refund_key
+       AND l.tenant_id=v_tenant_id AND l.user_id=v_user_id
+     FOR UPDATE;
+    IF FOUND THEN
+        SELECT b.balance INTO v_balance
+          FROM public.kappa_ai_credit_balances AS b
+         WHERE b.tenant_id=v_tenant_id AND b.user_id=v_user_id;
+        RETURN QUERY SELECT true,COALESCE(v_balance,0),'already_refunded';
+        RETURN;
+    END IF;
+
+    SELECT b.balance INTO v_balance
+      FROM public.kappa_ai_credit_balances AS b
+     WHERE b.tenant_id=v_tenant_id AND b.user_id=v_user_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT false,0,'balance_missing';
+        RETURN;
+    END IF;
+
+    INSERT INTO public.kappa_ai_credit_ledger(
+        tenant_id,user_id,entry_type,credits,source,idempotency_key,
+        external_transaction_id,reference_id
+    ) VALUES (
+        v_tenant_id,v_user_id,'refund',p_credits,'manual_refund',
+        v_refund_key,NULL,p_client_request_id
+    )
+    ON CONFLICT DO NOTHING
+    RETURNING id INTO v_refund_id;
+
+    IF v_refund_id IS NULL THEN
+        SELECT l.id INTO v_refund_id
+          FROM public.kappa_ai_credit_ledger AS l
+         WHERE l.idempotency_key=v_refund_key
+           AND l.tenant_id=v_tenant_id AND l.user_id=v_user_id;
+        IF v_refund_id IS NOT NULL THEN
+            SELECT b.balance INTO v_balance
+              FROM public.kappa_ai_credit_balances AS b
+             WHERE b.tenant_id=v_tenant_id AND b.user_id=v_user_id;
+            RETURN QUERY SELECT true,COALESCE(v_balance,0),'already_refunded';
+        ELSE
+            RETURN QUERY SELECT false,v_balance,'refund_conflict';
+        END IF;
+        RETURN;
+    END IF;
+
+    UPDATE public.kappa_ai_credit_balances AS b
+       SET balance=b.balance+p_credits,updated_at=pg_catalog.now()
+     WHERE b.tenant_id=v_tenant_id AND b.user_id=v_user_id
+     RETURNING b.balance INTO v_balance;
+
+    RETURN QUERY SELECT true,v_balance,'refunded';
+END;
+$;
+
 CREATE OR REPLACE FUNCTION public.kappa_get_paid_ai_credit_balance_for_session(
     p_session_token_hash text,
     p_tenant_id uuid
