@@ -24,12 +24,16 @@ def _enabled():
 
 
 def _positive_env_int(name, default, minimum=1, maximum=1000):
-    raw = os.environ.get(name, str(default))
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
     try:
         value = int(raw)
-    except (TypeError, ValueError):
-        return default
-    return value if minimum <= value <= maximum else default
+    except (TypeError, ValueError) as error:
+        raise ValueError("invalid_reward_configuration") from error
+    if not minimum <= value <= maximum:
+        raise ValueError("invalid_reward_configuration")
+    return value
 
 
 def _intent_hmac_key():
@@ -105,12 +109,18 @@ def create_admob_ssv_blueprint(get_db_connection, safe_error_response, capabilit
         if not isinstance(data, dict):
             return jsonify({"status": "erro", "mensagem": "JSON inválido."}), 400
         try:
-            request_id = str(uuid.UUID(str(data.get("client_request_id", ""))))
-            session_hash = identity_core.hash_session_token(token)
             secret = _intent_hmac_key()
             ad_unit_id, reward_item, reward_amount, credit_amount, ttl_seconds = _reward_configuration()
+        except ValueError:
+            return jsonify({"status": "indisponivel", "mensagem": "A configuração de recompensa não está pronta no servidor."}), 503
+        try:
+            request_id = str(uuid.UUID(str(data.get("client_request_id", ""))))
         except (ValueError, TypeError, AttributeError):
-            return jsonify({"status": "erro", "mensagem": "Configuração de recompensa ou identificador de solicitação inválido."}), 400
+            return jsonify({"status": "erro", "mensagem": "client_request_id deve ser um UUID válido."}), 400
+        try:
+            session_hash = identity_core.hash_session_token(token)
+        except ValueError:
+            return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
 
         custom_data = _custom_data_token(secret, tenant_id, session_hash, request_id)
         token_hash = hashlib.sha256(custom_data.encode("ascii")).hexdigest()
