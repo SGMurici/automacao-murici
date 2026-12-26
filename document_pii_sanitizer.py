@@ -16,6 +16,7 @@ _PHONE = re.compile(
     r"(?<!\d)(?:\+?55[\s.-]*)?\(?[1-9][0-9]\)?[\s.-]*(?:9\d{4}|[2-8]\d{3})[\s.-]*\d{4}(?!\d)"
 )
 _CEP = re.compile(r"(?<!\d)\d{5}-?\d{3}(?!\d)")
+_PHONE_LABELLED_LINE = re.compile(r"(?im)^\s*(?:telefone|celular|whatsapp|fone)\b[^\r\n]*$")
 _CPF_LABELLED = re.compile(
     r"(?i)\bCPF\b\s*(?:n[ºo.]?\s*)?[:#-]?\s*\d{3}[.\s]?\d{3}[.\s]?\d{3}[-.\s]?\d{2}"
 )
@@ -93,6 +94,7 @@ def sanitize_document_text(value):
     replace_pattern("cpf_labelled", _CPF_LABELLED, "[CPF_REMOVIDO]")
     replace_pattern("rg", _RG_LABELLED, "[DOCUMENTO_REMOVIDO]")
     replace_pattern("work_card", _WORK_CARD_LABELLED, "[DOCUMENTO_REMOVIDO]")
+    replace_pattern("phone_labelled", _PHONE_LABELLED_LINE, "[TELEFONE_REMOVIDO]")
 
     replace_pattern("email", _EMAIL, "[EMAIL_REMOVIDO]")
     replace_pattern("cpf", _CPF, "[CPF_REMOVIDO]", predicate=_valid_cpf)
