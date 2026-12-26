@@ -1,0 +1,260 @@
+"""Tenant-bound reward intents and signed AdMob SSV crediting."""
+import base64
+import hashlib
+import hmac
+import logging
+import os
+import uuid
+
+from flask import Blueprint, jsonify, request
+from psycopg import sql as psql
+
+import identity_core
+from admob_ssv_verifier import (
+    AdMobSSVError,
+    AdMobSSVKeyFetchError,
+    verify_admob_ssv_query,
+)
+
+
+def _enabled():
+    return os.environ.get("ADMOB_SSV_ENABLED", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def _positive_env_int(name, default, minimum=1, maximum=1000):
+    raw = os.environ.get(name, str(default))
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if minimum <= value <= maximum else default
+
+
+def _intent_hmac_key():
+    value = os.environ.get("ADMOB_REWARD_INTENT_HMAC_KEY", "")
+    encoded = value.encode("utf-8")
+    if len(encoded) < 32:
+        raise ValueError("reward_intent_key_unavailable")
+    return encoded
+
+
+def _custom_data_token(secret, tenant_id, session_token_hash, request_id):
+    message = f"kappa-admob-ssv-v1|{tenant_id}|{session_token_hash}|{request_id}".encode("utf-8")
+    digest = hmac.new(secret, message, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def create_admob_ssv_blueprint(get_db_connection, safe_error_response, capability_schema="public"):
+    bp = Blueprint("admob_ssv", __name__)
+    capability_schema_sql = psql.Identifier(capability_schema)
+
+    @bp.after_request
+    def _set_admob_security_headers(response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    def _bearer_token():
+        authorization = request.headers.get("Authorization", "")
+        scheme, separator, token = authorization.partition(" ")
+        if (
+            not separator
+            or scheme.lower() != "bearer"
+            or not token
+            or token.strip() != token
+            or len(token) > 512
+        ):
+            return None
+        return token
+
+    def _tenant_id():
+        raw = request.headers.get("X-Tenant-ID", "").strip()
+        try:
+            return str(uuid.UUID(raw))
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    def _reward_configuration():
+        ad_unit_id = os.environ.get("ADMOB_REWARDED_AD_UNIT_ID", "").strip()
+        reward_item = os.environ.get("ADMOB_REWARDED_REWARD_ITEM", "kappa_ai_credit").strip()
+        reward_amount = _positive_env_int("ADMOB_REWARDED_REWARD_AMOUNT", 1)
+        credit_amount = _positive_env_int("ADMOB_REWARDED_CREDIT_AMOUNT", 1)
+        ttl_seconds = _positive_env_int(
+            "ADMOB_REWARD_INTENT_TTL_SECONDS", 86400, minimum=60, maximum=86400
+        )
+        if not ad_unit_id or len(ad_unit_id) > 128 or not reward_item or len(reward_item) > 80:
+            raise ValueError("reward_configuration_unavailable")
+        return ad_unit_id, reward_item, reward_amount, credit_amount, ttl_seconds
+
+    @bp.post("/api/v1/ads/reward-intents")
+    def create_reward_intent():
+        if not _enabled():
+            return jsonify({"status": "indisponivel", "mensagem": "Recompensas AdMob estão desabilitadas nesta implantação."}), 503
+        token = _bearer_token()
+        tenant_id = _tenant_id()
+        if not token:
+            return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
+        if not tenant_id:
+            return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
+        if not request.is_json:
+            return jsonify({"status": "erro", "mensagem": "A requisição deve utilizar JSON."}), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"status": "erro", "mensagem": "JSON inválido."}), 400
+        try:
+            request_id = str(uuid.UUID(str(data.get("client_request_id", ""))))
+            session_hash = identity_core.hash_session_token(token)
+            secret = _intent_hmac_key()
+            ad_unit_id, reward_item, reward_amount, credit_amount, ttl_seconds = _reward_configuration()
+        except (ValueError, TypeError, AttributeError):
+            return jsonify({"status": "erro", "mensagem": "Configuração de recompensa ou identificador de solicitação inválido."}), 400
+
+        custom_data = _custom_data_token(secret, tenant_id, session_hash, request_id)
+        token_hash = hashlib.sha256(custom_data.encode("ascii")).hexdigest()
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT authorized,intent_id,expires_at,reason "
+                            "FROM {}.kappa_create_admob_reward_intent_for_session(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                        ).format(capability_schema_sql),
+                        (
+                            session_hash, tenant_id, request_id, token_hash,
+                            ad_unit_id, reward_item, reward_amount, credit_amount, ttl_seconds,
+                        ),
+                    )
+                    row = cur.fetchone()
+                    if not row:
+                        conn.rollback()
+                        return safe_error_response("Não foi possível reservar a intenção de recompensa.")
+                conn.commit()
+            authorized, intent_id, expires_at, reason = row
+            if not authorized:
+                if reason == "unauthorized":
+                    return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+                if reason == "too_many_pending":
+                    return jsonify({"status": "erro", "mensagem": "Há recompensas pendentes demais. Aguarde ou conclua uma tentativa anterior."}), 429
+                if reason == "duplicate_request":
+                    return jsonify({"status": "erro", "mensagem": "Este identificador já foi usado; gere uma nova solicitação."}), 409
+                return jsonify({"status": "erro", "mensagem": "A intenção de recompensa foi rejeitada."}), 400
+            status_code = 200 if reason == "replayed" else 201
+            return jsonify({
+                "status": "ok",
+                "reward_intent_id": str(intent_id),
+                "custom_data": custom_data,
+                "expires_at": expires_at.isoformat(),
+                "reward_item": reward_item,
+                "reward_amount": reward_amount,
+                "credit_amount": credit_amount,
+                "requires_server_verification": True,
+            }), status_code
+        except Exception:
+            logging.getLogger(__name__).exception("Falha ao criar intenção de recompensa AdMob")
+            return safe_error_response("Não foi possível preparar a recompensa AdMob.")
+
+    @bp.get("/api/v1/ads/ssv-callback")
+    def admob_ssv_callback():
+        if not _enabled():
+            return jsonify({"status": "indisponivel"}), 503
+        try:
+            ad_unit_id, reward_item, reward_amount, _, _ = _reward_configuration()
+        except ValueError:
+            return jsonify({"status": "indisponivel"}), 503
+
+        try:
+            callback = verify_admob_ssv_query(request.query_string)
+        except AdMobSSVKeyFetchError:
+            logging.getLogger(__name__).warning("Servidor de chaves AdMob indisponível para SSV.")
+            return jsonify({"status": "indisponivel"}), 503
+        except AdMobSSVError:
+            return jsonify({"status": "erro", "mensagem": "Callback SSV inválido."}), 400
+
+        if (
+            callback["ad_unit"] != ad_unit_id
+            or callback["reward_item"] != reward_item
+            or callback["reward_amount"] != reward_amount
+        ):
+            return jsonify({"status": "erro", "mensagem": "A recompensa não corresponde à configuração ativa."}), 400
+
+        token_hash = hashlib.sha256(callback["custom_data"].encode("ascii")).hexdigest()
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT applied,balance,reason "
+                            "FROM {}.kappa_apply_admob_ssv_reward(%s,%s,%s,%s,%s,%s)"
+                        ).format(capability_schema_sql),
+                        (
+                            token_hash,
+                            callback["transaction_id"],
+                            callback["ad_unit"],
+                            callback["reward_item"],
+                            callback["reward_amount"],
+                            callback["timestamp"],
+                        ),
+                    )
+                    row = cur.fetchone()
+                    if not row:
+                        conn.rollback()
+                        return safe_error_response("Não foi possível registrar o callback SSV.")
+                conn.commit()
+            applied, balance, reason = row
+            if reason in {"credited", "duplicate"}:
+                return jsonify({
+                    "status": "ok",
+                    "credited": reason == "credited",
+                    "duplicate": reason == "duplicate",
+                    "balance": balance,
+                }), 200
+            if reason == "transaction_conflict":
+                return jsonify({"status": "erro", "mensagem": "A transação de recompensa já foi utilizada."}), 409
+            if reason in {"invalid_intent", "intent_expired", "intent_consumed", "reward_mismatch", "invalid_callback"}:
+                return jsonify({"status": "erro", "mensagem": "A intenção de recompensa não pôde ser validada."}), 400
+            return jsonify({"status": "erro", "mensagem": "A recompensa não foi creditada."}), 400
+        except Exception:
+            logging.getLogger(__name__).exception("Falha ao aplicar recompensa AdMob SSV")
+            return safe_error_response("Não foi possível concluir o crédito SSV.")
+
+    @bp.get("/api/v1/ai/credits")
+    def get_paid_ai_credit_balance():
+        if not _enabled():
+            return jsonify({"status": "indisponivel"}), 503
+        token = _bearer_token()
+        tenant_id = _tenant_id()
+        if not token:
+            return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
+        if not tenant_id:
+            return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
+        try:
+            session_hash = identity_core.hash_session_token(token)
+        except ValueError:
+            return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT authorized,balance,reason "
+                            "FROM {}.kappa_get_paid_ai_credit_balance_for_session(%s,%s)"
+                        ).format(capability_schema_sql),
+                        (session_hash, tenant_id),
+                    )
+                    row = cur.fetchone()
+                    if not row:
+                        conn.rollback()
+                        return safe_error_response("Não foi possível consultar o saldo de créditos.")
+                conn.commit()
+            authorized, balance, reason = row
+            if not authorized:
+                return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+            return jsonify({"status": "ok", "balance": balance, "reason": reason}), 200
+        except Exception:
+            logging.getLogger(__name__).exception("Falha ao consultar saldo de créditos de IA")
+            return safe_error_response("Não foi possível consultar o saldo de créditos.")
+
+    return bp
