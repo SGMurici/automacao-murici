@@ -17,6 +17,20 @@ services:
         value: "false"
       - key: LINKEDIN_ANALYTICS_AUTOMATIC_ENABLED
         value: "false"
+      - key: ADMOB_SSV_ENABLED
+        value: "false"
+      - key: ADMOB_REWARDED_AD_UNIT_ID
+        sync: false
+      - key: ADMOB_REWARDED_REWARD_ITEM
+        value: kappa_ai_credit
+      - key: ADMOB_REWARDED_REWARD_AMOUNT
+        value: "1"
+      - key: ADMOB_REWARDED_CREDIT_AMOUNT
+        value: "1"
+      - key: ADMOB_REWARD_INTENT_TTL_SECONDS
+        value: "86400"
+      - key: ADMOB_REWARD_INTENT_HMAC_KEY
+        sync: false
       - key: AUTH_ROUTES_ENABLED
         value: "false"
       - key: DATABASE_URL
