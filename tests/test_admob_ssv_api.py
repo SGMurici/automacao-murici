@@ -196,11 +196,12 @@ class AdMobSSVApiTests(unittest.TestCase):
             "timestamp": 1507770365237823,
             "transaction_id": "18fa792de1bca816048293fc71035638",
         }
+        self.database.rows.append((False, None, "reward_mismatch"))
         with patch.object(admob_ssv_api, "verify_admob_ssv_query", return_value=callback):
             response = self.client.get("/api/v1/ads/ssv-callback?signature=verified")
 
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(self.database.calls, [])
+        self.assertEqual(len(self.database.calls), 1)
 
     def test_credit_balance_is_bound_to_authenticated_tenant(self):
         self.database.rows.append((True, 7, "ok"))
