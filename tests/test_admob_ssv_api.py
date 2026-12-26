@@ -167,6 +167,7 @@ class AdMobSSVApiTests(unittest.TestCase):
         params = self.database.calls[0][1]
         self.assertEqual(params[0], hashlib.sha256(custom_data.encode("ascii")).hexdigest())
         self.assertEqual(params[1], callback["transaction_id"])
+        self.assertEqual(params[2], "2747237135")
 
     def test_duplicate_ssv_callback_is_acknowledged_without_second_credit(self):
         self.database.rows.append((False, 2, "duplicate"))
