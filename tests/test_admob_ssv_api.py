@@ -122,6 +122,17 @@ class AdMobSSVApiTests(unittest.TestCase):
         self.assertNotEqual(params[3], payload["custom_data"])
         self.assertEqual(self.database.commits, 1)
 
+    def test_reward_intent_rejects_suffix_only_ad_unit_configuration(self):
+        with patch.dict(os.environ, {"ADMOB_REWARDED_AD_UNIT_ID": "2747237135"}):
+            response = self.client.post(
+                "/api/v1/ads/reward-intents",
+                headers=self.headers,
+                json={"client_request_id": self.request_id},
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.database.calls, [])
+
     def test_reward_intent_replay_returns_same_opaque_token(self):
         intent_id = uuid.uuid4()
         expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
