@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -196,7 +196,7 @@ def _fetch_public_keys():
             if key_id <= 0 or key_id in result:
                 raise ValueError("duplicate_key_id")
             result[key_id] = public_key
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, UnsupportedAlgorithm) as error:
         raise AdMobSSVKeyFetchError("admob_key_set_invalid") from error
     if not result:
         raise AdMobSSVKeyFetchError("admob_key_set_empty")
