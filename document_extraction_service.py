@@ -4,6 +4,7 @@ The caller supplies a configured provider and transactional credit callbacks. On
 sanitized text is passed to the provider. Failed generation attempts are refunded
 through the caller's idempotent ledger capability.
 """
+import re
 import uuid
 
 
@@ -124,7 +125,12 @@ def extract_document_text(
         raise TypeError("provider and ledger callbacks must be callable")
 
     sanitized = sanitize_document_text(document_text)
-    if not sanitized.text:
+    meaningful_text = re.sub(
+        r"\\[(?:ENDERECO|NOME|CPF|DOCUMENTO|EMAIL|TELEFONE|CEP)_REMOVIDO\\]",
+        " ",
+        sanitized.text,
+    )
+    if not meaningful_text.strip():
         raise DocumentExtractionError(
             "Não há conteúdo profissional suficiente após a remoção de dados pessoais.",
             code="empty_sanitized_document",
