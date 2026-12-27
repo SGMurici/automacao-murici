@@ -27,6 +27,7 @@ OAUTH_DENIAL_MIGRATION = ROOT / "migrations" / "0060_linkedin_oauth_denial_state
 UPDATE_SCOPE_MIGRATION = ROOT / "migrations" / "0061_linkedin_capability_owner_column_update_scope.sql"
 MINIMAL_SCOPE_MIGRATION = ROOT / "migrations" / "0064_linkedin_minimal_oauth_scopes.sql"
 PREFLIGHT_MIGRATION = ROOT / "migrations" / "0065_linkedin_userinfo_preflight_before_dispatch_intent.sql"
+IMMEDIATE_PUBLISH_MIGRATION = ROOT / "migrations" / "0073_kappa_linkedin_immediate_publish_capability.sql"
 
 
 @unittest.skipUnless(DATABASE_URL and os.environ.get("KAPPA_LINKEDIN_PG_TESTS") == "1", "Defina KAPPA_LINKEDIN_PG_TESTS=1 para executar o harness PostgreSQL isolado do LinkedIn")
@@ -262,6 +263,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         preflight_migration = preflight_migration.replace("public.", f'"{cls.schema_name}".')
         preflight_migration = preflight_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
         cls.conn.execute(preflight_migration, prepare=False)
+        immediate_publish_migration = IMMEDIATE_PUBLISH_MIGRATION.read_text(encoding="utf-8")
+        immediate_publish_migration = immediate_publish_migration.replace("public.", f'"{cls.schema_name}".')
+        immediate_publish_migration = immediate_publish_migration.replace("SCHEMA public", f'SCHEMA "{cls.schema_name}"')
+        cls.conn.execute(immediate_publish_migration, prepare=False)
         # Existing worker tests insert queue rows directly. This fixture trigger
         # marks those rows as synthetic, already-approved test data. Individual
         # legacy/bypass tests set the explicit skip flag to preserve NULL tickets.
@@ -2043,6 +2048,139 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertTrue(rejected)
 
 
+
+    def test_immediate_publish_capability_is_session_bound_one_time_and_revocation_serialized(self):
+        s = self.schema
+        connection_id = uuid.uuid4()
+        client_post_id = uuid.uuid4()
+        idempotency_key = uuid.uuid4()
+        content_hash = hashlib.sha256(b"approved immediate payload").hexdigest()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-sub','LinkedIn member',
+                    ARRAY['openid','w_member_social']::text[],%s,
+                    NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s), (connection_id,self.user,self.tenant,b"fernet-ciphertext"))
+        approval_id = self._issue_approval_ticket(
+            self.session_hash,self.tenant,client_post_id,content_hash
+        )
+        begin = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,approval_id,connection_id,content_hash,None,idempotency_key,False),
+        )
+        self.assertTrue(begin[0])
+        publication_id = begin[1]
+        self.assertEqual(begin[2],"publishing")
+        self.assertEqual(begin[3],b"fernet-ciphertext")
+        self.assertFalse(begin[4])
+        self.conn.commit()
+
+        # Revocation before the durable dispatch intent must win; no provider
+        # POST is permitted after this capability returns false.
+        revoked = self._as_executor(
+            sql.SQL("SELECT {}.kappa_revoke_linkedin_connection_for_session(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,connection_id),
+        )
+        self.assertTrue(revoked[0])
+        self.conn.commit()
+        denied_intent = self._as_executor(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_immediate_dispatch_intent(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,publication_id),
+        )
+        self.assertFalse(denied_intent[0])
+        failed = self._as_executor(
+            sql.SQL("SELECT {}.kappa_set_linkedin_immediate_publish_status(%s,%s,%s,'failed',%s)").format(s),
+            (self.session_hash,self.tenant,publication_id,"linkedin_connection_revoked_before_dispatch"),
+        )
+        self.assertTrue(failed[0])
+        self.conn.commit()
+
+        # Approval replay with a new idempotency key is rejected atomically.
+        replay = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,approval_id,connection_id,content_hash,None,uuid.uuid4(),False),
+        )
+        self.assertFalse(replay[0])
+        self.assertIsNone(replay[3])
+
+    def test_immediate_publish_capability_commits_dispatch_intent_and_never_returns_token_on_replay(self):
+        s = self.schema
+        connection_id = uuid.uuid4()
+        client_post_id = uuid.uuid4()
+        idempotency_key = uuid.uuid4()
+        content_hash = hashlib.sha256(b"approved immediate payload success").hexdigest()
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.external_connections
+                (id,user_id,tenant_id,provider,external_account_id,account_label,
+                 granted_scopes,access_token_ciphertext,token_expires_at,status,connection_purpose)
+            VALUES (%s,%s,%s,'linkedin','member-sub-2','LinkedIn member',
+                    ARRAY['openid','w_member_social']::text[],%s,
+                    NOW()+INTERVAL '1 hour','active',NULL)
+        """).format(s), (connection_id,self.user,self.tenant,b"ciphertext-2"))
+        approval_id = self._issue_approval_ticket(
+            self.session_hash,self.tenant,client_post_id,content_hash
+        )
+        begin = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,approval_id,connection_id,content_hash,None,idempotency_key,False),
+        )
+        self.assertTrue(begin[0])
+        publication_id = begin[1]
+        self.conn.commit()
+        intent = self._as_executor(
+            sql.SQL("SELECT {}.kappa_mark_linkedin_immediate_dispatch_intent(%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,publication_id),
+        )
+        self.assertTrue(intent[0])
+        self.conn.commit()
+        saved = self._as_executor(
+            sql.SQL("SELECT {}.kappa_finish_linkedin_immediate_publish(%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,publication_id,"urn:li:share:integration-test"),
+        )
+        self.assertTrue(saved[0])
+        self.conn.commit()
+        replay = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,approval_id,connection_id,content_hash,None,idempotency_key,False),
+        )
+        self.assertTrue(replay[0])
+        self.assertEqual(replay[2],"published")
+        self.assertIsNone(replay[3])
+        self.assertTrue(replay[4])
+
+    def test_immediate_publish_capability_privileges_are_execute_only(self):
+        s = self.schema
+        functions = (
+            ("kappa_begin_linkedin_immediate_publish_for_session",
+             "text,uuid,uuid,uuid,text,text,uuid,boolean"),
+            ("kappa_mark_linkedin_immediate_dispatch_intent","text,uuid,uuid"),
+            ("kappa_set_linkedin_immediate_publish_status","text,uuid,uuid,text,text"),
+            ("kappa_finish_linkedin_immediate_publish","text,uuid,uuid,text"),
+        )
+        for name, signature in functions:
+            function = f"{self.schema_name}.{name}({signature})"
+            self.assertTrue(self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",(self.executor,function)
+            ).fetchone()[0])
+            self.assertFalse(self.conn.execute(
+                "SELECT has_function_privilege(%s,%s,'EXECUTE')",(self.worker,function)
+            ).fetchone()[0])
+            details = self.conn.execute("""
+                SELECT pg_catalog.pg_get_userbyid(proowner),prosecdef,
+                       COALESCE(proconfig,ARRAY[]::text[])
+                  FROM pg_catalog.pg_proc WHERE oid=%s::regprocedure
+            """,(function,)).fetchone()
+            self.assertEqual(details[0],self.owner)
+            self.assertTrue(details[1])
+            self.assertIn("search_path=pg_catalog",details[2])
+        for role in (self.executor,self.worker):
+            for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
+                self.assertFalse(self.conn.execute(
+                    "SELECT has_table_privilege(%s,%s,%s)",
+                    (role,f"{self.schema_name}.linkedin_immediate_publications",privilege),
+                ).fetchone()[0])
 
     def _create_uncertain_queue_row(self, *, tenant=None, user=None):
         s=self.schema
