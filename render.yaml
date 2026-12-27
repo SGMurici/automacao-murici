@@ -19,6 +19,10 @@ services:
         value: "false"
       - key: ADMOB_SSV_ENABLED
         value: "false"
+      - key: GEMINI_API_KEY_PAID
+        sync: false
+      - key: GEMINI_API_KEY_FREE
+        sync: false
       - key: ADMOB_REWARDED_AD_UNIT_ID
         sync: false
       - key: ADMOB_REWARDED_REWARD_ITEM
