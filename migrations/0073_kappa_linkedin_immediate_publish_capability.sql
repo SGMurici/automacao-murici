@@ -207,16 +207,18 @@ BEGIN
  FROM pg_catalog.pg_proc WHERE oid=f;
  IF owner_name<>'kappa_oauth_capability_owner' OR NOT secdef
  OR NOT COALESCE(cfg @> ARRAY['search_path=pg_catalog'],false)
+ OR NOT pg_catalog.has_function_privilege('kappa_api_oauth_executor',f,'EXECUTE')
+ OR pg_catalog.has_function_privilege('kappa_linkedin_publish_worker_executor',f,'EXECUTE')
  OR EXISTS(SELECT 1 FROM pg_catalog.aclexplode(COALESCE(
    (SELECT proacl FROM pg_catalog.pg_proc WHERE oid=f),
    pg_catalog.acldefault('f'::pg_catalog."char",(SELECT proowner FROM pg_catalog.pg_proc WHERE oid=f))
  )) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
  THEN RAISE EXCEPTION 'Immediate LinkedIn capability ACL invariant failed: %',f; END IF;
  END LOOP;
- IF pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.linkedin_immediate_publications','SELECT')
- OR pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.linkedin_immediate_publications','INSERT')
- OR pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.linkedin_immediate_publications','UPDATE')
- THEN RAISE EXCEPTION 'API executor must not have direct immediate-publication table privileges'; END IF;
+ IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor']) AS roles(role_name)
+   CROSS JOIN pg_catalog.unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS privileges(privilege_name)
+   WHERE pg_catalog.has_table_privilege(roles.role_name,'public.linkedin_immediate_publications',privileges.privilege_name))
+ THEN RAISE EXCEPTION 'Runtime executors must not have direct immediate-publication table privileges'; END IF;
 END $$;
 
  OR p_tenant_id IS NULL OR p_publication_id IS NULL
