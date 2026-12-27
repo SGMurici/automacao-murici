@@ -18,7 +18,21 @@ BEGIN
     OR pg_catalog.to_regclass('public.external_connections') IS NULL
     OR pg_catalog.to_regprocedure('public.kappa_resolve_session_tenant_context(text,uuid,boolean)') IS NULL
   THEN RAISE EXCEPTION 'LinkedIn OAuth/editorial prerequisites are missing'; END IF;
-END $$;
+END $;
+
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+ SELECT rolsuper INTO is_superuser FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+ IF NOT is_superuser THEN
+   EXECUTE pg_catalog.format(
+     'GRANT kappa_oauth_capability_owner TO %I WITH INHERIT TRUE, SET TRUE, ADMIN FALSE',
+     CURRENT_USER
+   );
+   EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
+ END IF;
+END;
+$kappa$;
 
 CREATE TABLE public.linkedin_immediate_publications (
   id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
@@ -311,3 +325,14 @@ BEGIN
    )) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
  THEN RAISE EXCEPTION 'Immediate LinkedIn account-purge guard invariant failed'; END IF;
 END $$;
+
+DO $kappa$
+DECLARE is_superuser boolean;
+BEGIN
+ SELECT rolsuper INTO is_superuser FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
+ IF NOT is_superuser THEN
+   REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
+   EXECUTE pg_catalog.format('REVOKE kappa_oauth_capability_owner FROM %I',CURRENT_USER);
+ END IF;
+END;
+$kappa$;
