@@ -101,7 +101,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
             crc = zlib.crc32(kind + payload) & 0xffffffff
             return len(payload).to_bytes(4, "big") + kind + payload + crc.to_bytes(4, "big")
         ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-        scanlines = (b"\\x00" + (b"\\x00" * (width * 3))) * height
+        scanlines = (b"\x00" + (b"\x00" * (width * 3))) * height
         return (immediate.PNG_SIGNATURE + chunk(b"IHDR", ihdr)
                 + chunk(b"IDAT", zlib.compress(scanlines, 9)) + chunk(b"IEND", b""))
 
