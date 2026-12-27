@@ -27,7 +27,7 @@ on:
       - "tests/test_linkedin_session_bound_oauth_postgres.py"
       - ".github/workflows/linkedin-immediate-publish-contract.yml"
   push:
-    branches: ["main"]
+    branches: ["main", "feat/linkedin-immediate-publish-pr96"]
     paths:
       - "app.py"
       - "linkedin_immediate_publish_api.py"
