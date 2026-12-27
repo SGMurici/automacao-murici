@@ -2150,6 +2150,11 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         )
         self.assertTrue(intent[0])
         self.conn.commit()
+        self.conn.execute("SAVEPOINT immediate_purge_guard")
+        with self.assertRaises(psycopg.Error):
+            self.conn.execute(sql.SQL("DELETE FROM {}.app_users WHERE id=%s").format(s),(self.user,))
+        self.conn.execute("ROLLBACK TO SAVEPOINT immediate_purge_guard")
+        self.conn.execute("RELEASE SAVEPOINT immediate_purge_guard")
         saved = self._as_executor(
             sql.SQL("SELECT {}.kappa_finish_linkedin_immediate_publish(%s,%s,%s,%s)").format(s),
             (self.session_hash,self.tenant,publication_id,"urn:li:share:integration-test"),
