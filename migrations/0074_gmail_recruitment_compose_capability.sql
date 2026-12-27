@@ -54,6 +54,7 @@ CREATE TABLE public.kappa_gmail_recruitment_connections (
  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
  revoked_at timestamptz,
  UNIQUE(tenant_id,user_id),
+ UNIQUE(tenant_id,google_account),
  CHECK(pg_catalog.octet_length(access_token_ciphertext)>0),
  CHECK(pg_catalog.octet_length(refresh_token_ciphertext)>0)
 );
