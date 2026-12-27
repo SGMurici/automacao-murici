@@ -205,8 +205,20 @@ def create_kappa_ai_blueprint(get_db_connection):
             status_code = 503
             return jsonify({"status":"indisponivel","request_id":request_id,"state":state,"mensagem":"Provedor de IA indisponível; documento não foi armazenado."}), status_code
         except Exception:
-            # Do not log input, sanitized content, provider response, or credentials.
-            return jsonify({"status":"erro","mensagem":"Não foi possível concluir a extração. Verifique o estado pelo request_id antes de tentar novamente."}), 503
+            # If a debit was made, attempt an idempotent refund. Never log document text.
+            state = "refund_pending"
+            try:
+                if "user_id" in locals() and "credits" in locals():
+                    with get_db_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT refunded,balance,reason FROM public.kappa_refund_paid_ai_credit_for_session(%s,%s,%s,%s)", (token_hash,tenant_id,request_id,credits))
+                            refund = cur.fetchone()
+                            state = "refunded" if refund and refund[0] else "refund_pending"
+                            cur.execute("UPDATE public.kappa_ai_extraction_requests SET status=%s,updated_at=now() WHERE tenant_id=%s AND user_id=%s AND request_id=%s AND status IN ('debited','processing','refund_pending')", (state,tenant_id,user_id,request_id))
+                        conn.commit()
+            except Exception:
+                state = "refund_pending"
+            return jsonify({"status":"erro","request_id":request_id,"state":state,"mensagem":"Não foi possível concluir a extração. Consulte o estado antes de tentar novamente."}), 503
 
     @bp.post("/api/v1/ai/editorial-plan")
     def editorial_plan():
