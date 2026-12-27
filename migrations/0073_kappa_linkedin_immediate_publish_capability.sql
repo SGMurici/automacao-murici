@@ -7,12 +7,14 @@ BEGIN
     AND NOT rolreplication AND NOT rolinherit AND NOT rolbypassrls)
   OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_api_oauth_executor'
     AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb AND NOT rolcreaterole
-    AND NOT rolreplication AND NOT rolbypassrls)
+    AND NOT rolinherit AND NOT rolreplication AND NOT rolbypassrls)
   OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_linkedin_publish_worker_executor'
     AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb AND NOT rolcreaterole
-    AND NOT rolreplication AND NOT rolbypassrls)
+    AND NOT rolinherit AND NOT rolreplication AND NOT rolbypassrls)
   THEN RAISE EXCEPTION 'Required LinkedIn capability roles are missing or unsafe'; END IF;
-  IF pg_catalog.to_regclass('public.linkedin_publication_approvals') IS NULL
+  IF pg_catalog.to_regclass('public.app_users') IS NULL
+    OR pg_catalog.to_regclass('public.tenant_memberships') IS NULL
+    OR pg_catalog.to_regclass('public.linkedin_publication_approvals') IS NULL
     OR pg_catalog.to_regclass('public.external_connections') IS NULL
     OR pg_catalog.to_regprocedure('public.kappa_resolve_session_tenant_context(text,uuid,boolean)') IS NULL
   THEN RAISE EXCEPTION 'LinkedIn OAuth/editorial prerequisites are missing'; END IF;
@@ -301,6 +303,8 @@ BEGIN
  IF owner_name IS DISTINCT FROM 'kappa_oauth_capability_owner'
    OR secdef IS DISTINCT FROM true
    OR NOT COALESCE(cfg @> ARRAY['search_path=pg_catalog'],false)
+   OR pg_catalog.has_function_privilege('kappa_api_oauth_executor',f,'EXECUTE')
+   OR pg_catalog.has_function_privilege('kappa_linkedin_publish_worker_executor',f,'EXECUTE')
    OR EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(
       (SELECT proacl FROM pg_catalog.pg_proc WHERE oid=f),
       pg_catalog.acldefault('f'::pg_catalog."char",(SELECT proowner FROM pg_catalog.pg_proc WHERE oid=f))
