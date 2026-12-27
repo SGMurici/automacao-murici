@@ -137,101 +137,15 @@ CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(
  p_session_token_hash text,p_tenant_id uuid,p_publication_id uuid
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $
-DECLARE v_user_id uuid; v_tenant_id uuid;
-BEGIN
- IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}
- p_session_token_hash text,p_tenant_id uuid,p_publication_id uuid,p_status text,p_error_code text DEFAULT NULL
-) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
 DECLARE v_user_id uuid; v_tenant_id uuid;
 BEGIN
  IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
- OR p_publication_id IS NULL OR p_tenant_id IS NULL
- OR p_status NOT IN ('publishing','published','uncertain','failed')
- OR (p_error_code IS NOT NULL AND p_error_code !~ '^[a-z0-9_]{1,80}$')
- THEN RAISE EXCEPTION 'Invalid immediate publication transition'; END IF;
- SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
- FROM public.kappa_resolve_session_tenant_context(p_session_token_hash,p_tenant_id,false) r;
- IF v_user_id IS NULL OR v_tenant_id IS NULL THEN RETURN false; END IF;
- UPDATE public.linkedin_immediate_publications
- SET status=p_status,error_code=p_error_code,updated_at=pg_catalog.clock_timestamp()
- WHERE id=p_publication_id AND tenant_id=v_tenant_id AND user_id=v_user_id
-   AND ((p_status='publishing' AND status='uploading_media' AND dispatch_intent_at IS NULL)
-     OR (p_status='failed' AND status IN ('publishing','uploading_media'))
-     OR (p_status='uncertain' AND status IN ('publishing','uploading_media') AND dispatch_intent_at IS NOT NULL));
- RETURN FOUND;
-END $$;
-
-CREATE OR REPLACE FUNCTION public.kappa_finish_linkedin_immediate_publish(
- p_session_token_hash text,p_tenant_id uuid,p_publication_id uuid,p_post_urn text
-) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
-AS $$
-DECLARE v_user_id uuid; v_tenant_id uuid;
-BEGIN
- IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
- OR p_publication_id IS NULL OR p_tenant_id IS NULL
- OR p_post_urn IS NULL OR pg_catalog.length(p_post_urn) NOT BETWEEN 1 AND 512
- THEN RAISE EXCEPTION 'Invalid LinkedIn post result'; END IF;
- SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
- FROM public.kappa_resolve_session_tenant_context(p_session_token_hash,p_tenant_id,false) r;
- IF v_user_id IS NULL OR v_tenant_id IS NULL THEN RETURN false; END IF;
- UPDATE public.linkedin_immediate_publications SET status='published',
-  linkedin_post_urn=p_post_urn,error_code=NULL,updated_at=pg_catalog.clock_timestamp()
- WHERE id=p_publication_id AND tenant_id=v_tenant_id AND user_id=v_user_id
-   AND status='publishing' AND dispatch_intent_at IS NOT NULL AND linkedin_post_urn IS NULL;
- RETURN FOUND;
-END $$;
-
-REVOKE ALL ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
-REVOKE ALL ON FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
-REVOKE ALL ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
-REVOKE ALL ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
-GRANT EXECUTE ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) TO kappa_api_oauth_executor;
-GRANT EXECUTE ON FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) TO kappa_api_oauth_executor;
-GRANT EXECUTE ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) TO kappa_api_oauth_executor;
-GRANT EXECUTE ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) TO kappa_api_oauth_executor;
-ALTER FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) OWNER TO kappa_oauth_capability_owner;
-ALTER FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) OWNER TO kappa_oauth_capability_owner;
-ALTER FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) OWNER TO kappa_oauth_capability_owner;
-ALTER FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) OWNER TO kappa_oauth_capability_owner;
-
-DO $$
-DECLARE f regprocedure; owner_name text; cfg text[]; secdef boolean;
-BEGIN
- FOREACH f IN ARRAY ARRAY[
- 'public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean)'::regprocedure,
- 'public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text)'::regprocedure,
- 'public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text)'::regprocedure
- ] LOOP
- SELECT pg_catalog.pg_get_userbyid(proowner),proconfig,prosecdef INTO owner_name,cfg,secdef
- FROM pg_catalog.pg_proc WHERE oid=f;
- IF owner_name<>'kappa_oauth_capability_owner' OR NOT secdef
- OR NOT COALESCE(cfg @> ARRAY['search_path=pg_catalog'],false)
- OR NOT pg_catalog.has_function_privilege('kappa_api_oauth_executor',f,'EXECUTE')
- OR pg_catalog.has_function_privilege('kappa_linkedin_publish_worker_executor',f,'EXECUTE')
- OR EXISTS(SELECT 1 FROM pg_catalog.aclexplode(COALESCE(
-   (SELECT proacl FROM pg_catalog.pg_proc WHERE oid=f),
-   pg_catalog.acldefault('f'::pg_catalog."char",(SELECT proowner FROM pg_catalog.pg_proc WHERE oid=f))
- )) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
- THEN RAISE EXCEPTION 'Immediate LinkedIn capability ACL invariant failed: %',f; END IF;
- END LOOP;
- IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['kappa_api_oauth_executor','kappa_linkedin_publish_worker_executor']) AS roles(role_name)
-   CROSS JOIN pg_catalog.unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS privileges(privilege_name)
-   WHERE pg_catalog.has_table_privilege(roles.role_name,'public.linkedin_immediate_publications',privileges.privilege_name))
- THEN RAISE EXCEPTION 'Runtime executors must not have direct immediate-publication table privileges'; END IF;
-END $$;
-
  OR p_tenant_id IS NULL OR p_publication_id IS NULL
  THEN RAISE EXCEPTION 'Invalid immediate dispatch intent'; END IF;
  SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
  FROM public.kappa_resolve_session_tenant_context(p_session_token_hash,p_tenant_id,false) r;
  IF v_user_id IS NULL OR v_tenant_id IS NULL THEN RETURN false; END IF;
-
- -- Same lock order and serialization boundary as migrations 0059/0065:
- -- account -> membership -> connection -> durable intent.
  PERFORM u.id FROM public.app_users u
  WHERE u.id=v_user_id AND u.status='active' AND u.deleted_at IS NULL
  FOR UPDATE OF u;
@@ -257,7 +171,7 @@ END $$;
  WHERE id=p_publication_id AND user_id=v_user_id AND tenant_id=v_tenant_id
    AND status='publishing' AND dispatch_intent_at IS NULL;
  RETURN FOUND;
-END $;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.kappa_set_linkedin_immediate_publish_status(
  p_session_token_hash text,p_tenant_id uuid,p_publication_id uuid,p_status text,p_error_code text DEFAULT NULL
