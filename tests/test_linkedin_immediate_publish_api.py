@@ -164,7 +164,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
         self.assertIn("/posts", provider.call_args_list[-1].args[1])
 
     def test_png_upload_precedes_posts_api(self):
-        png = immediate.PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR" + (1080).to_bytes(4, "big") + (1350).to_bytes(4, "big")
+        png = self._png()
         media_hash = hashlib.sha256(png).hexdigest()
         form = self._form()
         form["envelope_signature"] = self._signature(form["content"], media_hash)
