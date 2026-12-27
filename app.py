@@ -30,6 +30,7 @@ from gmail_workflow import build_triage_item, merge_triage_summaries, summarize_
 from linkedin_oauth import CUSTOMER_REDIRECT_URI, linkedin_oauth_bp
 from linkedin_publications_api import create_linkedin_publications_blueprint
 from admob_ssv_api import create_admob_ssv_blueprint
+from kappa_ai_api import create_kappa_ai_blueprint
 from kappa_sync_api import create_kappa_sync_api_blueprint
 
 
@@ -294,6 +295,10 @@ def consume_server_oauth_state(provider, received_state, browser_id):
 def safe_error_response(message="Falha interna. Consulte os logs do servidor.", status=500):
     """Resposta externa sem expor SQL, tokens ou detalhes internos."""
     return jsonify({"status": "erro", "mensagem": message}), status
+
+
+if DEPLOYMENT_PROFILE == "full":
+    app.register_blueprint(create_kappa_ai_blueprint(get_db_connection))
 
 
 def get_fernet():
