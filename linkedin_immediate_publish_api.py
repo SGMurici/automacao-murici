@@ -145,6 +145,8 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
         connection_id = _uuid(data.get("connection_id"))
         content = data.get("content")
         media_sha256 = data.get("media_sha256")
+        if data.get("visibility") != "PUBLIC":
+            return jsonify({"status": "erro", "mensagem": "Confirme explicitamente a visibilidade pública."}), 400
         if not client_post_id or not connection_id or not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
             return jsonify({"status": "erro", "mensagem": "Dados da aprovação imediata inválidos."}), 400
         if media_sha256 is not None and (not isinstance(media_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", media_sha256)):
