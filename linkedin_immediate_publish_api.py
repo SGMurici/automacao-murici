@@ -303,7 +303,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
             with get_db_connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(psql.SQL(
-                        "SELECT authorized,publication_id,publication_status,access_token_ciphertext,replayed "
+                        "SELECT authorized,publication_id,publication_status,access_token_ciphertext,replayed,linkedin_post_urn "
                         "FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
                     ).format(schema), (
                         token_hash, tenant_id, approval_id, connection_id, content_hash,
@@ -313,11 +313,11 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                     if not row or not row[0]:
                         conn.rollback()
                         return jsonify({"status": "erro", "mensagem": "Aprovação, sessão, conexão ou tenant inválido; ou ticket já consumido."}), 409
-                    publication_id, state, ciphertext, replayed = str(row[1]), row[2], row[3], bool(row[4])
+                    publication_id, state, ciphertext, replayed, post_urn = str(row[1]), row[2], row[3], bool(row[4]), row[5]
                 conn.commit()
             if replayed or ciphertext is None:
-                return jsonify({"status": state, "publication_id": publication_id, "replayed": True,
-                                "retry_allowed": False}), 200 if state == "published" else 409
+                return jsonify({"status": state, "publication_id": publication_id, "post_urn": post_urn,
+                                "replayed": True, "retry_allowed": False}), 200 if state == "published" else 409
             encryption_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
             if not encryption_key:
                 raise RuntimeError("token_encryption_key_missing")
