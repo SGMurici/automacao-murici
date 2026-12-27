@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from cryptography.fernet import Fernet, InvalidToken
 from flask import Blueprint, jsonify, request
 from psycopg import sql as psql
+from linkedin_http import open_no_redirect
 
 import identity_core
 from linkedin_envelope_hmac import EnvelopeHMACError, load_hmac_key
@@ -66,7 +67,7 @@ def _linkedin_request(method, url, token, body=None, content_type="application/j
         headers["Content-Type"] = content_type
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with open_no_redirect(req, timeout=30) as response:
             payload = response.read(2 * 1024 * 1024)
             parsed = {}
             if payload and content_type == "application/json":
@@ -278,7 +279,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                 parsed_upload = urlsplit(upload_url) if isinstance(upload_url, str) else None
                 upload_host = parsed_upload.hostname if parsed_upload else None
                 trusted_upload_host = bool(
-                    parsed_upload and parsed_upload.scheme == "https" and not parsed_upload.username
+                    parsed_upload and parsed_upload.scheme == "https" and not parsed_upload.username and parsed_upload.port in (None, 443)
                     and upload_host and (upload_host == "linkedin.com" or upload_host.endswith(".linkedin.com")
                     or upload_host == "licdn.com" or upload_host.endswith(".licdn.com"))
                 )
