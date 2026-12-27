@@ -112,6 +112,18 @@ class ImmediatePublishApiTests(unittest.TestCase):
             "envelope_signature": self._signature(content),
         }
 
+    def test_hmac_v2_binds_tenant_connection_content_and_media(self):
+        envelope = immediate._approval_envelope(
+            self.tenant, self.client_post, self.approval,
+            self.connection, "Conteúdo aprovado para publicação imediata.", None,
+        )
+        signature = self._signature("Conteúdo aprovado para publicação imediata.")
+        key = base64.urlsafe_b64decode(self.key + "=" * (-len(self.key) % 4))
+        from linkedin_envelope_hmac import verify_immediate_publication_envelope
+        self.assertTrue(verify_immediate_publication_envelope(envelope, signature, key))
+        envelope["connection_id"] = str(uuid.uuid4())
+        self.assertFalse(verify_immediate_publication_envelope(envelope, signature, key))
+
     def test_png_requires_valid_chunks_crc_raster_and_exact_1080_by_1350(self):
         valid = self._png()
         self.assertEqual(immediate._png_dimensions(valid), (1080, 1350))
