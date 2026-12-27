@@ -138,7 +138,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
 
 
     def test_cross_tenant_or_wrong_connection_denial_never_calls_provider(self):
-        self.rows.extend([(False, None, "failed", None, False)])
+        self.rows.extend([(False, None, "failed", None, False, None)])
         with patch.object(immediate, "_linkedin_request") as provider:
             response = self.client.post(
                 "/api/v1/linkedin/publish-approved",
@@ -151,7 +151,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
 
     def test_text_only_publish_uses_authorized_token_and_persists_post_urn(self):
         self.rows.extend([
-            (True, self.publication, "publishing", self.ciphertext, False),
+            (True, self.publication, "publishing", self.ciphertext, False, None),
             (True,),
             (True,),
         ])
@@ -178,7 +178,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
         form = self._form()
         form["envelope_signature"] = self._signature(form["content"], media_hash)
         self.rows.extend([
-            (True, self.publication, "uploading_media", self.ciphertext, False),
+            (True, self.publication, "uploading_media", self.ciphertext, False, None),
             (True,),
             (True,),
             (True,),
@@ -205,7 +205,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
             (True, self.publication, "publishing", self.ciphertext, False),
             (True,),
             (True,),
-            (True, self.publication, "uncertain", None, True),
+            (True, self.publication, "uncertain", None, True, None),
         ])
         with patch.object(immediate, "_linkedin_request", side_effect=[
             (200, {}, {"sub": "member-123"}),
