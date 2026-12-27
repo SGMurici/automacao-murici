@@ -211,6 +211,8 @@ class ImmediatePublishApiTests(unittest.TestCase):
                      "0073_kappa_linkedin_immediate_publish_capability.sql").read_text(encoding="utf-8")
         self.assertIn("SECURITY DEFINER SET search_path=pg_catalog", migration)
         self.assertIn("kappa_resolve_session_tenant_context", migration)
+        self.assertIn("kappa_mark_linkedin_immediate_dispatch_intent", migration)
+        self.assertIn("dispatch_intent_at", migration)
         self.assertIn("GRANT EXECUTE ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session", migration)
         self.assertIn("REVOKE ALL ON public.linkedin_immediate_publications FROM PUBLIC,kappa_api_oauth_executor", migration)
         self.assertIn("has_table_privilege('kappa_api_oauth_executor'", migration)
