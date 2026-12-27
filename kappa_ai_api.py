@@ -151,7 +151,7 @@ def create_kappa_ai_blueprint(get_db_connection):
                     debit = cur.fetchone()
                     if not debit or not debit[0] or debit[2] != "debited":
                         cur.execute(
-                            "UPDATE public.kappa_ai_extraction_requests SET status='refunded',updated_at=now() WHERE tenant_id=%s AND user_id=%s AND request_id=%s",
+                            "UPDATE public.kappa_ai_extraction_requests SET status='created',updated_at=now() WHERE tenant_id=%s AND user_id=%s AND request_id=%s",
                             (tenant_id, user_id, request_id),
                         )
                         conn.commit()
