@@ -389,7 +389,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                     "POST", LINKEDIN_API_BASE + "/posts", access_token, post_body
                 )
             except LinkedInHTTPError as exc:
-                next_state = "uncertain" if exc.status >= 500 else "failed"
+                next_state = "uncertain" if exc.status >= 500 or exc.status == 408 else "failed"
                 _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, next_state,
                            "linkedin_post_http_uncertain" if next_state == "uncertain" else "linkedin_post_rejected")
                 return jsonify({"status": next_state, "publication_id": publication_id, "retry_allowed": False}), 502 if next_state == "uncertain" else 502
