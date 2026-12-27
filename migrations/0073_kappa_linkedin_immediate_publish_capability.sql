@@ -218,6 +218,25 @@ BEGIN
  RETURN FOUND;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.kappa_guard_linkedin_immediate_publication_account_purge()
+RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
+AS $
+BEGIN
+ IF EXISTS (
+   SELECT 1 FROM public.linkedin_immediate_publications p
+   WHERE p.user_id=OLD.id AND p.dispatch_intent_at IS NOT NULL
+     AND p.status IN ('publishing','uncertain')
+ ) THEN
+   RAISE EXCEPTION 'Account purge is blocked by an in-flight immediate LinkedIn publication';
+ END IF;
+ RETURN OLD;
+END $;
+ALTER FUNCTION public.kappa_guard_linkedin_immediate_publication_account_purge() OWNER TO kappa_oauth_capability_owner;
+REVOKE ALL ON FUNCTION public.kappa_guard_linkedin_immediate_publication_account_purge() FROM PUBLIC,kappa_api_oauth_executor,kappa_linkedin_publish_worker_executor;
+CREATE TRIGGER linkedin_immediate_publications_account_purge_guard
+BEFORE DELETE ON public.app_users
+FOR EACH ROW EXECUTE FUNCTION public.kappa_guard_linkedin_immediate_publication_account_purge();
 REVOKE ALL ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 REVOKE ALL ON FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 REVOKE ALL ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
