@@ -138,7 +138,7 @@ BEGIN
    AND c.access_token_ciphertext IS NOT NULL
  FOR UPDATE;
  IF v_cipher IS NULL OR NOT ('w_member_social'=ANY(v_scopes)) THEN
-   RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false; RETURN;
+   RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false,NULL::text; RETURN;
  END IF;
 
  UPDATE public.linkedin_publication_approvals SET consumed_at=pg_catalog.clock_timestamp()
