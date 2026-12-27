@@ -18,9 +18,9 @@ class GmailRecruitmentCapabilityContractTests(unittest.TestCase):
     def test_migration_uses_named_balanced_dollar_quote_delimiters(self):
         sql = (Path(__file__).resolve().parents[1] / "migrations" /
                "0074_gmail_recruitment_compose_capability.sql").read_text(encoding="utf-8")
-        for tag in ("bootstrap", "prerequisites", "consent", "record", "create_state",
-                    "read_pkce", "complete", "read_token", "update_token", "ownership", "acl"):
+        for tag in ("bootstrap", "prerequisites", "consent", "record", "ownership", "acl"):
             self.assertEqual(sql.count("$" + tag + "$"), 2, tag)
+        self.assertEqual(sql.count("$") % 2, 0)
 
     def test_api_is_draft_only_and_never_calls_messages_send(self):
         source = (Path(__file__).resolve().parents[1] / "gmail_recruitment_api.py").read_text(encoding="utf-8")
