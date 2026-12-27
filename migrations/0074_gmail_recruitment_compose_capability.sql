@@ -107,6 +107,13 @@ BEGIN
  pg_catalog.jsonb_build_object('surface','gmail_recruitment','scope','gmail.compose'))
  RETURNING consent_events.decision::text,consent_events.policy_version::text,
  consent_events.event_sequence,consent_events.decided_at;
+ IF p_decision IN ('denied','revoked') THEN
+  UPDATE public.kappa_gmail_recruitment_connections
+   SET status='revoked',access_token_ciphertext=pg_catalog.decode('00','hex'),
+       refresh_token_ciphertext=pg_catalog.decode('00','hex'),revoked_at=pg_catalog.now(),updated_at=pg_catalog.now()
+   WHERE user_id=v_user AND tenant_id=v_tenant AND status='active';
+ END IF;
+END;
 $record$;
 
 CREATE OR REPLACE FUNCTION public.kappa_create_gmail_recruitment_oauth_state_for_session(
