@@ -179,7 +179,8 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    data=_post_form(TOKEN_URL,{"code":code,"client_id":cid,"client_secret":secret,"redirect_uri":redirect_uri,"grant_type":"authorization_code","code_verifier":verifier})
    access=data.get("access_token"); refresh=data.get("refresh_token"); expires=data.get("expires_in"); scopes=data.get("scope","").split()
    if not isinstance(access,str) or not access or not isinstance(refresh,str) or not refresh or not isinstance(expires,int) or not 60<=expires<=86400 or sorted(scopes)!=SCOPES:
-    _revoke_google_token(access or refresh)
+     _revoke_google_token(access)
+     _revoke_google_token(refresh)
     return jsonify({"status":"erro","mensagem":"Google não concedeu exatamente os escopos necessários; conexão não salva."}),400
    profile=_google("GET",GMAIL_BASE+"/profile",access)
    account=profile.get("emailAddress")
