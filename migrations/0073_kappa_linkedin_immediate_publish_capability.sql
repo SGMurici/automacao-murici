@@ -114,42 +114,52 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION public.kappa_set_linkedin_immediate_publish_status(
- p_publication_id uuid,p_tenant_id uuid,p_user_id uuid,p_status text,p_error_code text DEFAULT NULL
+ p_session_token_hash text,p_tenant_id uuid,p_publication_id uuid,p_status text,p_error_code text DEFAULT NULL
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
+DECLARE v_user_id uuid; v_tenant_id uuid;
 BEGIN
- IF p_publication_id IS NULL OR p_tenant_id IS NULL OR p_user_id IS NULL
+ IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+ OR p_publication_id IS NULL OR p_tenant_id IS NULL
  OR p_status NOT IN ('publishing','published','uncertain','failed')
  OR (p_error_code IS NOT NULL AND p_error_code !~ '^[a-z0-9_]{1,80}$')
  THEN RAISE EXCEPTION 'Invalid immediate publication transition'; END IF;
+ SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
+ FROM public.kappa_resolve_session_tenant_context(p_session_token_hash,p_tenant_id,false) r;
+ IF v_user_id IS NULL OR v_tenant_id IS NULL THEN RETURN false; END IF;
  UPDATE public.linkedin_immediate_publications
  SET status=p_status,error_code=p_error_code,updated_at=pg_catalog.clock_timestamp()
- WHERE id=p_publication_id AND tenant_id=p_tenant_id AND user_id=p_user_id
+ WHERE id=p_publication_id AND tenant_id=v_tenant_id AND user_id=v_user_id
    AND ((p_status='publishing' AND status='uploading_media')
-     OR (p_status IN ('published','uncertain','failed') AND status IN ('publishing','uploading_media')));
+     OR (p_status IN ('uncertain','failed') AND status IN ('publishing','uploading_media')));
  RETURN FOUND;
 END $$;
 
 CREATE OR REPLACE FUNCTION public.kappa_finish_linkedin_immediate_publish(
- p_publication_id uuid,p_tenant_id uuid,p_user_id uuid,p_post_urn text
+ p_session_token_hash text,p_tenant_id uuid,p_publication_id uuid,p_post_urn text
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
+DECLARE v_user_id uuid; v_tenant_id uuid;
 BEGIN
- IF p_publication_id IS NULL OR p_tenant_id IS NULL OR p_user_id IS NULL
+ IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+ OR p_publication_id IS NULL OR p_tenant_id IS NULL
  OR p_post_urn IS NULL OR pg_catalog.length(p_post_urn) NOT BETWEEN 1 AND 512
  THEN RAISE EXCEPTION 'Invalid LinkedIn post result'; END IF;
+ SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
+ FROM public.kappa_resolve_session_tenant_context(p_session_token_hash,p_tenant_id,false) r;
+ IF v_user_id IS NULL OR v_tenant_id IS NULL THEN RETURN false; END IF;
  UPDATE public.linkedin_immediate_publications SET status='published',
   linkedin_post_urn=p_post_urn,error_code=NULL,updated_at=pg_catalog.clock_timestamp()
- WHERE id=p_publication_id AND tenant_id=p_tenant_id AND user_id=p_user_id
+ WHERE id=p_publication_id AND tenant_id=v_tenant_id AND user_id=v_user_id
    AND status='publishing' AND linkedin_post_urn IS NULL;
  RETURN FOUND;
 END $$;
 
 REVOKE ALL ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
-REVOKE ALL ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(uuid,uuid,uuid,text,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
-REVOKE ALL ON FUNCTION public.kappa_finish_linkedin_immediate_publish(uuid,uuid,uuid,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) TO kappa_api_oauth_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(uuid,uuid,uuid,text,text) TO kappa_api_oauth_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_finish_linkedin_immediate_publish(uuid,uuid,uuid,text) TO kappa_api_oauth_executor;
