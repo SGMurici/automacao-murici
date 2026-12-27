@@ -205,6 +205,8 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
             return jsonify({"status": "erro", "mensagem": "Envelope de publicação inválido."}), 400
         content = content.strip()
         image = request.files.get("image")
+        if image is not None and image.mimetype != "image/png":
+            return jsonify({"status": "erro", "mensagem": "A mídia deve ser enviada como image/png."}), 400
         image_bytes = image.read(MAX_PNG_BYTES + 1) if image else None
         media_sha256 = hashlib.sha256(image_bytes).hexdigest() if image_bytes is not None else None
         try:
