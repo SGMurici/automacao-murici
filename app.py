@@ -32,6 +32,7 @@ from linkedin_publications_api import create_linkedin_publications_blueprint
 from admob_ssv_api import create_admob_ssv_blueprint
 from kappa_ai_api import create_kappa_ai_blueprint
 from kappa_sync_api import create_kappa_sync_api_blueprint
+from linkedin_immediate_publish_api import create_linkedin_immediate_publish_blueprint
 
 
 DEPLOYMENT_PROFILE = os.environ.get("KAPPA_DEPLOYMENT_PROFILE", "full").strip().lower()
@@ -1106,6 +1107,9 @@ def parse_scheduled_for(value):
 
 
 app.register_blueprint(create_linkedin_publications_blueprint(get_db_connection, parse_scheduled_for, safe_error_response))
+
+if DEPLOYMENT_PROFILE == "full":
+    app.register_blueprint(create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_response))
 
 if DEPLOYMENT_PROFILE == "full":
     app.register_blueprint(create_admob_ssv_blueprint(get_db_connection, safe_error_response))
