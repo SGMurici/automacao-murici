@@ -2168,6 +2168,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertTrue(replay[0])
         self.assertEqual(replay[2],"published")
         self.assertIsNone(replay[3])
+        self.assertEqual(replay[5],"urn:li:share:integration-test")
         self.assertTrue(replay[4])
         deleted = self.conn.execute(
             sql.SQL("DELETE FROM {}.app_users WHERE id=%s").format(s),(self.user,)
