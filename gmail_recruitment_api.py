@@ -11,6 +11,7 @@ import urllib.error
 import uuid
 from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
+from urllib.request import HTTPRedirectHandler, build_opener
 
 from cryptography.fernet import Fernet, InvalidToken
 from flask import Blueprint, jsonify, redirect, request
@@ -41,20 +42,36 @@ def _auth():
  except Exception: return None,None,None,(jsonify({"status":"erro","mensagem":"Sessão inválida."}),401)
  return token,digest,tenant,None
 
+class _NoRedirect(HTTPRedirectHandler):
+ def redirect_request(self, req, fp, code, msg, headers, newurl):
+  return None
+
+def _opener():
+ return build_opener(_NoRedirect())
+
+def _revoke_google_token(token):
+ if not token:return
+ try:
+  req=urllib.request.Request("https://oauth2.googleapis.com/revoke",
+   data=urllib.parse.urlencode({"token":token}).encode(),
+   headers={"Content-Type":"application/x-www-form-urlencoded"},method="POST")
+  _opener().open(req,timeout=10).close()
+ except Exception:pass
+
 def _google_config():
- cid=os.environ.get("GOOGLE_CLIENT_ID",""); secret=os.environ.get("GOOGLE_CLIENT_SECRET",""); redirect_uri=os.environ.get("GOOGLE_GMAIL_REDIRECT_URI","")
+ cid=os.environ.get("GOOGLE_CLIENT_ID",""); secret=os.environ.get("GOOGLE_CLIENT_SECRET",""); redirect_uri=os.environ.get("GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI","")
  if not cid or not secret or not redirect_uri or urllib.parse.urlsplit(redirect_uri).scheme!="https": raise RuntimeError("google_oauth_config_unavailable")
  return cid,secret,redirect_uri
 
 def _post_form(url,values):
  req=urllib.request.Request(url,data=urllib.parse.urlencode(values).encode(),headers={"Content-Type":"application/x-www-form-urlencoded"},method="POST")
- with urllib.request.urlopen(req,timeout=20) as res: return json.loads(res.read(262144).decode())
+ with _opener().open(req,timeout=20) as res: return json.loads(res.read(262144).decode())
 
 def _google(method,url,token,body=None,content_type="application/json"):
  headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
  if body is not None: headers["Content-Type"]=content_type
  req=urllib.request.Request(url,data=body,headers=headers,method=method)
- with urllib.request.urlopen(req,timeout=20) as res: return json.loads(res.read(2*1024*1024).decode()) if res.status!=204 else {}
+ with _opener().open(req,timeout=20) as res: return json.loads(res.read(2*1024*1024).decode()) if res.status!=204 else {}
 
 def _connection(digest,tenant,get_db):
  with get_db() as conn:
@@ -155,6 +172,7 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    data=_post_form(TOKEN_URL,{"code":code,"client_id":cid,"client_secret":secret,"redirect_uri":redirect_uri,"grant_type":"authorization_code","code_verifier":verifier})
    access=data.get("access_token"); refresh=data.get("refresh_token"); expires=data.get("expires_in"); scopes=data.get("scope","").split()
    if not isinstance(access,str) or not access or not isinstance(refresh,str) or not refresh or not isinstance(expires,int) or not 60<=expires<=86400 or sorted(scopes)!=SCOPES:
+    _revoke_google_token(access or refresh)
     return jsonify({"status":"erro","mensagem":"Google não concedeu exatamente os escopos necessários; conexão não salva."}),400
    profile=_google("GET",GMAIL_BASE+"/profile",access)
    account=profile.get("emailAddress")
@@ -163,7 +181,10 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    with get_db_connection() as conn:
     with conn.cursor() as cur: cur.execute("SELECT public.kappa_complete_gmail_recruitment_oauth_for_state(%s,%s,%s,%s,%s,%s,%s)",(state_hash,connection_id,account,SCOPES,_fernet().encrypt(access.encode()),_fernet().encrypt(refresh.encode()),datetime.now(timezone.utc)+timedelta(seconds=expires))); ok=cur.fetchone()[0]
     conn.commit()
-   if not ok:return jsonify({"status":"erro","mensagem":"Não foi possível vincular a conexão Gmail."}),403
+   if not ok:
+    _revoke_google_token(access)
+    _revoke_google_token(refresh)
+    return jsonify({"status":"erro","mensagem":"Consentimento revogado ou vínculo indisponível; tokens Google descartados."}),403
    return jsonify({"status":"ok","connection_id":str(connection_id),"account":account,"scopes":SCOPES,"draft_only":True}),200
   except Exception:return jsonify({"status":"indisponivel","mensagem":"Não foi possível concluir a conexão Gmail. Verifique o estado antes de repetir."}),503
 
