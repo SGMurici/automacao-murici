@@ -213,6 +213,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
         self.assertIn("kappa_resolve_session_tenant_context", migration)
         self.assertIn("kappa_mark_linkedin_immediate_dispatch_intent", migration)
         self.assertIn("dispatch_intent_at", migration)
+        self.assertIn("kappa_guard_linkedin_immediate_publication_account_purge", migration)
         self.assertIn("GRANT EXECUTE ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session", migration)
         self.assertIn("REVOKE ALL ON public.linkedin_immediate_publications FROM PUBLIC,kappa_api_oauth_executor", migration)
         self.assertIn("has_table_privilege('kappa_api_oauth_executor'", migration)
