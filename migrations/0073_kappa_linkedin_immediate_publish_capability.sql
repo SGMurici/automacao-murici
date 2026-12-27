@@ -1,6 +1,6 @@
 -- Immediate, tenant-bound LinkedIn publication capability.
 -- Forward-only and additive. No DDL is executed by HTTP handlers.
-DO $$
+DO $check$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_oauth_capability_owner'
     AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb AND NOT rolcreaterole
@@ -18,7 +18,7 @@ BEGIN
     OR pg_catalog.to_regclass('public.external_connections') IS NULL
     OR pg_catalog.to_regprocedure('public.kappa_resolve_session_tenant_context(text,uuid,boolean)') IS NULL
   THEN RAISE EXCEPTION 'LinkedIn OAuth/editorial prerequisites are missing'; END IF;
-END $;
+END $check$;
 
 DO $kappa$
 DECLARE is_superuser boolean;
