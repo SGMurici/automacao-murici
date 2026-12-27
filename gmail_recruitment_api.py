@@ -135,6 +135,13 @@ def create_gmail_recruitment_blueprint(get_db_connection):
   data=request.get_json(silent=True) if request.is_json else None
   decision=data.get("decision") if isinstance(data,dict) and set(data)=={"decision"} else None
   if decision not in {"granted","denied","revoked"}:return jsonify({"status":"erro","mensagem":"Decisão de consentimento inválida."}),400
+  if decision in {"denied","revoked"}:
+   try:
+    existing=_connection(digest,tenant,get_db_connection)
+    if existing:
+     _revoke_google_token(_fernet().decrypt(bytes(existing[3])).decode())
+     _revoke_google_token(_fernet().decrypt(bytes(existing[2])).decode())
+   except Exception:pass
   try:
    with get_db_connection() as conn:
     with conn.cursor() as cur:
@@ -186,7 +193,10 @@ def create_gmail_recruitment_blueprint(get_db_connection):
     _revoke_google_token(refresh)
     return jsonify({"status":"erro","mensagem":"Consentimento revogado ou vínculo indisponível; tokens Google descartados."}),403
    return jsonify({"status":"ok","connection_id":str(connection_id),"account":account,"scopes":SCOPES,"draft_only":True}),200
-  except Exception:return jsonify({"status":"indisponivel","mensagem":"Não foi possível concluir a conexão Gmail. Verifique o estado antes de repetir."}),503
+   except Exception:
+    _revoke_google_token(locals().get("access"))
+    _revoke_google_token(locals().get("refresh"))
+    return jsonify({"status":"indisponivel","mensagem":"Não foi possível concluir a conexão Gmail. Verifique o estado antes de repetir."}),503
 
  @bp.get("/api/v1/gmail/recruitment-messages")
  def recruitment_messages():
