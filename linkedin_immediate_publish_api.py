@@ -122,6 +122,8 @@ def _png_dimensions(data):
     if (len(decoded) != expected_bytes or not decompressor.eof
             or decompressor.unconsumed_tail or decompressor.unused_data):
         raise ValueError("png_image_data_length_invalid")
+    if any(decoded[row * (row_bytes + 1)] > 4 for row in range(height)):
+        raise ValueError("png_filter_method_invalid")
     return width, height
 
 def _linkedin_request(method, url, token, body=None, content_type="application/json"):
