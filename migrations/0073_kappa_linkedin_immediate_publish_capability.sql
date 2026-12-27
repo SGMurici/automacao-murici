@@ -214,7 +214,7 @@ BEGIN
  UPDATE public.linkedin_immediate_publications SET status='published',
   linkedin_post_urn=p_post_urn,error_code=NULL,updated_at=pg_catalog.clock_timestamp()
  WHERE id=p_publication_id AND tenant_id=v_tenant_id AND user_id=v_user_id
-   AND status='publishing' AND linkedin_post_urn IS NULL;
+   AND status='publishing' AND dispatch_intent_at IS NOT NULL AND linkedin_post_urn IS NULL;
  RETURN FOUND;
 END $$;
 
