@@ -4,6 +4,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -68,8 +69,10 @@ def _auth_context():
     return token_hash, tenant_id, None
 
 
-def _contains_raw_document(data):
-    forbidden = {"document", "document_text", "raw_document", "file", "file_base64", "attachment", "resume_text"}
+def _contains_raw_document(data, allow_text_document=False):
+    forbidden = {"document", "raw_document", "file", "file_base64", "attachment", "resume_text"}
+    if not allow_text_document:
+        forbidden.add("document_text")
     return any(key.lower() in forbidden for key in data)
 
 
@@ -90,8 +93,8 @@ def create_kappa_ai_blueprint(get_db_connection):
         if not request.is_json:
             return jsonify({"status": "erro", "mensagem": "Envie JSON."}), 400
         data = request.get_json(silent=True)
-        if not isinstance(data, dict) or _contains_raw_document(data):
-            return jsonify({"status": "erro", "mensagem": "Formato inválido; documentos binários/brutos não são aceitos nesta rota."}), 400
+        if not isinstance(data, dict) or _contains_raw_document(data, allow_text_document=True) or set(data)-{"request_id","document_text","credits"}:
+            return jsonify({"status": "erro", "mensagem": "Formato inválido; somente texto extraído e request_id são aceitos nesta rota."}), 400
         try:
             request_id = str(uuid.UUID(str(data.get("request_id", ""))))
         except (ValueError, TypeError, AttributeError):
