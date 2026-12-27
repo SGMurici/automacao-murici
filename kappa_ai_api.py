@@ -1,0 +1,279 @@
+"""Two-tier Gemini API for KAPPA. No source documents or prompts are persisted."""
+import hashlib
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+import uuid
+
+from flask import Blueprint, jsonify, request
+
+import identity_core
+from document_pii_sanitizer import sanitize_document_text
+from document_extraction_service import validate_extraction_result
+
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+MAX_JSON_BYTES = 256 * 1024
+PAID_MODEL = os.environ.get("GEMINI_MODEL_PAID", "gemini-2.5-flash")
+FREE_MODEL = os.environ.get("GEMINI_MODEL_FREE", "gemini-2.5-flash")
+
+
+class GeminiUnavailable(RuntimeError):
+    pass
+
+
+def _gemini_json(api_key, model, prompt, schema=None):
+    if not isinstance(api_key, str) or not api_key.strip():
+        raise GeminiUnavailable("provider_key_missing")
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4},
+    }
+    if schema:
+        payload["generationConfig"]["responseSchema"] = schema
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        GEMINI_ENDPOINT.format(model=model) + "?key=" + urllib.parse.quote(api_key),
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=35) as response:
+            result = json.loads(response.read(1024 * 1024).decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        raise GeminiUnavailable("provider_request_failed") from None
+    try:
+        text = result["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise GeminiUnavailable("provider_response_invalid") from None
+    if not isinstance(parsed, dict):
+        raise GeminiUnavailable("provider_response_invalid")
+    return parsed
+
+
+def _auth_context():
+    auth = request.headers.get("Authorization", "")
+    scheme, _, token = auth.partition(" ")
+    tenant_raw = request.headers.get("X-Tenant-ID", "")
+    if scheme.lower() != "bearer" or not token or token.strip() != token or len(token) > 512:
+        return None, None, (jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401)
+    try:
+        tenant_id = str(uuid.UUID(tenant_raw))
+        token_hash = identity_core.hash_session_token(token)
+    except (ValueError, TypeError, AttributeError):
+        return None, None, (jsonify({"status": "erro", "mensagem": "Sessão ou tenant inválido."}), 401)
+    return token_hash, tenant_id, None
+
+
+def _contains_raw_document(data):
+    forbidden = {"document", "document_text", "raw_document", "file", "file_base64", "attachment", "resume_text"}
+    return any(key.lower() in forbidden for key in data)
+
+
+def create_kappa_ai_blueprint(get_db_connection):
+    bp = Blueprint("kappa_ai", __name__)
+
+    @bp.after_request
+    def security_headers(response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @bp.post("/api/v1/ai/extract-document")
+    def extract_document():
+        token_hash, tenant_id, error = _auth_context()
+        if error:
+            return error
+        if not request.is_json:
+            return jsonify({"status": "erro", "mensagem": "Envie JSON."}), 400
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or _contains_raw_document(data):
+            return jsonify({"status": "erro", "mensagem": "Formato inválido; documentos binários/brutos não são aceitos nesta rota."}), 400
+        try:
+            request_id = str(uuid.UUID(str(data.get("request_id", ""))))
+        except (ValueError, TypeError, AttributeError):
+            return jsonify({"status": "erro", "mensagem": "request_id deve ser UUID."}), 400
+        source = data.get("document_text")
+        # The document_text field is accepted only for this paid extraction route.
+        if not isinstance(source, str) or not source.strip() or len(source) > 200000:
+            return jsonify({"status": "erro", "mensagem": "document_text inválido ou acima de 200 mil caracteres."}), 400
+        try:
+            credits = data.get("credits", 1)
+            if isinstance(credits, bool) or not isinstance(credits, int) or not 1 <= credits <= 1000:
+                raise ValueError()
+            # First deterministic pass. Original and sanitized text are never persisted.
+            sanitized = sanitize_document_text(source)
+            if not sanitized.text.strip():
+                return jsonify({"status": "erro", "mensagem": "Documento sem conteúdo útil após sanitização."}), 422
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT user_id FROM public.kappa_resolve_session_tenant_context(%s,%s,false)",
+                        (token_hash, tenant_id),
+                    )
+                    identity = cur.fetchone()
+                    if not identity or not identity[0]:
+                        return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+                    user_id = identity[0]
+                    cur.execute(
+                        """INSERT INTO public.kappa_ai_extraction_requests
+                           (request_id,tenant_id,user_id,status,credits,created_at,updated_at)
+                           VALUES (%s,%s,%s,'created',%s,now(),now())
+                           ON CONFLICT (tenant_id,user_id,request_id) DO NOTHING
+                           RETURNING request_id""",
+                        (request_id, tenant_id, user_id, credits),
+                    )
+                    created = cur.fetchone()
+                    if not created:
+                        cur.execute(
+                            """SELECT status,result_json,credits FROM public.kappa_ai_extraction_requests
+                               WHERE tenant_id=%s AND user_id=%s AND request_id=%s""",
+                            (tenant_id, user_id, request_id),
+                        )
+                        existing = cur.fetchone()
+                        if not existing or existing[2] != credits:
+                            conn.rollback()
+                            return jsonify({"status": "erro", "mensagem": "Conflito de idempotência."}), 409
+                        conn.commit()
+                        if existing[0] == "completed":
+                            return jsonify({"status": "ok", "request_id": request_id, "state": "completed", "extraction": existing[1], "replayed": True}), 200
+                        return jsonify({"status": "ok", "request_id": request_id, "state": existing[0], "replayed": True}), 202
+                    cur.execute(
+                        "SELECT debited,balance,reason FROM public.kappa_debit_paid_ai_credit_for_session(%s,%s,%s,%s)",
+                        (token_hash, tenant_id, request_id, credits),
+                    )
+                    debit = cur.fetchone()
+                    if not debit or not debit[0] or debit[2] != "debited":
+                        cur.execute(
+                            "UPDATE public.kappa_ai_extraction_requests SET status='refunded',updated_at=now() WHERE tenant_id=%s AND user_id=%s AND request_id=%s",
+                            (tenant_id, user_id, request_id),
+                        )
+                        conn.commit()
+                        return jsonify({"status": "erro", "mensagem": "Créditos insuficientes ou reserva não autorizada.", "state": "refunded"}), 402
+                    cur.execute(
+                        "UPDATE public.kappa_ai_extraction_requests SET status='debited',updated_at=now() WHERE tenant_id=%s AND user_id=%s AND request_id=%s",
+                        (tenant_id, user_id, request_id),
+                    )
+                conn.commit()
+            # A second sanitizer pass is deliberately applied at the provider boundary.
+            outbound = sanitize_document_text(sanitized.text).text
+            api_key = os.environ.get("GEMINI_API_KEY_PAID", "")
+            if not api_key:
+                raise GeminiUnavailable("provider_key_missing")
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE public.kappa_ai_extraction_requests SET status='processing',updated_at=now() WHERE tenant_id=%s AND user_id=%s AND request_id=%s AND status='debited'", (tenant_id,user_id,request_id))
+                conn.commit()
+            schema = {
+                "type": "OBJECT",
+                "properties": {
+                    "courses": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}, "institution": {"type": "STRING"}, "workload_hours": {"type": "INTEGER"}, "completion_date": {"type": "STRING"}, "summary": {"type": "STRING"}}, "required": ["name"]}},
+                    "skills": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}, "level": {"type": "STRING"}, "evidence": {"type": "STRING"}}, "required": ["name"]}},
+                    "achievements": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"statement": {"type": "STRING"}, "evidence": {"type": "STRING"}}, "required": ["statement"]}},
+                },
+                "required": ["courses", "skills", "achievements"],
+            }
+            result = _gemini_json(api_key, PAID_MODEL, "Extraia somente dados profissionais do texto anonimizado. Não invente fatos. Retorne JSON conforme schema.\n" + outbound, schema)
+            result = validate_extraction_result(result)
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """UPDATE public.kappa_ai_extraction_requests SET status='completed',result_json=%s::jsonb,updated_at=now()
+                           WHERE tenant_id=%s AND user_id=%s AND request_id=%s AND status='processing'""",
+                        (json.dumps(result, ensure_ascii=False),tenant_id,user_id,request_id),
+                    )
+                conn.commit()
+            return jsonify({"status":"ok","request_id":request_id,"state":"completed","extraction":result,"charged_credits":credits,"stored_document":False}), 200
+        except GeminiUnavailable as exc:
+            state = "refund_pending"
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT refunded,balance,reason FROM public.kappa_refund_paid_ai_credit_for_session(%s,%s,%s,%s)", (token_hash,tenant_id,request_id,credits))
+                        refund=cur.fetchone()
+                        state = "refunded" if refund and refund[0] else "refund_pending"
+                        cur.execute("UPDATE public.kappa_ai_extraction_requests SET status=%s,updated_at=now() WHERE tenant_id=%s AND user_id=%s AND request_id=%s", (state,tenant_id,user_id,request_id))
+                    conn.commit()
+            except Exception:
+                state = "refund_pending"
+            status_code = 503
+            return jsonify({"status":"indisponivel","request_id":request_id,"state":state,"mensagem":"Provedor de IA indisponível; documento não foi armazenado."}), status_code
+        except Exception:
+            # Do not log input, sanitized content, provider response, or credentials.
+            return jsonify({"status":"erro","mensagem":"Não foi possível concluir a extração. Verifique o estado pelo request_id antes de tentar novamente."}), 503
+
+    @bp.post("/api/v1/ai/editorial-plan")
+    def editorial_plan():
+        token_hash, tenant_id, error = _auth_context()
+        if error:
+            return error
+        if not request.is_json:
+            return jsonify({"status":"erro","mensagem":"Envie JSON."}),400
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict) or _contains_raw_document(data):
+            return jsonify({"status":"erro","mensagem":"A camada gratuita aceita apenas JSON técnico anonimizado; documentos brutos são bloqueados."}),400
+        allowed={"skills","courses","career_goal","topics","posts_per_week","days","timezone","format"}
+        if set(data)-allowed:
+            return jsonify({"status":"erro","mensagem":"Campos não permitidos."}),400
+        try:
+            sanitized=json.loads(json.dumps(data,ensure_ascii=False))
+            blob=json.dumps(sanitized,ensure_ascii=False)
+            if len(blob)>20000:
+                raise ValueError()
+            # Sanitize all textual values recursively before crossing provider boundary.
+            def clean(value):
+                if isinstance(value,str): return sanitize_document_text(value).text[:1200]
+                if isinstance(value,list): return [clean(v) for v in value[:50]]
+                if isinstance(value,dict): return {str(k)[:60]:clean(v) for k,v in list(value.items())[:50]}
+                if value is None or isinstance(value,(int,float,bool)): return value
+                raise ValueError()
+            clean_data=clean(sanitized)
+            key=os.environ.get("GEMINI_API_KEY_FREE","")
+            plan=_gemini_json(key,FREE_MODEL,"Crie planejamento diário de LinkedIn em português brasileiro. Gere texto inédito e prompt visual limpo sem palavras, letras, marcas ou marca d'água. Use apenas os dados técnicos anonimizados fornecidos; não invente experiência. JSON: {posts:[{day,topic,post_text,visual_prompt}]}\n"+json.dumps(clean_data,ensure_ascii=False))
+            posts=plan.get("posts")
+            if not isinstance(posts,list) or not 1<=len(posts)<=14:
+                raise GeminiUnavailable("invalid_editorial_plan")
+            for post in posts:
+                if not isinstance(post,dict) or set(post)!={"day","topic","post_text","visual_prompt"}:
+                    raise GeminiUnavailable("invalid_editorial_plan")
+                for k in ("day","topic","post_text","visual_prompt"):
+                    if not isinstance(post[k],str) or not post[k].strip() or len(post[k])>3000:
+                        raise GeminiUnavailable("invalid_editorial_plan")
+            return jsonify({"status":"ok","plan":posts,"approval_required":True}),200
+        except GeminiUnavailable:
+            return jsonify({"status":"indisponivel","mensagem":"Planejamento gratuito temporariamente indisponível."}),503
+        except (ValueError,TypeError):
+            return jsonify({"status":"erro","mensagem":"JSON técnico inválido ou excessivo."}),400
+
+    @bp.post("/api/v1/ai/assistant-chat")
+    def assistant_chat():
+        token_hash, tenant_id, error = _auth_context()
+        if error:
+            return error
+        if not request.is_json:
+            return jsonify({"status":"erro","mensagem":"Envie JSON."}),400
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict) or _contains_raw_document(data) or set(data)-{"assistant","message","context"}:
+            return jsonify({"status":"erro","mensagem":"Chat aceita somente dúvidas gerais e contexto textual curto; documentos brutos são bloqueados."}),400
+        assistant=data.get("assistant","Murici")
+        message=data.get("message")
+        context=data.get("context","")
+        if assistant not in {"Murici","Lyla"} or not isinstance(message,str) or not 2<=len(message.strip())<=4000 or not isinstance(context,str) or len(context)>2000:
+            return jsonify({"status":"erro","mensagem":"Mensagem ou contexto inválido."}),400
+        clean_message=sanitize_document_text(message).text
+        clean_context=sanitize_document_text(context).text
+        try:
+            answer=_gemini_json(os.environ.get("GEMINI_API_KEY_FREE",""),FREE_MODEL,
+                "Você é o avatar de carreira "+assistant+". Responda dúvidas gerais de carreira em português. Não aceite nem solicite documentos brutos; não invente dados do usuário. Retorne JSON {answer:string}.\nPergunta: "+clean_message+"\nContexto técnico: "+clean_context)
+            response=answer.get("answer")
+            if not isinstance(response,str) or not response.strip() or len(response)>5000:
+                raise GeminiUnavailable("invalid_chat_response")
+            response=sanitize_document_text(response).text
+            return jsonify({"status":"ok","assistant":assistant,"answer":response}),200
+        except GeminiUnavailable:
+            return jsonify({"status":"indisponivel","mensagem":"Assistente temporariamente indisponível."}),503
+
+    return bp
