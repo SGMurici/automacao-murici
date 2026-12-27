@@ -316,6 +316,7 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.other_tenant = uuid.uuid4()
         self.raw_session = "linkedin-session-" + uuid.uuid4().hex
         self.session_hash = hashlib.sha256(self.raw_session.encode()).hexdigest()
+        self.other_session_hash = hashlib.sha256(("other-session-" + uuid.uuid4().hex).encode()).hexdigest()
         self.state_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
         self.ticket_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
         s = self.schema
@@ -332,6 +333,10 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
             INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at)
             VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour')
         """).format(s), (self.session_hash,self.user))
+        self.conn.execute(sql.SQL("""
+            INSERT INTO {}.auth_sessions(token_hash,user_id,authenticated_at,expires_at)
+            VALUES (%s,%s,NOW(),NOW()+INTERVAL '1 hour')
+        """).format(s), (self.other_session_hash,self.other_user))
 
     def tearDown(self):
         self.conn.rollback()
@@ -2066,6 +2071,16 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         approval_id = self._issue_approval_ticket(
             self.session_hash,self.tenant,client_post_id,content_hash
         )
+        cross_tenant = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+            (self.other_session_hash,self.tenant,approval_id,connection_id,content_hash,None,uuid.uuid4(),False),
+        )
+        self.assertFalse(cross_tenant[0])
+        cross_connection = self._as_executor(
+            sql.SQL("SELECT * FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
+            (self.session_hash,self.tenant,approval_id,uuid.uuid4(),content_hash,None,uuid.uuid4(),False),
+        )
+        self.assertFalse(cross_connection[0])
         begin = self._as_executor(
             sql.SQL("SELECT * FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)").format(s),
             (self.session_hash,self.tenant,approval_id,connection_id,content_hash,None,idempotency_key,False),
