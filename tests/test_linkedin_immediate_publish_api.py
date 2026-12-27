@@ -129,6 +129,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
         self.rows.extend([
             (True, self.publication, "publishing", self.ciphertext, False),
             (True,),
+            (True,),
         ])
         with patch.object(immediate, "_linkedin_request", side_effect=[
             (200, {}, {"sub": "member-123"}),
@@ -156,6 +157,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
             (True, self.publication, "uploading_media", self.ciphertext, False),
             (True,),
             (True,),
+            (True,),
         ])
         with patch.object(immediate, "_linkedin_request", side_effect=[
             (200, {}, {"sub": "member-123"}),
@@ -177,6 +179,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
     def test_network_failure_after_posts_dispatch_is_uncertain_and_not_retried(self):
         self.rows.extend([
             (True, self.publication, "publishing", self.ciphertext, False),
+            (True,),
             (True,),
             (True, self.publication, "uncertain", None, True),
         ])
