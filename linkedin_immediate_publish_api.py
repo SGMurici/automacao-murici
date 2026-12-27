@@ -13,6 +13,8 @@ import re
 import urllib.error
 import urllib.request
 import uuid
+import struct
+import zlib
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -44,16 +46,81 @@ def _uuid(value):
 
 
 def _png_dimensions(data):
-    if not isinstance(data, bytes) or len(data) < 24 or len(data) > MAX_PNG_BYTES:
+    if not isinstance(data, bytes) or len(data) < 45 or len(data) > MAX_PNG_BYTES:
         raise ValueError("png_size_invalid")
-    if data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
+    if data[:8] != PNG_SIGNATURE:
         raise ValueError("png_signature_invalid")
-    width = int.from_bytes(data[16:20], "big")
-    height = int.from_bytes(data[20:24], "big")
+    offset = 8
+    ihdr = None
+    idat_chunks = []
+    saw_palette = False
+    saw_idat = False
+    idat_closed = False
+    saw_iend = False
+    while offset < len(data):
+        if offset + 12 > len(data):
+            raise ValueError("png_chunk_truncated")
+        length = int.from_bytes(data[offset:offset + 4], "big")
+        chunk_type = data[offset + 4:offset + 8]
+        chunk_end = offset + 12 + length
+        if length > MAX_PNG_BYTES or chunk_end > len(data):
+            raise ValueError("png_chunk_length_invalid")
+        chunk_data = data[offset + 8:offset + 8 + length]
+        expected_crc = int.from_bytes(data[offset + 8 + length:chunk_end], "big")
+        if zlib.crc32(chunk_type + chunk_data) & 0xffffffff != expected_crc:
+            raise ValueError("png_crc_invalid")
+        if not all((65 <= byte <= 90) or (97 <= byte <= 122) for byte in chunk_type):
+            raise ValueError("png_chunk_type_invalid")
+        if ihdr is None and chunk_type != b"IHDR":
+            raise ValueError("png_ihdr_must_be_first")
+        if chunk_type == b"IHDR":
+            if ihdr is not None or length != 13:
+                raise ValueError("png_ihdr_invalid")
+            ihdr = struct.unpack(">IIBBBBB", chunk_data)
+        elif chunk_type == b"PLTE":
+            if saw_idat or saw_palette or length == 0 or length % 3 != 0 or length > 768:
+                raise ValueError("png_palette_invalid")
+            saw_palette = True
+        elif chunk_type == b"IDAT":
+            if idat_closed:
+                raise ValueError("png_idat_not_contiguous")
+            saw_idat = True
+            idat_chunks.append(chunk_data)
+        elif chunk_type == b"IEND":
+            if length != 0 or not saw_idat:
+                raise ValueError("png_iend_invalid")
+            saw_iend = True
+            offset = chunk_end
+            break
+        else:
+            if saw_idat:
+                idat_closed = True
+            if chunk_type[0] & 0x20 == 0:
+                raise ValueError("png_unknown_critical_chunk")
+        if saw_idat and chunk_type != b"IDAT":
+            idat_closed = True
+        offset = chunk_end
+    if not saw_iend or offset != len(data) or ihdr is None:
+        raise ValueError("png_iend_or_trailing_data_invalid")
+    width, height, bit_depth, color_type, compression, filter_method, interlace = ihdr
     if (width, height) != (1080, 1350):
         raise ValueError("png_dimensions_invalid")
+    valid_depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8),
+                    4: (8, 16), 6: (8, 16)}
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    if (color_type not in valid_depths or bit_depth not in valid_depths[color_type]
+            or compression != 0 or filter_method != 0 or interlace != 0
+            or (color_type == 3 and not saw_palette)):
+        raise ValueError("png_ihdr_format_unsupported")
+    row_bytes = (width * channels[color_type] * bit_depth + 7) // 8
+    expected_bytes = height * (row_bytes + 1)
+    try:
+        decoded = zlib.decompress(b"".join(idat_chunks))
+    except zlib.error:
+        raise ValueError("png_image_data_invalid") from None
+    if len(decoded) != expected_bytes:
+        raise ValueError("png_image_data_length_invalid")
     return width, height
-
 
 def _linkedin_request(method, url, token, body=None, content_type="application/json"):
     headers = {
