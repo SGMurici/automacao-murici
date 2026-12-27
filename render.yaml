@@ -23,6 +23,8 @@ services:
         sync: false
       - key: GEMINI_API_KEY_FREE
         sync: false
+      - key: GEMINI_IMAGE_API_KEY
+        sync: false
       - key: ADMOB_REWARDED_AD_UNIT_ID
         sync: false
       - key: ADMOB_REWARDED_REWARD_ITEM
@@ -56,4 +58,6 @@ services:
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI
         sync: false
