@@ -528,3 +528,109 @@ BEGIN
  END LOOP;
 END;
 $$;
+
+
+-- Return the exact lifecycle of one reward intent, scoped to the authenticated
+-- session and tenant. The caller cannot probe another user's intent UUID.
+CREATE OR REPLACE FUNCTION public.kappa_get_admob_reward_intent_status_for_session(
+    p_session_token_hash text,
+    p_tenant_id uuid,
+    p_intent_id uuid
+) RETURNS TABLE(
+    authorized boolean,
+    intent_status text,
+    credited_amount integer,
+    expires_at timestamptz,
+    reason text
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_user_id uuid;
+    v_tenant_id uuid;
+    v_status text;
+    v_credit_amount integer;
+    v_expires_at timestamptz;
+BEGIN
+    IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+       OR p_tenant_id IS NULL OR p_intent_id IS NULL
+    THEN
+        RETURN QUERY SELECT false,NULL::text,NULL::integer,NULL::timestamptz,'invalid_request';
+        RETURN;
+    END IF;
+
+    SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
+      FROM public.kappa_resolve_session_tenant_context(
+          p_session_token_hash,p_tenant_id,false
+      ) AS r;
+    IF v_user_id IS NULL OR v_tenant_id IS NULL THEN
+        RETURN QUERY SELECT false,NULL::text,NULL::integer,NULL::timestamptz,'unauthorized';
+        RETURN;
+    END IF;
+
+    UPDATE public.kappa_admob_reward_intents AS i
+       SET status='expired'
+     WHERE i.id=p_intent_id
+       AND i.tenant_id=v_tenant_id
+       AND i.user_id=v_user_id
+       AND i.status='pending'
+       AND i.expires_at<=pg_catalog.now();
+
+    SELECT i.status,i.credit_amount,i.expires_at
+      INTO v_status,v_credit_amount,v_expires_at
+      FROM public.kappa_admob_reward_intents AS i
+     WHERE i.id=p_intent_id
+       AND i.tenant_id=v_tenant_id
+       AND i.user_id=v_user_id;
+
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT true,NULL::text,NULL::integer,NULL::timestamptz,'not_found';
+        RETURN;
+    END IF;
+
+    RETURN QUERY SELECT
+        true,
+        v_status,
+        CASE WHEN v_status='credited' THEN v_credit_amount ELSE 0 END,
+        v_expires_at,
+        'ok'::text;
+END;
+$$;
+
+ALTER FUNCTION public.kappa_get_admob_reward_intent_status_for_session(text,uuid,uuid)
+    OWNER TO kappa_oauth_capability_owner;
+REVOKE ALL ON FUNCTION public.kappa_get_admob_reward_intent_status_for_session(text,uuid,uuid)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_get_admob_reward_intent_status_for_session(text,uuid,uuid)
+    TO kappa_api_oauth_executor;
+
+DO $$
+DECLARE
+    f regprocedure;
+    v_owner text;
+    v_config text[];
+    v_secdef boolean;
+BEGIN
+    f := 'public.kappa_get_admob_reward_intent_status_for_session(text,uuid,uuid)'::regprocedure;
+    SELECT pg_catalog.pg_get_userbyid(p.proowner),p.proconfig,p.prosecdef
+      INTO v_owner,v_config,v_secdef
+      FROM pg_catalog.pg_proc AS p
+     WHERE p.oid=f;
+    IF v_owner IS DISTINCT FROM 'kappa_oauth_capability_owner'
+       OR v_secdef IS DISTINCT FROM true
+       OR NOT COALESCE(v_config @> ARRAY['search_path=pg_catalog'],false)
+       OR NOT pg_catalog.has_function_privilege('kappa_api_oauth_executor',f,'EXECUTE')
+       OR pg_catalog.has_function_privilege('kappa_linkedin_publish_worker_executor',f,'EXECUTE')
+       OR EXISTS(
+           SELECT 1
+             FROM pg_catalog.pg_proc AS p
+             CROSS JOIN LATERAL pg_catalog.aclexplode(
+                 COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+             ) AS acl
+            WHERE p.oid=f AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
+       )
+    THEN
+        RAISE EXCEPTION 'AdMob reward-intent status capability invariant failed';
+    END IF;
+END;
+$$;
