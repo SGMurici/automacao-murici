@@ -231,6 +231,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
         })
         publication_id = None
         access_token = None
+        dispatch_intent_committed = False
         try:
             with get_db_connection() as conn:
                 with conn.cursor() as cur:
@@ -307,6 +308,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                 return jsonify({"status": "failed", "publication_id": publication_id,
                                 "retry_allowed": False}), 409
 
+            dispatch_intent_committed = True
             post = {
                 "author": author, "commentary": content, "visibility": "PUBLIC",
                 "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": []},
@@ -354,7 +356,9 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
             import logging
             logging.getLogger(__name__).exception("Falha no fluxo de publicação imediata LinkedIn")
             if publication_id:
-                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, "failed", "immediate_publish_internal_error")
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash,
+                           "uncertain" if dispatch_intent_committed else "failed",
+                           "immediate_publish_outcome_unknown" if dispatch_intent_committed else "immediate_publish_internal_error")
             return safe_error_response("Não foi possível concluir a publicação imediata.")
 
     return bp
