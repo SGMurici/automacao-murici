@@ -65,7 +65,7 @@ CREATE OR REPLACE FUNCTION public.kappa_begin_linkedin_immediate_publish_for_ses
  p_session_token_hash text,p_tenant_id uuid,p_approval_id uuid,p_connection_id uuid,
  p_content_hash text,p_media_sha256 text,p_idempotency_key uuid,p_has_media boolean
 ) RETURNS TABLE(authorized boolean,publication_id uuid,publication_status text,
- access_token_ciphertext bytea,replayed boolean)
+ access_token_ciphertext bytea,replayed boolean,linkedin_post_urn text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $$
 DECLARE v_user_id uuid; v_tenant_id uuid; v_approval public.linkedin_publication_approvals%ROWTYPE;
@@ -82,7 +82,7 @@ BEGIN
  SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
  FROM public.kappa_resolve_session_tenant_context(p_session_token_hash,p_tenant_id,false) r;
  IF v_user_id IS NULL OR v_tenant_id IS NULL THEN
-   RETURN QUERY SELECT false,NULL::uuid,NULL::text,NULL::bytea,false; RETURN;
+   RETURN QUERY SELECT false,NULL::uuid,NULL::text,NULL::bytea,false,NULL::text; RETURN;
  END IF;
 
  -- Match the 0059/0065 lock order: account and membership before provider connection.
@@ -91,7 +91,7 @@ BEGIN
  JOIN public.tenant_memberships m ON m.user_id=u.id AND m.tenant_id=v_tenant_id
  WHERE u.id=v_user_id AND u.status='active' AND u.deleted_at IS NULL AND m.status='active'
  FOR SHARE OF u,m;
- IF NOT FOUND THEN RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false; RETURN; END IF;
+ IF NOT FOUND THEN RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false,NULL::text; RETURN; END IF;
 
  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
    v_tenant_id::text||':'||v_user_id::text||':'||p_idempotency_key::text,0));
@@ -100,25 +100,25 @@ BEGIN
  IF FOUND THEN
    IF v_existing.approval_id<>p_approval_id OR v_existing.connection_id<>p_connection_id
      OR v_existing.content_hash<>p_content_hash OR v_existing.media_sha256 IS DISTINCT FROM p_media_sha256
-   THEN RETURN QUERY SELECT false,v_existing.id,'failed'::text,NULL::bytea,true; RETURN; END IF;
+   THEN RETURN QUERY SELECT false,v_existing.id,'failed'::text,NULL::bytea,true,NULL::text; RETURN; END IF;
    -- Never return a token or redispatch on replay. Pre-intent interruption is
    -- failed; after durable intent it is uncertain and requires reconciliation.
    IF v_existing.status IN ('queued_immediate','uploading_media','publishing') THEN
      -- A concurrent duplicate must not quarantine a live request. Only a
      -- stale reservation (five minutes without a state transition) is recovered.
      IF v_existing.updated_at>pg_catalog.clock_timestamp()-INTERVAL '5 minutes' THEN
-       RETURN QUERY SELECT true,v_existing.id,v_existing.status,NULL::bytea,true; RETURN;
+       RETURN QUERY SELECT true,v_existing.id,v_existing.status,NULL::bytea,true,v_existing.linkedin_post_urn; RETURN;
      END IF;
      IF v_existing.dispatch_intent_at IS NULL THEN
        UPDATE public.linkedin_immediate_publications SET status='failed',
          error_code='dispatch_interrupted_pre_intent',updated_at=pg_catalog.clock_timestamp()
         WHERE id=v_existing.id;
-       RETURN QUERY SELECT true,v_existing.id,'failed'::text,NULL::bytea,true; RETURN;
+       RETURN QUERY SELECT true,v_existing.id,'failed'::text,NULL::bytea,true,NULL::text; RETURN;
      END IF;
      UPDATE public.linkedin_immediate_publications SET status='uncertain',
        error_code='dispatch_interrupted_after_intent',updated_at=pg_catalog.clock_timestamp()
       WHERE id=v_existing.id;
-     RETURN QUERY SELECT true,v_existing.id,'uncertain'::text,NULL::bytea,true; RETURN;
+     RETURN QUERY SELECT true,v_existing.id,'uncertain'::text,NULL::bytea,true,v_existing.linkedin_post_urn; RETURN;
    END IF;
    RETURN QUERY SELECT true,v_existing.id,v_existing.status,NULL::bytea,true; RETURN;
  END IF;
@@ -151,7 +151,7 @@ BEGIN
           p_content_hash,p_media_sha256,CASE WHEN p_has_media THEN 'uploading_media' ELSE 'publishing' END)
  RETURNING id INTO v_existing.id;
  RETURN QUERY SELECT true,v_existing.id,
-   CASE WHEN p_has_media THEN 'uploading_media' ELSE 'publishing' END::text,v_cipher,false;
+   CASE WHEN p_has_media THEN 'uploading_media' ELSE 'publishing' END::text,v_cipher,false,NULL::text;
 END $$;
 
 CREATE OR REPLACE FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(
