@@ -115,10 +115,12 @@ def _png_dimensions(data):
     row_bytes = (width * channels[color_type] * bit_depth + 7) // 8
     expected_bytes = height * (row_bytes + 1)
     try:
-        decoded = zlib.decompress(b"".join(idat_chunks))
+        decompressor = zlib.decompressobj()
+        decoded = decompressor.decompress(b"".join(idat_chunks), expected_bytes + 1)
     except zlib.error:
         raise ValueError("png_image_data_invalid") from None
-    if len(decoded) != expected_bytes:
+    if (len(decoded) != expected_bytes or not decompressor.eof
+            or decompressor.unconsumed_tail or decompressor.unused_data):
         raise ValueError("png_image_data_length_invalid")
     return width, height
 
