@@ -197,7 +197,7 @@ def create_gmail_recruitment_blueprint(get_db_connection):
   if not isinstance(data,dict) or set(data)!={"message_id","reply_text"}:return jsonify({"status":"erro","mensagem":"Informe message_id e reply_text."}),400
   message_id=data.get("message_id"); reply=data.get("reply_text")
   if not isinstance(message_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",message_id) or not isinstance(reply,str) or not 1<=len(reply.strip())<=8000:return jsonify({"status":"erro","mensagem":"Dados do rascunho inválidos."}),400
-  # Redact CPF, RG-like identifiers, phone numbers and email addresses before creating a draft.
+  # Redact CPF, RG-like identifiers and phone numbers before creating a draft; preserve the recipient address.
   reply=_sanitize_reply(reply)
   try:
    row=_connection(digest,tenant,get_db_connection)
