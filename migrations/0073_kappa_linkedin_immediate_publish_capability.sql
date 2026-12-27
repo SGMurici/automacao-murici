@@ -120,7 +120,7 @@ BEGIN
       WHERE id=v_existing.id;
      RETURN QUERY SELECT true,v_existing.id,'uncertain'::text,NULL::bytea,true,v_existing.linkedin_post_urn; RETURN;
    END IF;
-   RETURN QUERY SELECT true,v_existing.id,v_existing.status,NULL::bytea,true; RETURN;
+   RETURN QUERY SELECT true,v_existing.id,v_existing.status,NULL::bytea,true,v_existing.linkedin_post_urn; RETURN;
  END IF;
 
  SELECT * INTO v_approval FROM public.linkedin_publication_approvals
@@ -128,7 +128,7 @@ BEGIN
  IF NOT FOUND OR v_approval.user_id<>v_user_id OR v_approval.tenant_id<>v_tenant_id
    OR v_approval.content_hash<>p_content_hash OR v_approval.revoked_at IS NOT NULL
    OR v_approval.consumed_at IS NOT NULL OR v_approval.expires_at<=pg_catalog.clock_timestamp()
- THEN RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false; RETURN; END IF;
+ THEN RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false,NULL::text; RETURN; END IF;
 
  SELECT c.access_token_ciphertext,c.granted_scopes INTO v_cipher,v_scopes
  FROM public.external_connections c
@@ -143,7 +143,7 @@ BEGIN
 
  UPDATE public.linkedin_publication_approvals SET consumed_at=pg_catalog.clock_timestamp()
  WHERE approval_id=p_approval_id AND consumed_at IS NULL AND revoked_at IS NULL;
- IF NOT FOUND THEN RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false; RETURN; END IF;
+ IF NOT FOUND THEN RETURN QUERY SELECT false,NULL::uuid,'failed'::text,NULL::bytea,false,NULL::text; RETURN; END IF;
 
  INSERT INTO public.linkedin_immediate_publications(
   tenant_id,user_id,approval_id,connection_id,idempotency_key,content_hash,media_sha256,status
