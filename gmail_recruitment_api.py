@@ -16,6 +16,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from flask import Blueprint, jsonify, redirect, request
 import identity_core
 from gmail_workflow import extract_message_text
+from document_pii_sanitizer import sanitize_document_text
 
 READ_SCOPE="https://www.googleapis.com/auth/gmail.readonly"
 COMPOSE_SCOPE="https://www.googleapis.com/auth/gmail.compose"
@@ -91,6 +92,13 @@ def _automated(sender,headers):
  ats=("greenhouse.io","lever.co","myworkday.com","gupy.io","kenoby.com","solides.com.br","workable.com","recruitee.com","smartrecruiters.com","icims.com","successfactors.com","jobvite.com","breezy.hr")
  return (auto and auto!="no") or any(x in sender for x in ("no-reply","noreply","do-not-reply","donotreply")) or any(domain in sender for domain in ats)
 
+def _sanitize_reply(value):
+ value=sanitize_document_text(value).text
+ value=re.sub(r"(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)","[CPF REMOVIDO]",value)
+ value=re.sub(r"(?<!\d)\d{11}(?!\d)","[IDENTIFICADOR REMOVIDO]",value)
+ value=re.sub(r"\b(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?9?\d{4}[- ]?\d{4}\b","[TELEFONE REMOVIDO]",value)
+ return value[:8000]
+
 def _event(text):
  if not re.search(r"entrevista|interview|conversa|meeting|reuni[aã]o",text,re.I): return None
  date=re.search(r"\b(\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)\b",text)
@@ -159,7 +167,7 @@ def create_gmail_recruitment_blueprint(get_db_connection):
     h=_headers(msg); sender=h.get("from",""); subject=h.get("subject","(sem assunto)")
     text=extract_message_text(msg); automated=_automated(sender,h); event=_event(subject+"\n"+text)
     items.append({"id":msg.get("id"),"thread_id":msg.get("threadId"),"subject":subject[:240],"sender":sender[:320],
-      "snippet":msg.get("snippet","")[:500],"body":text[:12000],"reply_status":"NO_REPLY" if automated else "REPLYABLE",
+      "snippet":msg.get("snippet","")[:500],"body":sanitize_document_text(text).text[:12000],"reply_status":"NO_REPLY" if automated else "REPLYABLE",
       "categories":["entrevista"] if event else ["recrutamento"],"interview_event":event})
    return jsonify({"status":"ok","messages":items,"count":len(items),"max_results":20})
   except Exception:return jsonify({"status":"indisponivel","mensagem":"Não foi possível consultar mensagens de recrutamento."}),503
@@ -173,9 +181,7 @@ def create_gmail_recruitment_blueprint(get_db_connection):
   message_id=data.get("message_id"); reply=data.get("reply_text")
   if not isinstance(message_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",message_id) or not isinstance(reply,str) or not 1<=len(reply.strip())<=8000:return jsonify({"status":"erro","mensagem":"Dados do rascunho inválidos."}),400
   # Redact CPF, RG-like identifiers, phone numbers and email addresses before creating a draft.
-  reply=re.sub(r"(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)","[CPF REMOVIDO]",reply)
-  reply=re.sub(r"(?<!\d)\d{11}(?!\d)","[IDENTIFICADOR REMOVIDO]",reply)
-  reply=re.sub(r"\b(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?9?\d{4}[- ]?\d{4}\b","[TELEFONE REMOVIDO]",reply)
+  reply=_sanitize_reply(reply)
   try:
    row=_connection(digest,tenant,get_db_connection)
    if not row:return jsonify({"status":"erro","mensagem":"Conecte o Gmail de recrutamento primeiro."}),409
