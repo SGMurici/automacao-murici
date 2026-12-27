@@ -13,6 +13,7 @@ import re
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from flask import Blueprint, jsonify, request
@@ -269,7 +270,14 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                 value = initialized.get("value", {}) if isinstance(initialized, dict) else {}
                 upload_url = value.get("uploadUrl")
                 image_urn = value.get("image")
-                if not isinstance(upload_url, str) or not upload_url.startswith("https://") or not isinstance(image_urn, str) or not image_urn.startswith("urn:li:image:"):
+                parsed_upload = urlsplit(upload_url) if isinstance(upload_url, str) else None
+                upload_host = parsed_upload.hostname if parsed_upload else None
+                trusted_upload_host = bool(
+                    parsed_upload and parsed_upload.scheme == "https" and not parsed_upload.username
+                    and upload_host and (upload_host == "linkedin.com" or upload_host.endswith(".linkedin.com")
+                    or upload_host == "licdn.com" or upload_host.endswith(".licdn.com"))
+                )
+                if not trusted_upload_host or not isinstance(image_urn, str) or not image_urn.startswith("urn:li:image:"):
                     raise LinkedInHTTPError(502)
                 _linkedin_request("PUT", upload_url, access_token, image_bytes, content_type="image/png")
                 with get_db_connection() as conn:
@@ -324,6 +332,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                     saved = cur.fetchone()[0]
                 conn.commit()
             if not saved:
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, "uncertain", "linkedin_post_persist_failed")
                 return jsonify({"status": "uncertain", "publication_id": publication_id, "retry_allowed": False}), 502
             return jsonify({"status": "published", "publication_id": publication_id, "post_urn": post_urn, "retry_allowed": False}), 201
         except LinkedInNetworkError:
