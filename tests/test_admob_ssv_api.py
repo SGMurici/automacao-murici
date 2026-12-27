@@ -235,5 +235,67 @@ class AdMobSSVApiTests(unittest.TestCase):
         self.assertEqual(self.database.calls, [])
 
 
+    def test_reward_intent_status_returns_exact_credited_intent_for_session_and_tenant(self):
+        intent_id = str(uuid.uuid4())
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        self.database.rows.append((True, "credited", 2, expires_at, "ok"))
+
+        response = self.client.get(
+            f"/api/v1/ads/reward-intents/{intent_id}",
+            headers=self.headers,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["reward_intent_id"], intent_id)
+        self.assertEqual(payload["intent_status"], "credited")
+        self.assertEqual(payload["credited_amount"], 2)
+        self.assertEqual(
+            self.database.calls[0][1],
+            ("a" * 64, self.tenant_id, intent_id),
+        )
+
+    def test_reward_intent_status_returns_pending_and_zero_credited_amount(self):
+        intent_id = str(uuid.uuid4())
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        self.database.rows.append((True, "pending", 0, expires_at, "ok"))
+
+        response = self.client.get(
+            f"/api/v1/ads/reward-intents/{intent_id}",
+            headers=self.headers,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["intent_status"], "pending")
+        self.assertEqual(response.get_json()["credited_amount"], 0)
+
+    def test_reward_intent_status_requires_authenticated_session(self):
+        response = self.client.get(
+            f"/api/v1/ads/reward-intents/{uuid.uuid4()}",
+            headers={"X-Tenant-ID": self.tenant_id},
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.database.calls, [])
+
+    def test_reward_intent_status_rejects_invalid_uuid_without_database_access(self):
+        response = self.client.get(
+            "/api/v1/ads/reward-intents/not-a-uuid",
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.database.calls, [])
+
+    def test_reward_intent_status_hides_intents_outside_current_tenant(self):
+        intent_id = str(uuid.uuid4())
+        self.database.rows.append((True, None, None, None, "not_found"))
+
+        response = self.client.get(
+            f"/api/v1/ads/reward-intents/{intent_id}",
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.database.calls[0][1][1], self.tenant_id)
+
 if __name__ == "__main__":
     unittest.main()
