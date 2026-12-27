@@ -179,12 +179,15 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    data=_post_form(TOKEN_URL,{"code":code,"client_id":cid,"client_secret":secret,"redirect_uri":redirect_uri,"grant_type":"authorization_code","code_verifier":verifier})
    access=data.get("access_token"); refresh=data.get("refresh_token"); expires=data.get("expires_in"); scopes=data.get("scope","").split()
    if not isinstance(access,str) or not access or not isinstance(refresh,str) or not refresh or not isinstance(expires,int) or not 60<=expires<=86400 or sorted(scopes)!=SCOPES:
-     _revoke_google_token(access)
-     _revoke_google_token(refresh)
+    _revoke_google_token(access)
+    _revoke_google_token(refresh)
     return jsonify({"status":"erro","mensagem":"Google não concedeu exatamente os escopos necessários; conexão não salva."}),400
    profile=_google("GET",GMAIL_BASE+"/profile",access)
    account=profile.get("emailAddress")
-   if not isinstance(account,str) or "@" not in account:return jsonify({"status":"erro","mensagem":"Perfil Gmail inválido."}),502
+   if not isinstance(account,str) or "@" not in account:
+    _revoke_google_token(access)
+    _revoke_google_token(refresh)
+    return jsonify({"status":"erro","mensagem":"Perfil Gmail inválido."}),502
    connection_id=uuid.uuid4()
    with get_db_connection() as conn:
     with conn.cursor() as cur: cur.execute("SELECT public.kappa_complete_gmail_recruitment_oauth_for_state(%s,%s,%s,%s,%s,%s,%s)",(state_hash,connection_id,account,SCOPES,_fernet().encrypt(access.encode()),_fernet().encrypt(refresh.encode()),datetime.now(timezone.utc)+timedelta(seconds=expires))); ok=cur.fetchone()[0]
@@ -194,10 +197,10 @@ def create_gmail_recruitment_blueprint(get_db_connection):
     _revoke_google_token(refresh)
     return jsonify({"status":"erro","mensagem":"Consentimento revogado ou vínculo indisponível; tokens Google descartados."}),403
    return jsonify({"status":"ok","connection_id":str(connection_id),"account":account,"scopes":SCOPES,"draft_only":True}),200
-   except Exception:
-    _revoke_google_token(locals().get("access"))
-    _revoke_google_token(locals().get("refresh"))
-    return jsonify({"status":"indisponivel","mensagem":"Não foi possível concluir a conexão Gmail. Verifique o estado antes de repetir."}),503
+  except Exception:
+   _revoke_google_token(locals().get("access"))
+   _revoke_google_token(locals().get("refresh"))
+   return jsonify({"status":"indisponivel","mensagem":"Não foi possível concluir a conexão Gmail. Verifique o estado antes de repetir."}),503
 
  @bp.get("/api/v1/gmail/recruitment-messages")
  def recruitment_messages():
