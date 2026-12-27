@@ -225,7 +225,8 @@ def create_gmail_recruitment_blueprint(get_db_connection):
       "internet_message_id":h.get("message-id"),"reply_status":"NO_REPLY" if automated else "REPLYABLE",
       "triage":{"requires_human_review":True,"external_action_allowed":False,"categories":["entrevista"] if event else ["contato_recrutador"],"priority":"normal"},
       "process_details":{"stage":"entrevista" if event else "contato_inicial","event_date":event.get("date") if event else None,"event_time":event.get("time") if event else None,"summary":sanitize_document_text(text).text[:1200],"company":None,"role":None,"response_deadline":None,"location":None,"link":None,"vacancy_description":None},"reply_draft":None})
-    return jsonify({"status":"ok","mode":"gmail_readonly_recruitment_triage","provider":"google_gmail","external_action_allowed":False,"server_persisted_message_content":False,"messages":items,"count":len(items),"max_results":20})
+   return jsonify({"status":"ok","mode":"gmail_readonly_recruitment_triage","provider":"google_gmail","external_action_allowed":False,"server_persisted_message_content":False,"messages":items,"count":len(items),"max_results":20})
+  except Exception:return jsonify({"status":"indisponivel","mensagem":"Não foi possível consultar mensagens de recrutamento."}),503
 
  @bp.post("/api/v1/gmail/create-reply-draft")
  def create_reply_draft():
