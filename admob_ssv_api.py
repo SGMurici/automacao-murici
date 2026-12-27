@@ -231,6 +231,57 @@ def create_admob_ssv_blueprint(get_db_connection, safe_error_response, capabilit
             logging.getLogger(__name__).exception("Falha ao aplicar recompensa AdMob SSV")
             return safe_error_response("Não foi possível concluir o crédito SSV.")
 
+    @bp.get("/api/v1/ads/reward-intents/<intent_id>")
+    def get_reward_intent_status(intent_id):
+        if not _enabled():
+            return jsonify({"status": "indisponivel"}), 503
+        token = _bearer_token()
+        tenant_id = _tenant_id()
+        if not token:
+            return jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401
+        if not tenant_id:
+            return jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido ou ausente."}), 400
+        try:
+            normalized_intent_id = str(uuid.UUID(intent_id))
+        except (ValueError, TypeError, AttributeError):
+            return jsonify({"status": "erro", "mensagem": "Identificador de recompensa inválido."}), 400
+        try:
+            session_hash = identity_core.hash_session_token(token)
+        except ValueError:
+            return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        psql.SQL(
+                            "SELECT authorized,intent_status,credited_amount,expires_at,reason "
+                            "FROM {}.kappa_get_admob_reward_intent_status_for_session(%s,%s,%s)"
+                        ).format(capability_schema_sql),
+                        (session_hash, tenant_id, normalized_intent_id),
+                    )
+                    row = cur.fetchone()
+                    if not row:
+                        conn.rollback()
+                        return safe_error_response("Não foi possível consultar a intenção de recompensa.")
+                conn.commit()
+            authorized, intent_status, credited_amount, expires_at, reason = row
+            if not authorized:
+                return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
+            if reason == "not_found":
+                return jsonify({"status": "erro", "mensagem": "Intenção de recompensa não encontrada neste espaço de trabalho."}), 404
+            if intent_status not in {"pending", "credited", "expired"}:
+                return safe_error_response("O servidor retornou um estado de recompensa inválido.")
+            return jsonify({
+                "status": "ok",
+                "reward_intent_id": normalized_intent_id,
+                "intent_status": intent_status,
+                "credited_amount": credited_amount if intent_status == "credited" else 0,
+                "expires_at": expires_at.isoformat() if expires_at else None,
+            }), 200
+        except Exception:
+            logging.getLogger(__name__).exception("Falha ao consultar status individual da recompensa AdMob")
+            return safe_error_response("Não foi possível consultar o status da recompensa.")
+
     @bp.get("/api/v1/ai/credits")
     def get_paid_ai_credit_balance():
         if not _enabled():
