@@ -415,3 +415,17 @@ Operational deployment and release gates are maintained in [`docs/security/linke
 - PNG uploads are limited to 1080×1350 and validated by signature/IHDR before LinkedIn Images API upload. The Posts API is called only after a durable dispatch intent. The raw token is decrypted in memory and never returned or logged.
 - The disposable PostgreSQL contract suite applies 0073 after 0065 and verifies cross-tenant/connection denial, one-time approval, dispatch/revocation ordering, post-result persistence, and EXECUTE-only ACLs. The HTTP adapter suite covers text-only, PNG upload order, replay and uncertain outcomes.
 - This source migration is not evidence of execution on any shared database. Do not apply it to production or deploy the endpoint until PostgreSQL 16/18.7 CI, secret provisioning, LinkedIn application access, client integration and legal/privacy review are approved.
+
+
+## 0074 — Gmail recruitment read + draft-only capability
+
+Migration `0074_gmail_recruitment_compose_capability.sql` creates a separate user/tenant-bound Google Gmail connection with the exact `gmail.readonly` + `gmail.compose` scope set. It does not widen the existing `gmail_read` connection or change the aggregate-only Gmail worker.
+
+The OAuth flow uses PKCE, one-time state, Fernet-encrypted access/refresh tokens, a separate `GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI`, and `TOKEN_ENCRYPTION_KEY`. Runtime access is through SECURITY DEFINER functions owned by the NOLOGIN capability owner; the API executor has EXECUTE-only access and no direct token/state table grants.
+
+This capability requires a separate, explicit `gmail_recruitment_draft` consent (`gmail-recruitment-draft-v1`). The prior Gmail read-only consent is not reused because draft creation changes the mailbox. Revoking/denying this consent wipes the stored encrypted tokens and blocks further token retrieval. The client creates Gmail drafts only; it never calls `messages.send`.
+
+Routes: `POST /api/v1/gmail/recruitment/consent`, `POST /api/v1/gmail/recruitment/oauth/start`, Google callback `GET /api/v1/gmail/recruitment/oauth/callback`, `GET /api/v1/gmail/recruitment-messages`, and `POST /api/v1/gmail/create-reply-draft`. Message bodies are not persisted and are reduced to sanitized summaries in the response. Automated/no-reply/ATS senders are marked `NO_REPLY`; human senders are marked `REPLYABLE`.
+
+Google OAuth production activation requires a verified consent screen and authorized redirect URI for `GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI`. The `gmail.compose` scope may trigger Google restricted/sensitive-scope verification and legal/privacy review; no production activation is implied by this migration.
+
