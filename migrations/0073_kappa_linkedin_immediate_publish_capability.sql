@@ -8,6 +8,9 @@ BEGIN
   OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_api_oauth_executor'
     AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb AND NOT rolcreaterole
     AND NOT rolreplication AND NOT rolbypassrls)
+  OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_linkedin_publish_worker_executor'
+    AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb AND NOT rolcreaterole
+    AND NOT rolreplication AND NOT rolbypassrls)
   THEN RAISE EXCEPTION 'Required LinkedIn capability roles are missing or unsafe'; END IF;
   IF pg_catalog.to_regclass('public.linkedin_publication_approvals') IS NULL
     OR pg_catalog.to_regclass('public.external_connections') IS NULL
