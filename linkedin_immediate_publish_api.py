@@ -300,6 +300,13 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                 if not isinstance(subject, str) or not subject or len(subject) > 255:
                     raise LinkedInHTTPError(502)
                 author = subject if subject.startswith("urn:li:person:") else "urn:li:person:" + subject
+            marked = _mark_dispatch_intent(get_db_connection, schema, publication_id, tenant_id, token_hash)
+            if not marked:
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash,
+                           "failed", "linkedin_connection_revoked_before_dispatch")
+                return jsonify({"status": "failed", "publication_id": publication_id,
+                                "retry_allowed": False}), 409
+
             post = {
                 "author": author, "commentary": content, "visibility": "PUBLIC",
                 "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": []},
@@ -360,6 +367,18 @@ def _uuid_from_hash_context(token_hash, tenant_id):
     # Immediate transition/finalize functions are therefore called through the
     # authenticated wrapper added in migration 0073 using user_id from resolver.
     return None
+
+
+def _mark_dispatch_intent(get_db_connection, schema, publication_id, tenant_id, token_hash):
+    """Durably serialize the immediate POST against connection revocation/account deletion."""
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(psql.SQL(
+                "SELECT {}.kappa_mark_linkedin_immediate_dispatch_intent(%s,%s,%s)"
+            ).format(schema), (token_hash, tenant_id, publication_id))
+            row = cur.fetchone()
+        conn.commit()
+    return bool(row and row[0])
 
 
 def _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, state, error_code):
