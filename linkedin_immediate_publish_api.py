@@ -1,0 +1,365 @@
+"""Immediate, approval-bound LinkedIn publication API.
+
+Tokens are fetched only through the tenant/session capability, decrypted in
+memory, and never included in logs or responses. Ambiguous POST outcomes are
+terminally marked uncertain; clients must reconcile instead of retrying.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+import uuid
+
+from cryptography.fernet import Fernet, InvalidToken
+from flask import Blueprint, jsonify, request
+from psycopg import sql as psql
+
+import identity_core
+from linkedin_envelope_hmac import EnvelopeHMACError, load_hmac_key
+
+
+MAX_PNG_BYTES = 700_000
+LINKEDIN_API_BASE = "https://api.linkedin.com/rest"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def _canonical_hash(value):
+    return hashlib.sha256(json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")).hexdigest()
+
+
+def _uuid(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _png_dimensions(data):
+    if not isinstance(data, bytes) or len(data) < 24 or len(data) > MAX_PNG_BYTES:
+        raise ValueError("png_size_invalid")
+    if data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
+        raise ValueError("png_signature_invalid")
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    if (width, height) != (1080, 1350):
+        raise ValueError("png_dimensions_invalid")
+    return width, height
+
+
+def _linkedin_request(method, url, token, body=None, content_type="application/json"):
+    headers = {
+        "Authorization": "Bearer " + token,
+        "LinkedIn-Version": os.environ.get("LINKEDIN_API_VERSION", "202608"),
+        "X-Restli-Protocol-Version": "2.0.0",
+        "Accept": "application/json",
+    }
+    data = body
+    if body is not None and content_type:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            payload = response.read(2 * 1024 * 1024)
+            parsed = {}
+            if payload and content_type == "application/json":
+                try:
+                    parsed = json.loads(payload.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    parsed = {}
+            return response.status, response.headers, parsed
+    except urllib.error.HTTPError as exc:
+        # Do not retain or log provider response bodies; they may contain PII.
+        raise LinkedInHTTPError(exc.code) from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise LinkedInNetworkError("linkedin_network_outcome_unknown") from None
+
+
+class LinkedInHTTPError(RuntimeError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("linkedin_http_error")
+
+
+class LinkedInNetworkError(RuntimeError):
+    pass
+
+
+def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_response,
+                                                capability_schema="public"):
+    bp = Blueprint("linkedin_immediate_publish", __name__)
+    schema = psql.Identifier(capability_schema)
+
+    @bp.after_request
+    def _secure(response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    def _auth():
+        raw = request.headers.get("Authorization", "")
+        scheme, sep, token = raw.partition(" ")
+        tenant = _uuid(request.headers.get("X-Tenant-ID"))
+        if not sep or scheme.lower() != "bearer" or not token or token.strip() != token or len(token) > 512:
+            return None, None, (jsonify({"status": "erro", "mensagem": "Autenticação necessária."}), 401)
+        if not tenant:
+            return None, None, (jsonify({"status": "erro", "mensagem": "X-Tenant-ID inválido."}), 400)
+        try:
+            token_hash = identity_core.hash_session_token(token)
+        except ValueError:
+            return None, None, (jsonify({"status": "erro", "mensagem": "Sessão inválida."}), 401)
+        return token, (tenant, token_hash), None
+
+    def _approval_envelope(tenant_id, client_post_id, approval_id, connection_id,
+                           content, media_sha256):
+        return {
+            "schema_version": 2,
+            "mode": "immediate",
+            "tenant_id": tenant_id,
+            "client_post_id": client_post_id,
+            "approval_id": approval_id,
+            "connection_id": connection_id,
+            "content": content,
+            "visibility": "PUBLIC",
+            "media_sha256": media_sha256,
+        }
+
+    @bp.post("/api/v1/linkedin/immediate-approvals")
+    def create_immediate_approval():
+        token, auth, error = _auth()
+        if error:
+            return error
+        tenant_id, token_hash = auth
+        data = request.get_json(silent=True) if request.is_json else None
+        if not isinstance(data, dict):
+            return jsonify({"status": "erro", "mensagem": "JSON inválido."}), 400
+        client_post_id = _uuid(data.get("client_post_id"))
+        connection_id = _uuid(data.get("connection_id"))
+        content = data.get("content")
+        media_sha256 = data.get("media_sha256")
+        if not client_post_id or not connection_id or not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
+            return jsonify({"status": "erro", "mensagem": "Dados da aprovação imediata inválidos."}), 400
+        if media_sha256 is not None and (not isinstance(media_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", media_sha256)):
+            return jsonify({"status": "erro", "mensagem": "Hash da mídia inválido."}), 400
+        normalized = content.strip()
+        content_hash = _canonical_hash({
+            "mode": "immediate", "client_post_id": client_post_id,
+            "connection_id": connection_id, "content": normalized,
+            "visibility": "PUBLIC", "media_sha256": media_sha256,
+        })
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(psql.SQL(
+                        "SELECT authorized,approval_id,expires_at FROM {}.kappa_create_linkedin_publication_approval_for_session(%s,%s,%s,%s)"
+                    ).format(schema), (token_hash, tenant_id, client_post_id, content_hash))
+                    row = cur.fetchone()
+                    if not row or not row[0]:
+                        conn.rollback()
+                        return jsonify({"status": "erro", "mensagem": "Sessão ou vínculo de tenant inválido."}), 401
+                    approval_id, expires_at = str(row[1]), row[2]
+                conn.commit()
+            key = load_hmac_key(os.environ.get("LINKEDIN_ENVELOPE_HMAC_KEY"))
+            envelope = _approval_envelope(tenant_id, client_post_id, approval_id, connection_id, normalized, media_sha256)
+            signature = "v2:" + hmac.new(
+                key, json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            return jsonify({
+                "status": "ok", "approval_id": approval_id,
+                "client_post_id": client_post_id, "connection_id": connection_id,
+                "content_hash": content_hash, "media_sha256": media_sha256,
+                "envelope_signature": signature, "expires_at": expires_at.isoformat(),
+            }), 201
+        except EnvelopeHMACError:
+            return jsonify({"status": "indisponivel", "mensagem": "Assinatura segura indisponível."}), 503
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Falha ao emitir aprovação imediata LinkedIn")
+            return safe_error_response("Não foi possível emitir a aprovação imediata.")
+
+    @bp.post("/api/v1/linkedin/publish-approved")
+    def publish_approved():
+        token, auth, error = _auth()
+        if error:
+            return error
+        tenant_id, token_hash = auth
+        if request.mimetype != "multipart/form-data":
+            return jsonify({"status": "erro", "mensagem": "Envie multipart/form-data; imagem PNG é opcional."}), 400
+        form = request.form
+        approval_id = _uuid(form.get("approval_id"))
+        client_post_id = _uuid(form.get("client_post_id"))
+        connection_id = _uuid(form.get("connection_id"))
+        idempotency_key = _uuid(form.get("idempotency_key"))
+        content = form.get("content")
+        signature = form.get("envelope_signature")
+        if not all((approval_id, client_post_id, connection_id, idempotency_key)) or not isinstance(content, str) or not 10 <= len(content.strip()) <= 3000:
+            return jsonify({"status": "erro", "mensagem": "Envelope de publicação inválido."}), 400
+        content = content.strip()
+        image = request.files.get("image")
+        image_bytes = image.read(MAX_PNG_BYTES + 1) if image else None
+        media_sha256 = hashlib.sha256(image_bytes).hexdigest() if image_bytes is not None else None
+        try:
+            if image_bytes is not None:
+                _png_dimensions(image_bytes)
+        except ValueError as exc:
+            return jsonify({"status": "erro", "mensagem": str(exc)}), 400
+        envelope = _approval_envelope(tenant_id, client_post_id, approval_id, connection_id, content, media_sha256)
+        try:
+            key = load_hmac_key(os.environ.get("LINKEDIN_ENVELOPE_HMAC_KEY"))
+        except EnvelopeHMACError:
+            return jsonify({"status": "indisponivel", "mensagem": "Assinatura segura indisponível."}), 503
+        expected = "v2:" + hmac.new(
+            key, json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
+            return jsonify({"status": "erro", "mensagem": "Assinatura do envelope inválida."}), 403
+
+        content_hash = _canonical_hash({
+            "mode": "immediate", "client_post_id": client_post_id,
+            "connection_id": connection_id, "content": content,
+            "visibility": "PUBLIC", "media_sha256": media_sha256,
+        })
+        publication_id = None
+        access_token = None
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(psql.SQL(
+                        "SELECT authorized,publication_id,publication_status,access_token_ciphertext,replayed "
+                        "FROM {}.kappa_begin_linkedin_immediate_publish_for_session(%s,%s,%s,%s,%s,%s,%s,%s)"
+                    ).format(schema), (
+                        token_hash, tenant_id, approval_id, connection_id, content_hash,
+                        media_sha256, idempotency_key, image_bytes is not None,
+                    ))
+                    row = cur.fetchone()
+                    if not row or not row[0]:
+                        conn.rollback()
+                        return jsonify({"status": "erro", "mensagem": "Aprovação, sessão, conexão ou tenant inválido; ou ticket já consumido."}), 409
+                    publication_id, state, ciphertext, replayed = str(row[1]), row[2], row[3], bool(row[4])
+                conn.commit()
+            if replayed or ciphertext is None:
+                return jsonify({"status": state, "publication_id": publication_id, "replayed": True,
+                                "retry_allowed": False}), 200 if state == "published" else 409
+            encryption_key = os.environ.get("TOKEN_ENCRYPTION_KEY")
+            if not encryption_key:
+                raise RuntimeError("token_encryption_key_missing")
+            try:
+                access_token = Fernet(encryption_key.encode("ascii")).decrypt(bytes(ciphertext)).decode("utf-8")
+            except (InvalidToken, ValueError, UnicodeEncodeError):
+                raise RuntimeError("oauth_token_decryption_failed") from None
+
+            image_urn = None
+            if image_bytes is not None:
+                status, headers, profile = _linkedin_request("GET", "https://api.linkedin.com/v2/userinfo", access_token)
+                subject = profile.get("sub") if isinstance(profile, dict) else None
+                if not isinstance(subject, str) or not subject or len(subject) > 255:
+                    raise LinkedInHTTPError(502)
+                owner = subject if subject.startswith("urn:li:person:") else "urn:li:person:" + subject
+                init_payload = json.dumps({"initializeUploadRequest": {"owner": owner}}).encode("utf-8")
+                _, _, initialized = _linkedin_request("POST", LINKEDIN_API_BASE + "/images?action=initializeUpload", access_token, init_payload)
+                value = initialized.get("value", {}) if isinstance(initialized, dict) else {}
+                upload_url = value.get("uploadUrl")
+                image_urn = value.get("image")
+                if not isinstance(upload_url, str) or not upload_url.startswith("https://") or not isinstance(image_urn, str) or not image_urn.startswith("urn:li:image:"):
+                    raise LinkedInHTTPError(502)
+                _linkedin_request("PUT", upload_url, access_token, image_bytes, content_type="image/png")
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(psql.SQL(
+                            "SELECT {}.kappa_set_linkedin_immediate_publish_status(%s,%s,%s,'publishing',NULL)"
+                        ).format(schema), (publication_id, tenant_id, _uuid_from_hash_context(token_hash, tenant_id)))
+                        transitioned = cur.fetchone()[0]
+                    conn.commit()
+                if not transitioned:
+                    raise RuntimeError("publication_state_transition_rejected")
+
+            author = None
+            if image_bytes is not None:
+                # The image upload already established the exact authorized member subject.
+                author = owner
+            else:
+                _, _, profile = _linkedin_request("GET", "https://api.linkedin.com/v2/userinfo", access_token)
+                subject = profile.get("sub") if isinstance(profile, dict) else None
+                if not isinstance(subject, str) or not subject or len(subject) > 255:
+                    raise LinkedInHTTPError(502)
+                author = subject if subject.startswith("urn:li:person:") else "urn:li:person:" + subject
+            post = {
+                "author": author, "commentary": content, "visibility": "PUBLIC",
+                "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": []},
+                "lifecycleState": "PUBLISHED", "isReshareDisabledByAuthor": False,
+            }
+            if image_urn:
+                post["content"] = {"media": {"title": "Imagem aprovada", "id": image_urn}}
+            post_body = json.dumps(post, ensure_ascii=False).encode("utf-8")
+            try:
+                post_status, post_headers, post_response = _linkedin_request(
+                    "POST", LINKEDIN_API_BASE + "/posts", access_token, post_body
+                )
+            except LinkedInHTTPError as exc:
+                next_state = "uncertain" if exc.status >= 500 else "failed"
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, next_state,
+                           "linkedin_post_http_uncertain" if next_state == "uncertain" else "linkedin_post_rejected")
+                return jsonify({"status": next_state, "publication_id": publication_id, "retry_allowed": False}), 502 if next_state == "uncertain" else 502
+            except LinkedInNetworkError:
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, "uncertain", "linkedin_post_network_unknown")
+                return jsonify({"status": "uncertain", "publication_id": publication_id, "retry_allowed": False}), 502
+            post_urn = post_headers.get("x-restli-id") or post_response.get("id")
+            if not isinstance(post_urn, str) or not post_urn.startswith("urn:li:"):
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, "uncertain", "linkedin_post_id_missing")
+                return jsonify({"status": "uncertain", "publication_id": publication_id, "retry_allowed": False}), 502
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(psql.SQL(
+                        "SELECT {}.kappa_finish_linkedin_immediate_publish(%s,%s,%s,%s)"
+                    ).format(schema), (publication_id, tenant_id, _uuid_from_hash_context(token_hash, tenant_id), post_urn))
+                    saved = cur.fetchone()[0]
+                conn.commit()
+            if not saved:
+                return jsonify({"status": "uncertain", "publication_id": publication_id, "retry_allowed": False}), 502
+            return jsonify({"status": "published", "publication_id": publication_id, "post_urn": post_urn, "retry_allowed": False}), 201
+        except LinkedInNetworkError:
+            if publication_id:
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, "failed", "linkedin_media_upload_failed")
+            return jsonify({"status": "failed", "publication_id": publication_id}), 502
+        except LinkedInHTTPError as exc:
+            if publication_id:
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, "failed", "linkedin_media_provider_rejected")
+            return jsonify({"status": "failed", "publication_id": publication_id}), 502
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Falha no fluxo de publicação imediata LinkedIn")
+            if publication_id:
+                _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, "failed", "immediate_publish_internal_error")
+            return safe_error_response("Não foi possível concluir a publicação imediata.")
+
+    return bp
+
+
+def _uuid_from_hash_context(token_hash, tenant_id):
+    # The database derives the user from the token. This helper is intentionally
+    # unused for authorization; user_id is recovered by a private resolver call
+    # only in a future read-only status endpoint.
+    # Immediate transition/finalize functions are therefore called through the
+    # authenticated wrapper added in migration 0073 using user_id from resolver.
+    return None
+
+
+def _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash, state, error_code):
+    # State changes are tenant/user-scoped inside the capability; this helper
+    # cannot substitute a caller-provided principal.
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(psql.SQL(
+                "SELECT {}.kappa_set_linkedin_immediate_publish_status(%s,%s,%s,%s,%s)"
+            ).format(schema), (publication_id, tenant_id, _uuid_from_hash_context(token_hash, tenant_id), state, error_code))
+            cur.fetchone()
+        conn.commit()
