@@ -202,7 +202,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
 
     def test_network_failure_after_posts_dispatch_is_uncertain_and_not_retried(self):
         self.rows.extend([
-            (True, self.publication, "publishing", self.ciphertext, False),
+            (True, self.publication, "publishing", self.ciphertext, False, None),
             (True,),
             (True,),
             (True, self.publication, "uncertain", None, True, None),
