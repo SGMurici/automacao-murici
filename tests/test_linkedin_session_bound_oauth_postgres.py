@@ -2169,6 +2169,15 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         self.assertEqual(replay[2],"published")
         self.assertIsNone(replay[3])
         self.assertTrue(replay[4])
+        deleted = self.conn.execute(
+            sql.SQL("DELETE FROM {}.app_users WHERE id=%s").format(s),(self.user,)
+        )
+        self.assertEqual(deleted.rowcount,1)
+        remaining = self.conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.linkedin_immediate_publications WHERE user_id=%s").format(s),
+            (self.user,),
+        ).fetchone()[0]
+        self.assertEqual(remaining,0)
 
     def test_immediate_publish_capability_privileges_are_execute_only(self):
         s = self.schema
