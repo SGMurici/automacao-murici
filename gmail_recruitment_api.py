@@ -196,14 +196,17 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    row=_connection(digest,tenant,get_db_connection)
    if not row:return jsonify({"status":"erro","mensagem":"Conecte o Gmail de recrutamento primeiro."}),409
    token=_access_token(row,digest,tenant,get_db_connection)
-   params=urllib.parse.urlencode({"q":"newer_than:30d {entrevista interview recrutador recruiter seleção vaga hiring}","maxResults":min(max(int(request.args.get("limit","20")),1),20)})
+   try: limit=int(request.args.get("limit","20"))
+   except (ValueError,TypeError): return jsonify({"status":"erro","mensagem":"Limite de mensagens inválido."}),400
+   if not 1<=limit<=20:return jsonify({"status":"erro","mensagem":"O limite deve estar entre 1 e 20."}),400
+   params=urllib.parse.urlencode({"q":"newer_than:30d {entrevista interview recrutador recruiter seleção vaga hiring}","maxResults":limit})
    listing=_google("GET",GMAIL_BASE+"/messages?"+params,token)
    items=[]
    for entry in listing.get("messages",[])[:20]:
     msg=_google("GET",GMAIL_BASE+"/messages/"+urllib.parse.quote(entry["id"])+"?format=full",token)
     h=_headers(msg); sender=h.get("from",""); subject=h.get("subject","(sem assunto)")
     text=extract_message_text(msg); automated=_automated(sender,h); event=_event(subject+"\n"+text)
-    items.append({"id":msg.get("id"),"thread_id":msg.get("threadId"),"subject":subject[:240],"sender":sender[:320],
+    items.append({"id":msg.get("id"),"thread_id":msg.get("threadId"),"subject":subject[:240],"from":sender[:320],
       "snippet":sanitize_document_text(msg.get("snippet","")).text[:500],"date":h.get("date"),
       "internet_message_id":h.get("message-id"),"reply_status":"NO_REPLY" if automated else "REPLYABLE",
       "triage":{"requires_human_review":True,"external_action_allowed":False,"categories":["entrevista"] if event else ["contato_recrutador"],"priority":"normal"},
