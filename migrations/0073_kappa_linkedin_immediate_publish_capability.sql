@@ -88,6 +88,11 @@ BEGIN
    -- Never return a token or redispatch on replay. Pre-intent interruption is
    -- failed; after durable intent it is uncertain and requires reconciliation.
    IF v_existing.status IN ('queued_immediate','uploading_media','publishing') THEN
+     -- A concurrent duplicate must not quarantine a live request. Only a
+     -- stale reservation (five minutes without a state transition) is recovered.
+     IF v_existing.updated_at>pg_catalog.clock_timestamp()-INTERVAL '5 minutes' THEN
+       RETURN QUERY SELECT true,v_existing.id,v_existing.status,NULL::bytea,true; RETURN;
+     END IF;
      IF v_existing.dispatch_intent_at IS NULL THEN
        UPDATE public.linkedin_immediate_publications SET status='failed',
          error_code='dispatch_interrupted_pre_intent',updated_at=pg_catalog.clock_timestamp()
