@@ -161,19 +161,19 @@ REVOKE ALL ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session
 REVOKE ALL ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 REVOKE ALL ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) TO kappa_api_oauth_executor;
-GRANT EXECUTE ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(uuid,uuid,uuid,text,text) TO kappa_api_oauth_executor;
-GRANT EXECUTE ON FUNCTION public.kappa_finish_linkedin_immediate_publish(uuid,uuid,uuid,text) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) TO kappa_api_oauth_executor;
 ALTER FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) OWNER TO kappa_oauth_capability_owner;
-ALTER FUNCTION public.kappa_set_linkedin_immediate_publish_status(uuid,uuid,uuid,text,text) OWNER TO kappa_oauth_capability_owner;
-ALTER FUNCTION public.kappa_finish_linkedin_immediate_publish(uuid,uuid,uuid,text) OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) OWNER TO kappa_oauth_capability_owner;
 
 DO $$
 DECLARE f regprocedure; owner_name text; cfg text[]; secdef boolean;
 BEGIN
  FOREACH f IN ARRAY ARRAY[
  'public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean)'::regprocedure,
- 'public.kappa_set_linkedin_immediate_publish_status(uuid,uuid,uuid,text,text)'::regprocedure,
- 'public.kappa_finish_linkedin_immediate_publish(uuid,uuid,uuid,text)'::regprocedure
+ 'public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text)'::regprocedure,
+ 'public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text)'::regprocedure
  ] LOOP
  SELECT pg_catalog.pg_get_userbyid(proowner),proconfig,prosecdef INTO owner_name,cfg,secdef
  FROM pg_catalog.pg_proc WHERE oid=f;
