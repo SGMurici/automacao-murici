@@ -219,12 +219,15 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 REVOKE ALL ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 REVOKE ALL ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) TO kappa_api_oauth_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) TO kappa_api_oauth_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) TO kappa_api_oauth_executor;
 ALTER FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) OWNER TO kappa_oauth_capability_owner;
+ALTER FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) OWNER TO kappa_oauth_capability_owner;
 ALTER FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) OWNER TO kappa_oauth_capability_owner;
 ALTER FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) OWNER TO kappa_oauth_capability_owner;
 
@@ -232,22 +235,31 @@ DO $$
 DECLARE f regprocedure; owner_name text; cfg text[]; secdef boolean;
 BEGIN
  FOREACH f IN ARRAY ARRAY[
- 'public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean)'::regprocedure,
- 'public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text)'::regprocedure,
- 'public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text)'::regprocedure
+  'public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean)'::regprocedure,
+  'public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid)'::regprocedure,
+  'public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text)'::regprocedure,
+  'public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text)'::regprocedure
  ] LOOP
- SELECT pg_catalog.pg_get_userbyid(proowner),proconfig,prosecdef INTO owner_name,cfg,secdef
- FROM pg_catalog.pg_proc WHERE oid=f;
- IF owner_name<>'kappa_oauth_capability_owner' OR NOT secdef
- OR NOT COALESCE(cfg @> ARRAY['search_path=pg_catalog'],false)
- OR EXISTS(SELECT 1 FROM pg_catalog.aclexplode(COALESCE(
-   (SELECT proacl FROM pg_catalog.pg_proc WHERE oid=f),
-   pg_catalog.acldefault('f'::pg_catalog."char",(SELECT proowner FROM pg_catalog.pg_proc WHERE oid=f))
- )) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
- THEN RAISE EXCEPTION 'Immediate LinkedIn capability ACL invariant failed: %',f; END IF;
+  SELECT pg_catalog.pg_get_userbyid(proowner),proconfig,prosecdef
+    INTO owner_name,cfg,secdef FROM pg_catalog.pg_proc WHERE oid=f;
+  IF owner_name IS DISTINCT FROM 'kappa_oauth_capability_owner'
+    OR secdef IS DISTINCT FROM true
+    OR NOT COALESCE(cfg @> ARRAY['search_path=pg_catalog'],false)
+    OR NOT pg_catalog.has_function_privilege('kappa_api_oauth_executor',f,'EXECUTE')
+    OR pg_catalog.has_function_privilege('kappa_linkedin_publish_worker_executor',f,'EXECUTE')
+    OR EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(
+       (SELECT proacl FROM pg_catalog.pg_proc WHERE oid=f),
+       pg_catalog.acldefault('f'::pg_catalog."char",(SELECT proowner FROM pg_catalog.pg_proc WHERE oid=f))
+    )) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'Immediate LinkedIn capability ACL invariant failed: %',f; END IF;
  END LOOP;
  IF pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.linkedin_immediate_publications','SELECT')
  OR pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.linkedin_immediate_publications','INSERT')
  OR pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.linkedin_immediate_publications','UPDATE')
- THEN RAISE EXCEPTION 'API executor must not have direct immediate-publication table privileges'; END IF;
+ OR pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.linkedin_immediate_publications','DELETE')
+ OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor','public.linkedin_immediate_publications','SELECT')
+ OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor','public.linkedin_immediate_publications','INSERT')
+ OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor','public.linkedin_immediate_publications','UPDATE')
+ OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor','public.linkedin_immediate_publications','DELETE')
+ THEN RAISE EXCEPTION 'Runtime executors must not have direct immediate-publication table privileges'; END IF;
 END $$;
