@@ -73,6 +73,8 @@ GRANT SELECT(tenant_id,user_id,status) ON public.tenant_memberships TO kappa_oau
 -- processing/draft consent. The existing read-only consent is not reused.
 GRANT SELECT(id,user_id,tenant_id,purpose,policy_version,decision,event_sequence)
  ON public.consent_events TO kappa_oauth_capability_owner;
+GRANT INSERT(id,user_id,tenant_id,purpose,policy_version,decision,source,decided_at,metadata)
+ ON public.consent_events TO kappa_oauth_capability_owner;
 
 CREATE OR REPLACE FUNCTION public.kappa_gmail_recruitment_draft_consent_is_granted(p_user uuid,p_tenant uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $consent$
