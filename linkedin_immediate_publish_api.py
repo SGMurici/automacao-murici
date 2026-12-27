@@ -6,7 +6,6 @@ terminally marked uncertain; clients must reconcile instead of retrying.
 """
 import base64
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -23,7 +22,9 @@ from psycopg import sql as psql
 from linkedin_http import open_no_redirect
 
 import identity_core
-from linkedin_envelope_hmac import EnvelopeHMACError, load_hmac_key
+from linkedin_envelope_hmac import (EnvelopeHMACError, load_hmac_key,
+                                    sign_immediate_publication_envelope,
+                                    verify_immediate_publication_envelope)
 
 
 MAX_PNG_BYTES = 900_000
@@ -241,10 +242,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                 conn.commit()
             key = load_hmac_key(os.environ.get("LINKEDIN_ENVELOPE_HMAC_KEY"))
             envelope = _approval_envelope(tenant_id, client_post_id, approval_id, connection_id, normalized, media_sha256)
-            signature = "v2:" + hmac.new(
-                key, json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-                hashlib.sha256,
-            ).hexdigest()
+            signature = sign_immediate_publication_envelope(envelope, key)
             return jsonify({
                 "status": "ok", "approval_id": approval_id,
                 "client_post_id": client_post_id, "connection_id": connection_id,
@@ -291,11 +289,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
             key = load_hmac_key(os.environ.get("LINKEDIN_ENVELOPE_HMAC_KEY"))
         except EnvelopeHMACError:
             return jsonify({"status": "indisponivel", "mensagem": "Assinatura segura indisponível."}), 503
-        expected = "v2:" + hmac.new(
-            key, json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
+        if not verify_immediate_publication_envelope(envelope, signature, key):
             return jsonify({"status": "erro", "mensagem": "Assinatura do envelope inválida."}), 403
 
         content_hash = _canonical_hash({
