@@ -4,7 +4,6 @@ Tokens are fetched only through the tenant/session capability, decrypted in
 memory, and never included in logs or responses. Ambiguous POST outcomes are
 terminally marked uncertain; clients must reconcile instead of retrying.
 """
-import base64
 import hashlib
 import json
 import os
@@ -430,15 +429,6 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
             return safe_error_response("Não foi possível concluir a publicação imediata.")
 
     return bp
-
-
-def _uuid_from_hash_context(token_hash, tenant_id):
-    # The database derives the user from the token. This helper is intentionally
-    # unused for authorization; user_id is recovered by a private resolver call
-    # only in a future read-only status endpoint.
-    # Immediate transition/finalize functions are therefore called through the
-    # authenticated wrapper added in migration 0073 using user_id from resolver.
-    return None
 
 
 def _mark_dispatch_intent(get_db_connection, schema, publication_id, tenant_id, token_hash):
