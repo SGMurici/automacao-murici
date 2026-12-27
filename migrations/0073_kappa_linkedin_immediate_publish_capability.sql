@@ -156,6 +156,9 @@ BEGIN
  IF NOT FOUND THEN RETURN false; END IF;
  PERFORM c.id
  FROM public.linkedin_immediate_publications p
+ JOIN public.linkedin_publication_approvals a ON a.approval_id=p.approval_id
+   AND a.user_id=p.user_id AND a.tenant_id=p.tenant_id
+   AND a.content_hash=p.content_hash AND a.consumed_at IS NOT NULL AND a.revoked_at IS NULL
  JOIN public.external_connections c ON c.id=p.connection_id
    AND c.user_id=p.user_id AND c.tenant_id=p.tenant_id
  WHERE p.id=p_publication_id AND p.user_id=v_user_id AND p.tenant_id=v_tenant_id
@@ -164,7 +167,7 @@ BEGIN
    AND c.status='active' AND c.access_token_ciphertext IS NOT NULL
    AND c.token_expires_at>pg_catalog.clock_timestamp()+INTERVAL '2 minutes'
    AND 'w_member_social'=ANY(c.granted_scopes)
- FOR UPDATE OF c;
+ FOR UPDATE OF a,c;
  IF NOT FOUND THEN RETURN false; END IF;
  UPDATE public.linkedin_immediate_publications
  SET dispatch_intent_at=pg_catalog.clock_timestamp(),updated_at=pg_catalog.clock_timestamp()
@@ -281,4 +284,20 @@ BEGIN
  OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor','public.linkedin_immediate_publications','UPDATE')
  OR pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor','public.linkedin_immediate_publications','DELETE')
  THEN RAISE EXCEPTION 'Runtime executors must not have direct immediate-publication table privileges'; END IF;
+END $$;
+
+DO $$
+DECLARE f regprocedure := 'public.kappa_guard_linkedin_immediate_publication_account_purge()'::regprocedure;
+        owner_name text; cfg text[]; secdef boolean;
+BEGIN
+ SELECT pg_catalog.pg_get_userbyid(proowner),proconfig,prosecdef
+ INTO owner_name,cfg,secdef FROM pg_catalog.pg_proc WHERE oid=f;
+ IF owner_name IS DISTINCT FROM 'kappa_oauth_capability_owner'
+   OR secdef IS DISTINCT FROM true
+   OR NOT COALESCE(cfg @> ARRAY['search_path=pg_catalog'],false)
+   OR EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(
+      (SELECT proacl FROM pg_catalog.pg_proc WHERE oid=f),
+      pg_catalog.acldefault('f'::pg_catalog."char",(SELECT proowner FROM pg_catalog.pg_proc WHERE oid=f))
+   )) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+ THEN RAISE EXCEPTION 'Immediate LinkedIn account-purge guard invariant failed'; END IF;
 END $$;
