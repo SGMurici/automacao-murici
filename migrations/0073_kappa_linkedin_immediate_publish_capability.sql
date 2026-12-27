@@ -85,8 +85,8 @@ BEGIN
    IF v_existing.approval_id<>p_approval_id OR v_existing.connection_id<>p_connection_id
      OR v_existing.content_hash<>p_content_hash OR v_existing.media_sha256 IS DISTINCT FROM p_media_sha256
    THEN RETURN QUERY SELECT false,v_existing.id,'failed'::text,NULL::bytea,true; RETURN; END IF;
-   -- Never return a token or redispatch on replay. An unfinished dispatch is
-   -- conservatively marked uncertain; a published result is returned as-is.
+   -- Never return a token or redispatch on replay. Pre-intent interruption is
+   -- failed; after durable intent it is uncertain and requires reconciliation.
    IF v_existing.status IN ('queued_immediate','uploading_media','publishing') THEN
      IF v_existing.dispatch_intent_at IS NULL THEN
        UPDATE public.linkedin_immediate_publications SET status='failed',
@@ -191,8 +191,9 @@ BEGIN
  UPDATE public.linkedin_immediate_publications
  SET status=p_status,error_code=p_error_code,updated_at=pg_catalog.clock_timestamp()
  WHERE id=p_publication_id AND tenant_id=v_tenant_id AND user_id=v_user_id
-   AND ((p_status='publishing' AND status='uploading_media')
-     OR (p_status IN ('uncertain','failed') AND status IN ('publishing','uploading_media')));
+   AND ((p_status='publishing' AND status='uploading_media' AND dispatch_intent_at IS NULL)
+     OR (p_status='failed' AND status IN ('publishing','uploading_media'))
+     OR (p_status='uncertain' AND status IN ('publishing','uploading_media') AND dispatch_intent_at IS NOT NULL));
  RETURN FOUND;
 END $$;
 
