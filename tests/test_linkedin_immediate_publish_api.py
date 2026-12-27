@@ -4,6 +4,8 @@ import hmac
 import io
 import json
 import os
+import struct
+import zlib
 import unittest
 import uuid
 from unittest.mock import patch
@@ -94,6 +96,15 @@ class ImmediatePublishApiTests(unittest.TestCase):
         ).hexdigest()
         return "v2:" + digest
 
+    def _png(self, width=1080, height=1350):
+        def chunk(kind, payload):
+            crc = zlib.crc32(kind + payload) & 0xffffffff
+            return len(payload).to_bytes(4, "big") + kind + payload + crc.to_bytes(4, "big")
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        scanlines = (b"\\x00" + (b"\\x00" * (width * 3))) * height
+        return (immediate.PNG_SIGNATURE + chunk(b"IHDR", ihdr)
+                + chunk(b"IDAT", zlib.compress(scanlines, 9)) + chunk(b"IEND", b""))
+
     def _form(self, content="Conteúdo aprovado para publicação imediata."):
         return {
             "approval_id": self.approval,
@@ -104,14 +115,18 @@ class ImmediatePublishApiTests(unittest.TestCase):
             "envelope_signature": self._signature(content),
         }
 
-    def test_png_requires_real_signature_and_exact_1080_by_1350_ihdr(self):
-        valid = immediate.PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR" + (1080).to_bytes(4, "big") + (1350).to_bytes(4, "big")
+    def test_png_requires_valid_chunks_crc_raster_and_exact_1080_by_1350(self):
+        valid = self._png()
         self.assertEqual(immediate._png_dimensions(valid), (1080, 1350))
         with self.assertRaises(ValueError):
             immediate._png_dimensions(b"not-a-png")
-        wrong_size = immediate.PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR" + (800).to_bytes(4, "big") + (600).to_bytes(4, "big")
         with self.assertRaises(ValueError):
-            immediate._png_dimensions(wrong_size)
+            immediate._png_dimensions(self._png(800, 600))
+        corrupt_crc = bytearray(valid)
+        corrupt_crc[29] ^= 0x01
+        with self.assertRaises(ValueError):
+            immediate._png_dimensions(bytes(corrupt_crc))
+
 
     def test_cross_tenant_or_wrong_connection_denial_never_calls_provider(self):
         self.rows.extend([(False, None, "failed", None, False)])
