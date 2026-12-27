@@ -2,9 +2,14 @@
 import base64, hashlib, json, os, urllib.parse, urllib.request, uuid
 from flask import Blueprint, jsonify, request
 import identity_core
+from urllib.request import HTTPRedirectHandler, build_opener
 
 IMAGE_ENDPOINT="https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
 SCENARIOS=("minimal executive office with warm daylight","modern logistics distribution center with clean architectural lines","abstract premium graphite and silver geometric workspace","minimal professional desk with neutral materials","modern urban business district with soft natural light")
+
+class _NoRedirect(HTTPRedirectHandler):
+ def redirect_request(self, req, fp, code, msg, headers, newurl):
+  return None
 
 def create_visual_kit_blueprint(get_db_connection):
  bp=Blueprint("visual_kit",__name__)
@@ -34,9 +39,9 @@ def create_visual_kit_blueprint(get_db_connection):
      conn.commit()
     if not debit or not debit[0] or debit[2]!="debited":
      return jsonify({"status":"erro","mensagem":"Créditos SSV insuficientes para concluir o kit.","generated":outputs,"required_credits":count,"charged_credits":len(outputs)}),402
-    payload={"instances":[{"prompt":"Create a photorealistic 4:5 vertical background image for a professional career and executive LinkedIn infographic. Scene: "+prompt+". Absolutely no text, letters, numbers, logos, brands, watermarks, signatures, UI, posters or signage. Leave calm negative space for local overlay composition. High-quality natural lighting, premium restrained palette, realistic materials."}],"parameters":{"sampleCount":1,"aspectRatio":"4:5","personGeneration":"dont_allow"}}
+    payload={"instances":[{"prompt":"Create a photorealistic 4:5 vertical background image for a professional career and executive LinkedIn infographic. Scene: "+prompt+". Absolutely no text, letters, numbers, logos, brands, watermarks, signatures, UI, posters or signage. Leave calm negative space for local overlay composition. High-quality natural lighting, premium restrained palette, realistic materials."}],"parameters":{"sampleCount":1,"aspectRatio":"3:4","personGeneration":"dont_allow"}}
     req=urllib.request.Request(IMAGE_ENDPOINT+"?key="+urllib.parse.quote(api_key),data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"},method="POST")
-    with urllib.request.urlopen(req,timeout=90) as res: response=json.loads(res.read(8*1024*1024).decode())
+    with build_opener(_NoRedirect()).open(req,timeout=90) as res: response=json.loads(res.read(8*1024*1024).decode())
     encoded=response["predictions"][0]["bytesBase64Encoded"]
     raw=base64.b64decode(encoded,validate=True)
     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw)>8*1024*1024:raise ValueError("invalid_image_output")
