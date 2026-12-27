@@ -111,6 +111,22 @@ def create_gmail_recruitment_blueprint(get_db_connection):
  def _headers_out(response):
   response.headers["Cache-Control"]="no-store"; response.headers["Pragma"]="no-cache"; response.headers["X-Content-Type-Options"]="nosniff"; return response
 
+ @bp.post("/api/v1/gmail/recruitment/consent")
+ def record_consent():
+  _raw,digest,tenant,error=_auth()
+  if error:return error
+  data=request.get_json(silent=True) if request.is_json else None
+  decision=data.get("decision") if isinstance(data,dict) and set(data)=={"decision"} else None
+  if decision not in {"granted","denied","revoked"}:return jsonify({"status":"erro","mensagem":"Decisão de consentimento inválida."}),400
+  try:
+   with get_db_connection() as conn:
+    with conn.cursor() as cur:
+     cur.execute("SELECT decision,policy_version,event_sequence,decided_at FROM public.kappa_record_gmail_recruitment_draft_consent_for_session(%s,%s,%s)",(digest,tenant,decision))
+     row=cur.fetchone()
+    conn.commit()
+   return jsonify({"status":"ok","decision":row[0],"policy_version":row[1],"event_sequence":row[2],"decided_at":row[3].isoformat(),"scope":"gmail.compose","draft_only":True}),200
+  except Exception:return jsonify({"status":"erro","mensagem":"Não foi possível registrar o consentimento Gmail."}),503
+
  @bp.post("/api/v1/gmail/recruitment/oauth/start")
  def oauth_start():
   _raw,digest,tenant,error=_auth()
@@ -121,9 +137,9 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    with get_db_connection() as conn:
     with conn.cursor() as cur: cur.execute("SELECT public.kappa_create_gmail_recruitment_oauth_state_for_session(%s,%s,%s,%s,%s)",(digest,tenant,hashlib.sha256(state.encode()).hexdigest(),_fernet().encrypt(verifier.encode()),STATE_TTL)); ok=cur.fetchone()[0]
     conn.commit()
-   if not ok:return jsonify({"status":"erro","mensagem":"Sessão ou vínculo de espaço de trabalho inválido."}),401
+   if not ok:return jsonify({"status":"erro","mensagem":"Conceda o consentimento específico para leitura de recrutamento e criação de rascunhos antes de conectar o Google."}),403
    params={"client_id":cid,"redirect_uri":redirect_uri,"response_type":"code","scope":" ".join(SCOPES),"access_type":"offline","prompt":"consent","include_granted_scopes":"false","state":state,"code_challenge":challenge,"code_challenge_method":"S256"}
-   response=redirect(GOOGLE_AUTH+"?"+urllib.parse.urlencode(params)); response.headers["Cache-Control"]="no-store"; return response
+   return jsonify({"status":"ok","authorization_url":GOOGLE_AUTH+"?"+urllib.parse.urlencode(params),"purpose":"gmail_recruitment_draft","scopes":SCOPES,"expires_in_seconds":STATE_TTL}),200
   except Exception:return jsonify({"status":"indisponivel","mensagem":"OAuth Gmail de recrutamento não está configurado."}),503
 
  @bp.get("/api/v1/gmail/recruitment/oauth/callback")
@@ -167,10 +183,11 @@ def create_gmail_recruitment_blueprint(get_db_connection):
     h=_headers(msg); sender=h.get("from",""); subject=h.get("subject","(sem assunto)")
     text=extract_message_text(msg); automated=_automated(sender,h); event=_event(subject+"\n"+text)
     items.append({"id":msg.get("id"),"thread_id":msg.get("threadId"),"subject":subject[:240],"sender":sender[:320],
-      "snippet":msg.get("snippet","")[:500],"body":sanitize_document_text(text).text[:12000],"reply_status":"NO_REPLY" if automated else "REPLYABLE",
-      "categories":["entrevista"] if event else ["recrutamento"],"interview_event":event})
-   return jsonify({"status":"ok","messages":items,"count":len(items),"max_results":20})
-  except Exception:return jsonify({"status":"indisponivel","mensagem":"Não foi possível consultar mensagens de recrutamento."}),503
+      "snippet":sanitize_document_text(msg.get("snippet","")).text[:500],"date":h.get("date"),
+      "internet_message_id":h.get("message-id"),"reply_status":"NO_REPLY" if automated else "REPLYABLE",
+      "triage":{"requires_human_review":True,"external_action_allowed":False,"categories":["entrevista"] if event else ["contato_recrutador"],"priority":"normal"},
+      "process_details":{"stage":"entrevista" if event else "contato_inicial","event_date":event.get("date") if event else None,"event_time":event.get("time") if event else None,"summary":sanitize_document_text(text).text[:1200],"company":None,"role":None,"response_deadline":None,"location":None,"link":None,"vacancy_description":None},"reply_draft":None})
+    return jsonify({"status":"ok","mode":"gmail_readonly_recruitment_triage","provider":"google_gmail","external_action_allowed":False,"server_persisted_message_content":False,"messages":items,"count":len(items),"max_results":20})
 
  @bp.post("/api/v1/gmail/create-reply-draft")
  def create_reply_draft():
