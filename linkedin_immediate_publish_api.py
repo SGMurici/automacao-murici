@@ -23,7 +23,7 @@ import identity_core
 from linkedin_envelope_hmac import EnvelopeHMACError, load_hmac_key
 
 
-MAX_PNG_BYTES = 700_000
+MAX_PNG_BYTES = 900_000
 LINKEDIN_API_BASE = "https://api.linkedin.com/rest"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
