@@ -276,7 +276,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                     with conn.cursor() as cur:
                         cur.execute(psql.SQL(
                             "SELECT {}.kappa_set_linkedin_immediate_publish_status(%s,%s,%s,'publishing',NULL)"
-                        ).format(schema), (publication_id, tenant_id, _uuid_from_hash_context(token_hash, tenant_id)))
+                        ).format(schema), (token_hash, tenant_id, publication_id))
                         transitioned = cur.fetchone()[0]
                     conn.commit()
                 if not transitioned:
@@ -320,7 +320,7 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
                 with conn.cursor() as cur:
                     cur.execute(psql.SQL(
                         "SELECT {}.kappa_finish_linkedin_immediate_publish(%s,%s,%s,%s)"
-                    ).format(schema), (publication_id, tenant_id, _uuid_from_hash_context(token_hash, tenant_id), post_urn))
+                    ).format(schema), (token_hash, tenant_id, publication_id, post_urn))
                     saved = cur.fetchone()[0]
                 conn.commit()
             if not saved:
@@ -360,6 +360,6 @@ def _set_state(get_db_connection, schema, publication_id, tenant_id, token_hash,
         with conn.cursor() as cur:
             cur.execute(psql.SQL(
                 "SELECT {}.kappa_set_linkedin_immediate_publish_status(%s,%s,%s,%s,%s)"
-            ).format(schema), (publication_id, tenant_id, _uuid_from_hash_context(token_hash, tenant_id), state, error_code))
+            ).format(schema), (token_hash, tenant_id, publication_id, state, error_code))
             cur.fetchone()
         conn.commit()
