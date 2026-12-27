@@ -6,6 +6,7 @@ on:
       - fix/linkedin-api-oauth-runtime-membership-2026-12-09
       - integration/linkedin-publisher-pr65-66-68-2026-12-13
       - feat/linkedin-immediate-publish-pr96
+      - feat/gmail-visual-kit-pr97
   pull_request:
     branches:
       - main
