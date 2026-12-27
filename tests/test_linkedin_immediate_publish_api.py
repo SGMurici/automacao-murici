@@ -1,6 +1,5 @@
 import base64
 import hashlib
-import hmac
 import io
 import json
 import os
@@ -14,6 +13,7 @@ from cryptography.fernet import Fernet
 from flask import Flask
 
 import linkedin_immediate_publish_api as immediate
+from linkedin_envelope_hmac import sign_immediate_publication_envelope
 
 
 class FakeCursor:
@@ -89,12 +89,9 @@ class ImmediatePublishApiTests(unittest.TestCase):
             self.tenant, self.client_post, self.approval,
             self.connection, content, media_sha256,
         )
-        digest = hmac.new(
-            base64.urlsafe_b64decode(self.key + "=" * (-len(self.key) % 4)),
-            json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        return "v2:" + digest
+        return sign_immediate_publication_envelope(
+            envelope, base64.urlsafe_b64decode(self.key + "=" * (-len(self.key) % 4))
+        )
 
     def _png(self, width=1080, height=1350):
         def chunk(kind, payload):
