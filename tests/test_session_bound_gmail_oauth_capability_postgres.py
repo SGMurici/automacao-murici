@@ -281,13 +281,22 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
             cls.conn.execute(source, prepare=False)
 
-        cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login_" + uuid.uuid4().hex[:10]
+        cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login"
         cls.gmail_runtime_password = "kappa-test-gmail-runtime-only"
         if _ensure_role(
             cls.conn, cls.gmail_runtime_role,
-            "LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD " + sql.Literal(cls.gmail_runtime_password).as_string(cls.conn),
+            "LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
         ):
             cls.created_roles.append(cls.gmail_runtime_role)
+        cls.conn.execute(
+            sql.SQL(
+                "ALTER ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
+                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
+            ).format(
+                sql.Identifier(cls.gmail_runtime_role),
+                sql.Literal(cls.gmail_runtime_password),
+            )
+        )
         cls.conn.execute(
             sql.SQL(
                 "GRANT kappa_event_gmail_integrations_executor TO {} "
