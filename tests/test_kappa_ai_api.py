@@ -59,7 +59,7 @@ class KappaGeminiApiPolicyTests(unittest.TestCase):
         def fake_gemini(_key, _model, prompt, schema=None):
             captured["prompt"] = prompt
             return generated
-        with patch.object(kappa_ai_api, "_auth_context", return_value=("hash", "00000000-0000-0000-0000-000000000001", None)), \\
+        with patch.object(kappa_ai_api, "_auth_context", return_value=("hash", "00000000-0000-0000-0000-000000000001", None)), \
              patch.object(kappa_ai_api, "_gemini_json", side_effect=fake_gemini):
             response = app.test_client().post(
                 "/api/v1/ai/editorial-plan",
@@ -78,7 +78,7 @@ class KappaGeminiApiPolicyTests(unittest.TestCase):
         from flask import Flask
         app = Flask(__name__)
         app.register_blueprint(kappa_ai_api.create_kappa_ai_blueprint(lambda: None))
-        with patch.object(kappa_ai_api, "_auth_context", return_value=("hash", "00000000-0000-0000-0000-000000000001", None)), \\
+        with patch.object(kappa_ai_api, "_auth_context", return_value=("hash", "00000000-0000-0000-0000-000000000001", None)), \
              patch.object(kappa_ai_api, "_gemini_json") as provider:
             response = app.test_client().post(
                 "/api/v1/ai/editorial-plan",
