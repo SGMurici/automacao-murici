@@ -75,8 +75,8 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
                 return (b"encrypted-verifier",) if self.calls == 1 else (True,)
 
         class FakeConnection:
-            def __init__(self):
-                self.cur = FakeCursor()
+            def __init__(self, cursor):
+                self.cur = cursor
             def __enter__(self):
                 return self
             def __exit__(self, *args):
@@ -86,7 +86,8 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
             def commit(self):
                 return None
 
-        self.db_factory.side_effect = lambda: FakeConnection()
+        shared_cursor = FakeCursor()
+        self.db_factory.side_effect = lambda: FakeConnection(shared_cursor)
         fernet_factory.return_value = FakeFernet()
         post_form.return_value = {
             "access_token": "opaque-access",
