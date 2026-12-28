@@ -297,6 +297,40 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                 sql.Literal(cls.gmail_runtime_password),
             )
         )
+        # The shared disposable database may already contain this canonical role.
+        # Reset its memberships so this test validates one exact capability contract.
+        granted_roles = cls.conn.execute(
+            """
+            SELECT granted.rolname
+              FROM pg_catalog.pg_auth_members membership
+              JOIN pg_catalog.pg_roles granted ON granted.oid=membership.roleid
+              JOIN pg_catalog.pg_roles member ON member.oid=membership.member
+             WHERE member.rolname=%s
+            """,
+            (cls.gmail_runtime_role,),
+        ).fetchall()
+        for (granted_role,) in granted_roles:
+            cls.conn.execute(
+                sql.SQL("REVOKE {} FROM {}").format(
+                    sql.Identifier(granted_role), sql.Identifier(cls.gmail_runtime_role)
+                )
+            )
+        runtime_members = cls.conn.execute(
+            """
+            SELECT member.rolname
+              FROM pg_catalog.pg_auth_members membership
+              JOIN pg_catalog.pg_roles granted ON granted.oid=membership.roleid
+              JOIN pg_catalog.pg_roles member ON member.oid=membership.member
+             WHERE granted.rolname=%s
+            """,
+            (cls.gmail_runtime_role,),
+        ).fetchall()
+        for (member_role,) in runtime_members:
+            cls.conn.execute(
+                sql.SQL("REVOKE {} FROM {}").format(
+                    sql.Identifier(cls.gmail_runtime_role), sql.Identifier(member_role)
+                )
+            )
         cls.conn.execute(
             sql.SQL(
                 "GRANT kappa_event_gmail_integrations_executor TO {} "
