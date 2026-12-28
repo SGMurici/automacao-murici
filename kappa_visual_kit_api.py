@@ -2,6 +2,8 @@
 import base64, hashlib, json, os, urllib.parse, urllib.request, uuid
 from flask import Blueprint, jsonify, request
 import identity_core
+from decimal import Decimal
+from kappa_telemetry_api import record_cost_event
 from urllib.request import HTTPRedirectHandler, build_opener
 
 IMAGE_ENDPOINT="https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
@@ -46,6 +48,10 @@ def create_visual_kit_blueprint(get_db_connection):
     raw=base64.b64decode(encoded,validate=True)
     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw)>8*1024*1024:raise ValueError("invalid_image_output")
     outputs.append({"index":index,"scenario":prompt,"mime_type":"image/png","image_base64":encoded,"credit_request_id":str(credit_id)})
+    try:
+     record_cost_event(get_db_connection,tenant,digest,"visual_kit",0,0,1,Decimal(os.environ.get("KAPPA_IMAGEN_COST_PER_IMAGE_BRL","0")))
+    except Exception:
+     pass
    except Exception:
     try:
      with get_db_connection() as conn:
