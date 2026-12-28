@@ -35,6 +35,7 @@ from kappa_sync_api import create_kappa_sync_api_blueprint
 from linkedin_immediate_publish_api import create_linkedin_immediate_publish_blueprint
 from gmail_recruitment_api import create_gmail_recruitment_blueprint
 from kappa_visual_kit_api import create_visual_kit_blueprint
+from kappa_telemetry_api import create_cost_telemetry_blueprint
 
 
 DEPLOYMENT_PROFILE = os.environ.get("KAPPA_DEPLOYMENT_PROFILE", "full").strip().lower()
@@ -1114,6 +1115,7 @@ if DEPLOYMENT_PROFILE == "full":
     app.register_blueprint(create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_response))
     app.register_blueprint(create_gmail_recruitment_blueprint(get_db_connection))
     app.register_blueprint(create_visual_kit_blueprint(get_db_connection))
+    app.register_blueprint(create_cost_telemetry_blueprint(get_db_connection))
 
 if DEPLOYMENT_PROFILE == "full":
     app.register_blueprint(create_admob_ssv_blueprint(get_db_connection, safe_error_response))
