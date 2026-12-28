@@ -44,6 +44,21 @@ def _uuid(value):
     except (ValueError, TypeError, AttributeError):
         return None
 
+def _approval_envelope(tenant_id, client_post_id, approval_id, connection_id,
+                       content, media_sha256):
+    return {
+        "schema_version": 2,
+        "mode": "immediate",
+        "tenant_id": tenant_id,
+        "client_post_id": client_post_id,
+        "approval_id": approval_id,
+        "connection_id": connection_id,
+        "content": content,
+        "visibility": "PUBLIC",
+        "media_sha256": media_sha256,
+    }
+
+
 
 def _png_dimensions(data):
     if not isinstance(data, bytes) or len(data) < 45 or len(data) > MAX_PNG_BYTES:
@@ -189,20 +204,6 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
         except ValueError:
             return None, None, (jsonify({"status": "erro", "mensagem": "Sessão inválida."}), 401)
         return token, (tenant, token_hash), None
-
-    def _approval_envelope(tenant_id, client_post_id, approval_id, connection_id,
-                           content, media_sha256):
-        return {
-            "schema_version": 2,
-            "mode": "immediate",
-            "tenant_id": tenant_id,
-            "client_post_id": client_post_id,
-            "approval_id": approval_id,
-            "connection_id": connection_id,
-            "content": content,
-            "visibility": "PUBLIC",
-            "media_sha256": media_sha256,
-        }
 
     @bp.post("/api/v1/linkedin/immediate-approvals")
     def create_immediate_approval():
