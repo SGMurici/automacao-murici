@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch, Mock
 from flask import Flask
+from urllib.parse import urlsplit, parse_qs
 
 import gmail_recruitment_api as gmail
 
@@ -39,7 +40,7 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
     @patch.object(gmail, "_google_config", return_value=("client-id", "client-secret", "https://api.example.test/callback"))
     @patch.object(gmail, "_fernet")
     @patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None))
-    def test_oauth_start_marks_android_state_without_changing_api_default(self, auth, fernet_factory, config):
+    def test_oauth_start_marks_android_state_for_deep_link_callback(self, auth, fernet_factory, config):
         class FakeFernet:
             def encrypt(self, value):
                 return b"encrypted-verifier"
@@ -64,8 +65,8 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
         fernet_factory.return_value = FakeFernet()
         response = self.client.post("/api/v1/gmail/recruitment/oauth/start", json={"client": "android"})
         self.assertEqual(response.status_code, 200)
-        authorization = __import__("urllib.parse").parse.urlsplit(response.json["authorization_url"])
-        state = __import__("urllib.parse").parse.parse_qs(authorization.query)["state"][0]
+        authorization = urlsplit(response.json["authorization_url"])
+        state = parse_qs(authorization.query)["state"][0]
         self.assertTrue(state.startswith("m1_"))
         self.assertEqual(authorization.scheme, "https")
         self.assertEqual(authorization.netloc, "accounts.google.com")
