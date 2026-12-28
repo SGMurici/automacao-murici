@@ -5,6 +5,7 @@ on:
     branches:
       - fix/linkedin-api-oauth-runtime-membership-2026-12-09
       - integration/linkedin-publisher-pr65-66-68-2026-12-13
+      - feat/gmail-visual-kit-pr97
   pull_request:
     branches:
       - main
@@ -23,7 +24,7 @@ permissions:
 concurrency:
   # PR updates are the authoritative validation for proposed feature branches.
   # Cancel obsolete runs for the same PR so only the latest HEAD is validated.
-  group: backend-tests-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  group: backend-tests-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
