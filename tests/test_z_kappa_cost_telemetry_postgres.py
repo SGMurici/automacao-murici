@@ -50,7 +50,7 @@ class CostTelemetryPostgresContractTests(unittest.TestCase):
         resolver = sql.SQL(f"""
             CREATE FUNCTION {{}}.kappa_resolve_session_tenant_context(text,uuid,boolean)
             RETURNS TABLE(user_id uuid,tenant_id uuid)
-            LANGUAGE SQL AS $ SELECT '{cls.user_id}'::uuid,'{cls.tenant_id}'::uuid $
+            LANGUAGE SQL AS $func$ SELECT '{cls.user_id}'::uuid,'{cls.tenant_id}'::uuid $func$
         """).format(sql.Identifier(cls.schema))
         cls.conn.execute(resolver)
         cls.conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO kappa_oauth_capability_owner,kappa_api_oauth_executor").format(sql.Identifier(cls.schema)))
