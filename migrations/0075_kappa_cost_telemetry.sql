@@ -37,7 +37,7 @@ BEGIN
        OR p_output_tokens IS NULL OR p_output_tokens < 0
        OR p_credits IS NULL OR p_credits < 0
        OR p_estimated_cost_brl IS NULL OR p_estimated_cost_brl < 0
-       OR NOT pg_catalog.isfinite(p_estimated_cost_brl) THEN
+       OR p_estimated_cost_brl::text IN ('NaN','Infinity','-Infinity') THEN
         RAISE EXCEPTION 'Invalid AI telemetry event';
     END IF;
     SELECT resolved.user_id INTO v_user_id
