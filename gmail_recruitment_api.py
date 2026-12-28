@@ -170,42 +170,6 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    return jsonify({"status":"ok","authorization_url":GOOGLE_AUTH+"?"+urllib.parse.urlencode(params),"purpose":"gmail_recruitment_draft","scopes":SCOPES,"expires_in_seconds":STATE_TTL}),200
   except Exception:return jsonify({"status":"indisponivel","mensagem":"OAuth Gmail de recrutamento não está configurado."}),503
 
- @bp.get("/api/v1/gmail/recruitment/oauth/callback")
- def oauth_callback():
-  state=request.args.get("state",""); code=request.args.get("code","")
-  if not re.fullmatch(r"[A-Za-z0-9_-]{40,128}",state) or not code or len(code)>4096:return jsonify({"status":"erro","mensagem":"Retorno OAuth inválido."}),400
-  try:
-   cid,secret,redirect_uri=_google_config(); state_hash=hashlib.sha256(state.encode()).hexdigest()
-   with get_db_connection() as conn:
-    with conn.cursor() as cur: cur.execute("SELECT pkce_verifier_ciphertext FROM public.kappa_read_gmail_recruitment_pkce_for_callback(%s)",(state_hash,)); row=cur.fetchone()
-   if not row:return jsonify({"status":"erro","mensagem":"Estado OAuth expirado ou já utilizado."}),403
-   verifier=_fernet().decrypt(bytes(row[0])).decode()
-   data=_post_form(TOKEN_URL,{"code":code,"client_id":cid,"client_secret":secret,"redirect_uri":redirect_uri,"grant_type":"authorization_code","code_verifier":verifier})
-   access=data.get("access_token"); refresh=data.get("refresh_token"); expires=data.get("expires_in"); scopes=data.get("scope","").split()
-   if not isinstance(access,str) or not access or not isinstance(refresh,str) or not refresh or not isinstance(expires,int) or not 60<=expires<=86400 or sorted(scopes)!=SCOPES:
-    _revoke_google_token(access)
-    _revoke_google_token(refresh)
-    return jsonify({"status":"erro","mensagem":"Google não concedeu exatamente os escopos necessários; conexão não salva."}),400
-   profile=_google("GET",GMAIL_BASE+"/profile",access)
-   account=profile.get("emailAddress")
-   if not isinstance(account,str) or "@" not in account:
-    _revoke_google_token(access)
-    _revoke_google_token(refresh)
-    return jsonify({"status":"erro","mensagem":"Perfil Gmail inválido."}),502
-   connection_id=uuid.uuid4()
-   with get_db_connection() as conn:
-    with conn.cursor() as cur: cur.execute("SELECT public.kappa_complete_gmail_recruitment_oauth_for_state(%s,%s,%s,%s,%s,%s,%s)",(state_hash,connection_id,account,SCOPES,_fernet().encrypt(access.encode()),_fernet().encrypt(refresh.encode()),datetime.now(timezone.utc)+timedelta(seconds=expires))); ok=cur.fetchone()[0]
-    conn.commit()
-   if not ok:
-    _revoke_google_token(access)
-    _revoke_google_token(refresh)
-    return jsonify({"status":"erro","mensagem":"Consentimento revogado ou vínculo indisponível; tokens Google descartados."}),403
-   return jsonify({"status":"ok","connection_id":str(connection_id),"account":account,"scopes":SCOPES,"draft_only":True}),200
-  except Exception:
-   _revoke_google_token(locals().get("access"))
-   _revoke_google_token(locals().get("refresh"))
-   return jsonify({"status":"indisponivel","mensagem":"Não foi possível concluir a conexão Gmail. Verifique o estado antes de repetir."}),503
-
  def _is_mobile_oauth_state(state):
   return isinstance(state,str) and re.fullmatch(r"m1_[A-Za-z0-9_-]{40,128}",state) is not None
 
