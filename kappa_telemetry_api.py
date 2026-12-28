@@ -81,7 +81,7 @@ def create_cost_telemetry_blueprint(get_db_connection):
                     )
                     rows = cur.fetchall()
                     cur.execute(
-                        """SELECT COALESCE(b.balance,0)
+                        """SELECT COALESCE(b.balance,0),COALESCE((SELECT sum(l.credits) FROM public.kappa_ai_credit_ledger l WHERE l.tenant_id=s.tenant_id AND l.user_id=s.user_id AND l.entry_type='reward_credit'),0)
                            FROM public.kappa_resolve_session_tenant_context(%s,%s,false) s
                            LEFT JOIN public.kappa_ai_credit_balances b
                              ON b.tenant_id=s.tenant_id AND b.user_id=s.user_id""",
