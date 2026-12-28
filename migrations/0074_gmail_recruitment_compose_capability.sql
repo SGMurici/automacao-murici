@@ -1,6 +1,6 @@
 -- PR #97: separate least-privilege Gmail recruitment connection with read + draft scopes.
 -- Existing gmail_read integrations and event worker remain unchanged.
-DO $kappa$
+DO $bootstrap$
 DECLARE is_superuser boolean;
 BEGIN
   SELECT rolsuper INTO is_superuser FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
@@ -9,9 +9,9 @@ BEGIN
     EXECUTE 'GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner';
   END IF;
 END;
-$kappa$;
+$bootstrap$;
 
-DO $$
+DO $prerequisites$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_oauth_capability_owner' AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolinherit AND NOT rolbypassrls)
  OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_api_oauth_executor' AND NOT rolsuper AND NOT rolcanlogin AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolinherit AND NOT rolbypassrls)
@@ -19,7 +19,7 @@ BEGIN
  IF pg_catalog.to_regprocedure('public.kappa_resolve_session_tenant_context(text,uuid,boolean)') IS NULL
  THEN RAISE EXCEPTION 'Session tenant resolver prerequisite missing'; END IF;
 END;
-$$;
+$prerequisites$;
 
 CREATE TABLE public.kappa_gmail_recruitment_oauth_states (
  state_hash char(64) PRIMARY KEY,
@@ -121,7 +121,7 @@ $record$;
 
 CREATE OR REPLACE FUNCTION public.kappa_create_gmail_recruitment_oauth_state_for_session(
  p_session_hash text,p_tenant uuid,p_state_hash text,p_verifier_ciphertext bytea,p_ttl integer
-) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $state$
 DECLARE v_user uuid; v_tenant uuid;
 BEGIN
  IF p_state_hash IS NULL OR p_state_hash !~ '^[0-9a-f]{64}$' OR p_verifier_ciphertext IS NULL
@@ -135,21 +135,21 @@ BEGIN
  INSERT INTO public.kappa_gmail_recruitment_oauth_states(state_hash,user_id,tenant_id,pkce_verifier_ciphertext,expires_at)
  VALUES(p_state_hash,v_user,v_tenant,p_verifier_ciphertext,pg_catalog.now()+p_ttl*INTERVAL '1 second');
  RETURN true;
-END; $$;
+END; $state$;
 
 CREATE OR REPLACE FUNCTION public.kappa_read_gmail_recruitment_pkce_for_callback(p_state_hash text)
 RETURNS TABLE(pkce_verifier_ciphertext bytea)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $pkce$
 BEGIN
  IF p_state_hash IS NULL OR p_state_hash !~ '^[0-9a-f]{64}$' THEN RETURN; END IF;
  RETURN QUERY SELECT s.pkce_verifier_ciphertext FROM public.kappa_gmail_recruitment_oauth_states s
  WHERE s.state_hash=p_state_hash::char(64) AND s.consumed_at IS NULL AND s.expires_at>pg_catalog.now();
-END; $$;
+END; $pkce$;
 
 CREATE OR REPLACE FUNCTION public.kappa_complete_gmail_recruitment_oauth_for_state(
  p_state_hash text,p_connection_id uuid,p_google_account text,p_scopes text[],
  p_access_ciphertext bytea,p_refresh_ciphertext bytea,p_expires timestamptz
-) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $completion$
 DECLARE v_user uuid; v_tenant uuid; v_consent boolean;
 BEGIN
  IF p_state_hash IS NULL OR p_state_hash !~ '^[0-9a-f]{64}$' OR p_connection_id IS NULL
@@ -180,11 +180,11 @@ BEGIN
  refresh_token_ciphertext=EXCLUDED.refresh_token_ciphertext,
  token_expires_at=EXCLUDED.token_expires_at,status='active',revoked_at=NULL,updated_at=pg_catalog.now();
  RETURN true;
-END; $$;
+END; $completion$;
 
 CREATE OR REPLACE FUNCTION public.kappa_read_gmail_recruitment_token_for_session(p_session_hash text,p_tenant uuid)
 RETURNS TABLE(connection_id uuid,google_account text,access_token_ciphertext bytea,refresh_token_ciphertext bytea,token_expires_at timestamptz)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $token$
 DECLARE v_user uuid; v_tenant uuid;
 BEGIN
  SELECT user_id,tenant_id INTO v_user,v_tenant FROM public.kappa_resolve_session_tenant_context(p_session_hash,p_tenant,false);
@@ -192,11 +192,11 @@ BEGIN
  RETURN QUERY SELECT c.id,c.google_account,c.access_token_ciphertext,c.refresh_token_ciphertext,c.token_expires_at
  FROM public.kappa_gmail_recruitment_connections c WHERE c.user_id=v_user AND c.tenant_id=v_tenant
  AND c.status='active' AND c.granted_scopes=ARRAY['https://www.googleapis.com/auth/gmail.compose','https://www.googleapis.com/auth/gmail.readonly']::text[];
-END; $$;
+END; $token$;
 
 CREATE OR REPLACE FUNCTION public.kappa_update_gmail_recruitment_tokens_for_session(
  p_session_hash text,p_tenant uuid,p_access_ciphertext bytea,p_refresh_ciphertext bytea,p_expires timestamptz
-) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $refresh$
 DECLARE v_user uuid; v_tenant uuid; v_count integer;
 BEGIN
  SELECT user_id,tenant_id INTO v_user,v_tenant FROM public.kappa_resolve_session_tenant_context(p_session_hash,p_tenant,false);
@@ -205,7 +205,7 @@ BEGIN
  refresh_token_ciphertext=COALESCE(p_refresh_ciphertext,refresh_token_ciphertext),token_expires_at=p_expires,updated_at=pg_catalog.now()
  WHERE user_id=v_user AND tenant_id=v_tenant AND status='active';
  GET DIAGNOSTICS v_count=ROW_COUNT; RETURN v_count=1;
-END; $$;
+END; $refresh$;
 
 REVOKE ALL ON FUNCTION public.kappa_gmail_recruitment_draft_consent_is_granted(uuid,uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.kappa_record_gmail_recruitment_draft_consent_for_session(text,uuid,text) FROM PUBLIC;
@@ -221,7 +221,7 @@ GRANT EXECUTE ON FUNCTION public.kappa_complete_gmail_recruitment_oauth_for_stat
 GRANT EXECUTE ON FUNCTION public.kappa_read_gmail_recruitment_token_for_session(text,uuid) TO kappa_api_oauth_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_update_gmail_recruitment_tokens_for_session(text,uuid,bytea,bytea,timestamptz) TO kappa_api_oauth_executor;
 
-DO $$
+DO $ownership$
 DECLARE is_superuser boolean; item text;
 BEGIN
  SELECT rolsuper INTO is_superuser FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER;
@@ -238,12 +238,12 @@ BEGIN
   EXECUTE 'REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner';
   EXECUTE pg_catalog.format('REVOKE kappa_oauth_capability_owner FROM %I',CURRENT_USER);
  END IF;
-END; $$;
+END; $ownership$;
 
 -- Runtime gets function execution only; no direct access to either token table.
-DO $$
+DO $acl$
 BEGIN
  IF pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.kappa_gmail_recruitment_connections','SELECT')
  OR pg_catalog.has_table_privilege('kappa_api_oauth_executor','public.kappa_gmail_recruitment_oauth_states','SELECT')
  THEN RAISE EXCEPTION 'Gmail runtime must not have direct token/state table access'; END IF;
-END; $$;
+END; $acl$;
