@@ -14,7 +14,7 @@ class CostTelemetryUnitTests(unittest.TestCase):
             "a" * 64, "paid_extraction", 120, 35, 0, Decimal("0.0042")
         )
         args = cursor.execute.call_args.args
-        self.assertIn("kappa_ai_cost_events", args[0])
+        self.assertIn("kappa_record_ai_cost_event_for_session", args[0])
         self.assertEqual(args[1][2:6], ("paid_extraction", 120, 35, 0))
         self.assertEqual(args[1][6], Decimal("0.0042"))
         connection.__enter__.return_value.commit.assert_called_once()
