@@ -102,11 +102,12 @@ def sanitize_document_text(value):
     replace_pattern("street_address", _STREET_LINE, "[ENDERECO_REMOVIDO]")
     replace_pattern("third_party", _THIRD_PARTY_LINE, "[TERCEIRO_REMOVIDO]")
     replace_pattern("full_name", _NAME_LINE, "[NOME_REMOVIDO]")
-    replace_pattern("rg_inline", _RG_INLINE, "[DOCUMENTO_REMOVIDO]")
-    replace_pattern("work_id_inline", _WORK_ID_INLINE, "[DOCUMENTO_REMOVIDO]")
     replace_pattern("cpf_labelled", _CPF_LABELLED, "[CPF_REMOVIDO]")
     replace_pattern("rg", _RG_LABELLED, "[DOCUMENTO_REMOVIDO]")
     replace_pattern("work_card", _WORK_CARD_LABELLED, "[DOCUMENTO_REMOVIDO]")
+    # Inline fallbacks run after complete labelled-line removal to preserve CTPS series and suffixes.
+    replace_pattern("rg_inline", _RG_INLINE, "[DOCUMENTO_REMOVIDO]")
+    replace_pattern("work_id_inline", _WORK_ID_INLINE, "[DOCUMENTO_REMOVIDO]")
     replace_pattern("phone_labelled", _PHONE_LABELLED_LINE, "[TELEFONE_REMOVIDO]")
 
     replace_pattern("email", _EMAIL, "[EMAIL_REMOVIDO]")
