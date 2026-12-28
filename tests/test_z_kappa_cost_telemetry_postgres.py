@@ -78,23 +78,40 @@ class CostTelemetryPostgresContractTests(unittest.TestCase):
             cls.conn.close()
             cls.admin.close()
 
-    def test_session_capability_returns_balance_and_validated_ssv_total(self):
+    def test_session_capabilities_are_tenant_scoped(self):
         self.conn.execute("SET ROLE kappa_api_oauth_executor")
         try:
-            row = self.conn.execute(
+            self.conn.execute(
+                sql.SQL("SELECT {}.kappa_record_ai_cost_event_for_session(%s,%s,%s,%s,%s,%s,%s)").format(sql.Identifier(self.schema)),
+                ("a" * 64, self.tenant_id, "paid_extraction", 123, 45, 0, 0.005),
+            )
+            summary = self.conn.execute(
+                sql.SQL("SELECT * FROM {}.kappa_get_ai_cost_summary_for_session(%s,%s)").format(sql.Identifier(self.schema)),
+                ("a" * 64, self.tenant_id),
+            ).fetchone()
+            self.assertEqual(summary[:4], ("paid_extraction", 123, 45, 0))
+            self.assertEqual(summary[5], 1)
+            credits = self.conn.execute(
                 sql.SQL("SELECT * FROM {}.kappa_get_ai_cost_credit_summary_for_session(%s,%s)").format(sql.Identifier(self.schema)),
                 ("a" * 64, self.tenant_id),
             ).fetchone()
-            self.assertEqual(row, (7, 7))
+            self.assertEqual(credits, (7, 7))
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.conn.execute(sql.SQL("SELECT * FROM {}.kappa_ai_cost_events").format(sql.Identifier(self.schema)))
         finally:
             self.conn.execute("RESET ROLE")
 
     def test_publisher_worker_has_no_telemetry_read_access(self):
-        allowed = self.conn.execute(
+        worker_allowed = self.conn.execute(
             "SELECT pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor', %s, 'SELECT')",
             (f'"{self.schema}".kappa_ai_cost_events',),
         ).fetchone()[0]
-        self.assertFalse(allowed)
+        api_allowed = self.conn.execute(
+            "SELECT pg_catalog.has_table_privilege('kappa_api_oauth_executor', %s, 'SELECT')",
+            (f'"{self.schema}".kappa_ai_cost_events',),
+        ).fetchone()[0]
+        self.assertFalse(worker_allowed)
+        self.assertFalse(api_allowed)
 
     def test_telemetry_table_rejects_negative_counters(self):
         with self.assertRaises(psycopg.errors.CheckViolation):
