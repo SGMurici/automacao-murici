@@ -1,3 +1,15 @@
+def _ensure_role(conn, name, attributes):
+    exists = conn.execute(
+        "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s", (name,)
+    ).fetchone()
+    if exists:
+        return False
+    conn.execute(
+        sql.SQL("CREATE ROLE {} " + attributes).format(sql.Identifier(name))
+    )
+    return True
+
+
 """Empty-schema PostgreSQL bootstrap tests for the LinkedIn publisher profile.
 
 Set TEST_DATABASE_URL and KAPPA_LINKEDIN_CLEAN_BOOTSTRAP=1 to enable.
@@ -41,14 +53,15 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
         cls.manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         cls.schema_name = "linkedin_profile_" + uuid.uuid4().hex
         cls.admin = psycopg.connect(DATABASE_URL, autocommit=True)
-
+        cls.created_roles = []
         for role in ROLE_NAMES:
-            cls.admin.execute(
-                sql.SQL(
-                    "CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB "
-                    "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
-                ).format(sql.Identifier(role))
-            )
+            if _ensure_role(cls.admin, role, "NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"):
+                cls.created_roles.append(role)
+        for role in (API_RUNTIME_LOGIN, OTP_RUNTIME_LOGIN):
+            if not cls.admin.execute(
+                "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s", (role,)
+            ).fetchone():
+                cls.created_roles.append(role)
         runtime_login_source = (
             ROOT / "ops" / "homologation" /
             "provision_linkedin_publisher_runtime_logins.sql"
@@ -154,13 +167,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                     sql.Identifier(cls.schema_name)
                 )
             )
-            cls.admin.execute(
-                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(API_RUNTIME_LOGIN))
-            )
-            cls.admin.execute(
-                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(OTP_RUNTIME_LOGIN))
-            )
-            for role in reversed(ROLE_NAMES):
+            for role in reversed(cls.created_roles):
                 cls.admin.execute(
                     sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role))
                 )
