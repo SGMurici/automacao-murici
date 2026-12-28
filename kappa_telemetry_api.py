@@ -1,4 +1,4 @@
-"""Tenant/session-bound aggregate cost telemetry. Stores no PII or prompt/document content."""
+"""Tenant/session-bound aggregate cost telemetry. No PII or prompt/document content."""
 import os
 import uuid
 from decimal import Decimal, InvalidOperation
@@ -22,8 +22,8 @@ def record_cost_event(get_db_connection, tenant_id, session_hash, operation,
                       input_tokens=0, output_tokens=0, credits=0, estimated_cost_brl=Decimal("0")):
     if operation not in OPERATIONS:
         raise ValueError("invalid_telemetry_operation")
-    values = (input_tokens, output_tokens, credits)
-    if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in values):
+    if any(isinstance(v, bool) or not isinstance(v, int) or v < 0
+           for v in (input_tokens, output_tokens, credits)):
         raise ValueError("invalid_telemetry_counter")
     cost = Decimal(str(estimated_cost_brl))
     if not cost.is_finite() or cost < 0:
@@ -31,10 +31,8 @@ def record_cost_event(get_db_connection, tenant_id, session_hash, operation,
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """INSERT INTO public.kappa_ai_cost_events
-                   (tenant_id,session_hash,operation,input_tokens,output_tokens,credits,estimated_cost_brl)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                (tenant_id, session_hash, operation, input_tokens, output_tokens, credits, cost),
+                "SELECT public.kappa_record_ai_cost_event_for_session(%s,%s,%s,%s,%s,%s,%s)",
+                (session_hash, tenant_id, operation, input_tokens, output_tokens, credits, cost),
             )
         conn.commit()
 
@@ -71,17 +69,14 @@ def create_cost_telemetry_blueprint(get_db_connection):
                     if not identity or not identity[0]:
                         return jsonify({"status": "erro", "mensagem": "Sessão inválida ou tenant sem vínculo ativo."}), 401
                     cur.execute(
-                        """SELECT operation,COALESCE(sum(input_tokens),0),COALESCE(sum(output_tokens),0),
-                                  COALESCE(sum(credits),0),COALESCE(sum(estimated_cost_brl),0),
-                                  count(*)
-                           FROM public.kappa_ai_cost_events
-                           WHERE tenant_id=%s AND session_hash=%s
-                           GROUP BY operation ORDER BY operation""",
-                        (tenant_id, session_hash),
+                        "SELECT operation,input_tokens,output_tokens,credits,estimated_cost_brl,calls "
+                        "FROM public.kappa_get_ai_cost_summary_for_session(%s,%s)",
+                        (session_hash, tenant_id),
                     )
                     rows = cur.fetchall()
                     cur.execute(
-                        "SELECT balance,ssv_credits_validated FROM public.kappa_get_ai_cost_credit_summary_for_session(%s,%s)",
+                        "SELECT balance,ssv_credits_validated "
+                        "FROM public.kappa_get_ai_cost_credit_summary_for_session(%s,%s)",
                         (session_hash, tenant_id),
                     )
                     balance_row = cur.fetchone()
@@ -109,7 +104,7 @@ def create_cost_telemetry_blueprint(get_db_connection):
                 "paid_tokens": sum(x["input_tokens"] + x["output_tokens"] for x in operations if x["operation"] == "paid_extraction"),
                 "free_tokens": sum(x["input_tokens"] + x["output_tokens"] for x in operations if x["operation"] in {"free_editorial", "free_assistant"}),
                 "ssv_balance": int(balance_row[0]) if balance_row else 0,
-                "ssv_credits_validated": int(balance_row[1]) if balance_row and len(balance_row) > 1 else 0,
+                "ssv_credits_validated": int(balance_row[1]) if balance_row else 0,
                 "operations": operations,
                 "costs_are_estimates": True,
             }), 200
