@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   # PR updates are the authoritative validation for proposed feature branches.
-  # Keep push and pull_request runs separate; cancel obsolete runs only within one event and PR.
+  # Event-scoped groups prevent push validation from cancelling pull_request validation.
   group: backend-tests-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
