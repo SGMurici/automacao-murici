@@ -183,13 +183,7 @@ class LinkedInPublisherCleanBootstrapTests(unittest.TestCase):
                     sql.Identifier(cls.schema_name)
                 )
             )
-            cls.admin.execute(
-                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(API_RUNTIME_LOGIN))
-            )
-            cls.admin.execute(
-                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(OTP_RUNTIME_LOGIN))
-            )
-            for role in reversed(ROLE_NAMES):
+            for role in reversed(cls.created_roles):
                 cls.admin.execute(
                     sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role))
                 )
