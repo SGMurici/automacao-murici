@@ -1,3 +1,15 @@
+def _ensure_role(conn, name, attributes):
+    exists = conn.execute(
+        "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s", (name,)
+    ).fetchone()
+    if exists:
+        return False
+    conn.execute(
+        sql.SQL("CREATE ROLE {} " + attributes).format(sql.Identifier(name))
+    )
+    return True
+
+
 """Disposable PostgreSQL integration tests for LinkedIn session-bound OAuth SQL."""
 import hashlib
 import os
@@ -43,24 +55,19 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
         # unexpectedly blocks in CI; this is a disposable test database only.
         cls.conn.execute("SET statement_timeout = '20s'")
         cls.conn.execute("SET lock_timeout = '5s'")
-        cls.conn.execute(
-            f"CREATE ROLE {cls.owner} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            f"CREATE ROLE {cls.executor} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
+        cls.created_roles = []
+        cls.owner = "kappa_oauth_capability_owner"
+        cls.executor = "kappa_api_oauth_executor"
         cls.worker = "kappa_linkedin_publish_worker_executor"
-        cls.conn.execute(
-            f"CREATE ROLE {cls.worker} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
         cls.worker_login = "kappa_linkedin_publish_worker_runtime_login"
-        cls.conn.execute(
-            f"CREATE ROLE {cls.worker_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            "NOREPLICATION NOBYPASSRLS"
-        )
+        for role, attributes in (
+            (cls.owner, "NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"),
+            (cls.executor, "NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"),
+            (cls.worker, "NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"),
+            (cls.worker_login, "LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"),
+        ):
+            if _ensure_role(cls.conn, role, attributes):
+                cls.created_roles.append(role)
         cls.conn.execute(
             sql.SQL("GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE").format(
                 sql.Identifier(cls.worker), sql.Identifier(cls.worker_login)
