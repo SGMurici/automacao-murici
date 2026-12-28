@@ -46,12 +46,12 @@ class CostTelemetryPostgresContractTests(unittest.TestCase):
             sql.SQL("INSERT INTO {}.app_users VALUES (%s)").format(sql.Identifier(cls.schema)),
             (cls.user_id,),
         )
-        resolver = sql.SQL("""
+        resolver = sql.SQL(f"""
             CREATE FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean)
             RETURNS TABLE(user_id uuid,tenant_id uuid)
-            LANGUAGE SQL AS $$ SELECT %s::uuid,%s::uuid $$
+            LANGUAGE SQL AS $ SELECT '{cls.user_id}'::uuid,'{cls.tenant_id}'::uuid $
         """).format(sql.Identifier(cls.schema))
-        cls.conn.execute(resolver, (str(cls.user_id), str(cls.tenant_id)))
+        cls.conn.execute(resolver)
         cls.conn.execute(sql.SQL("GRANT USAGE,CREATE ON SCHEMA {} TO kappa_oauth_capability_owner,kappa_api_oauth_executor").format(sql.Identifier(cls.schema)))
         cls.conn.execute(sql.SQL("GRANT SELECT ON {}.kappa_ai_credit_balances,{}.kappa_ai_credit_ledger TO kappa_oauth_capability_owner").format(sql.Identifier(cls.schema),sql.Identifier(cls.schema)))
         cls.conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean) TO kappa_oauth_capability_owner").format(sql.Identifier(cls.schema)))
