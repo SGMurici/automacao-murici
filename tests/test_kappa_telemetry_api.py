@@ -18,7 +18,7 @@ def test_record_cost_event_writes_only_aggregate_counters():
     assert "kappa_ai_cost_events" in sql
     assert params[2:6] == ("paid_extraction", 120, 35, 0)
     assert params[6] == Decimal("0.0042")
-    connection.commit.assert_called_once()
+    connection.__enter__.return_value.commit.assert_called_once()
 
 
 @pytest.mark.parametrize("operation", ["raw_document", "email_body", "user_name"])
