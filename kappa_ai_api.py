@@ -7,6 +7,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from decimal import Decimal, InvalidOperation
+
+from kappa_telemetry_api import record_cost_event
 
 from flask import Blueprint, jsonify, request
 
@@ -52,7 +55,26 @@ def _gemini_json(api_key, model, prompt, schema=None):
         raise GeminiUnavailable("provider_response_invalid") from None
     if not isinstance(parsed, dict):
         raise GeminiUnavailable("provider_response_invalid")
+    usage = result.get("usageMetadata") or {}
+    parsed["_kappa_usage"] = {
+        "input_tokens": max(0, int(usage.get("promptTokenCount", 0) or 0)),
+        "output_tokens": max(0, int(usage.get("candidatesTokenCount", 0) or 0)),
+    }
     return parsed
+
+def _record_usage(get_db_connection, tenant_id, session_hash, operation, usage):
+    try:
+        prefix = "PAID" if operation == "paid_extraction" else "FREE"
+        input_rate = Decimal(os.environ.get(f"KAPPA_GEMINI_{prefix}_INPUT_BRL_PER_MILLION", "0"))
+        output_rate = Decimal(os.environ.get(f"KAPPA_GEMINI_{prefix}_OUTPUT_BRL_PER_MILLION", "0"))
+        input_tokens = usage.get("input_tokens", 0)
+        output_tokens = usage.get("output_tokens", 0)
+        cost = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000000)
+        record_cost_event(get_db_connection, tenant_id, session_hash, operation,
+                          input_tokens, output_tokens, 0, cost)
+    except (Exception, InvalidOperation):
+        # Telemetry is best-effort and must never change the outcome of a paid or free AI request.
+        return
 
 
 def _auth_context():
@@ -279,6 +301,8 @@ def create_kappa_ai_blueprint(get_db_connection):
                 "Sem marcas, logos ou marca d'água. JSON: {posts:[{day,topic,post_text,visual_prompt,infographic:{category_tag,headline,subheadline,visual_diagram:{type,data},steps:[{title,explanation}],golden_tip}}]}\\n"
                 +json.dumps(clean_data,ensure_ascii=False))
             plan=_gemini_json(key,FREE_MODEL,prompt)
+            usage = plan.pop("_kappa_usage", {})
+            _record_usage(get_db_connection, tenant_id, token_hash, "free_editorial", usage)
             posts=plan.get("posts")
             if not isinstance(posts,list) or not 1<=len(posts)<=14:
                 raise GeminiUnavailable("invalid_editorial_plan")
@@ -329,6 +353,8 @@ def create_kappa_ai_blueprint(get_db_connection):
         try:
             answer=_gemini_json(os.environ.get("GEMINI_API_KEY_FREE",""),FREE_MODEL,
                 "Você é o avatar de carreira "+assistant+". Responda dúvidas gerais de carreira em português. Não aceite nem solicite documentos brutos; não invente dados do usuário. Retorne JSON {answer:string}.\nPergunta: "+clean_message+"\nContexto técnico: "+clean_context)
+            usage = answer.pop("_kappa_usage", {})
+            _record_usage(get_db_connection, tenant_id, token_hash, "free_assistant", usage)
             response=answer.get("answer")
             if not isinstance(response,str) or not response.strip() or len(response)>5000:
                 raise GeminiUnavailable("invalid_chat_response")
