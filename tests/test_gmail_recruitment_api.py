@@ -36,6 +36,40 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
         self.client = self.app.test_client()
 
 
+    @patch.object(gmail, "_google_config", return_value=("client-id", "client-secret", "https://api.example.test/callback"))
+    @patch.object(gmail, "_fernet")
+    @patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None))
+    def test_oauth_start_marks_android_state_without_changing_api_default(self, auth, fernet_factory, config):
+        class FakeFernet:
+            def encrypt(self, value):
+                return b"encrypted-verifier"
+
+        class FakeCursor:
+            def execute(self, *args):
+                return None
+            def fetchone(self):
+                return (True,)
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def cursor(self):
+                return FakeCursor()
+            def commit(self):
+                return None
+
+        self.db_factory.side_effect = lambda: FakeConnection()
+        fernet_factory.return_value = FakeFernet()
+        response = self.client.post("/api/v1/gmail/recruitment/oauth/start", json={"client": "android"})
+        self.assertEqual(response.status_code, 200)
+        authorization = __import__("urllib.parse").parse.urlsplit(response.json["authorization_url"])
+        state = __import__("urllib.parse").parse.parse_qs(authorization.query)["state"][0]
+        self.assertTrue(state.startswith("m1_"))
+        self.assertEqual(authorization.scheme, "https")
+        self.assertEqual(authorization.netloc, "accounts.google.com")
+
     def test_mobile_oauth_denial_redirects_with_only_sanitized_error_flag(self):
         state = "m1_" + "A" * 43
         response = self.client.get("/api/v1/gmail/recruitment/oauth/callback",
