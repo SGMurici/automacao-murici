@@ -1,3 +1,15 @@
+def _ensure_role(conn, name, attributes):
+    exists = conn.execute(
+        "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s", (name,)
+    ).fetchone()
+    if exists:
+        return False
+    conn.execute(
+        sql.SQL("CREATE ROLE {} " + attributes).format(sql.Identifier(name))
+    )
+    return True
+
+
 """Real-role PostgreSQL tests for the session-bound Gmail OAuth capability.
 
 The migration is applied in a disposable schema inside one transaction. The
@@ -46,23 +58,17 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         cls.conn.execute("SET lock_timeout = '10s'")
         cls.owner_role = "kappa_oauth_capability_owner"
         cls.executor_role = "kappa_api_oauth_executor"
-
-        cls.conn.execute(
-            f"CREATE ROLE {cls.owner_role} NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            f"CREATE ROLE {cls.executor_role} NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            "CREATE ROLE kappa_event_worker_executor NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
-        cls.conn.execute(
-            "CREATE ROLE kappa_event_gmail_integrations_executor NOLOGIN NOSUPERUSER NOCREATEDB "
-            "NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
-        )
+        cls.created_roles = []
+        for role in (
+            cls.owner_role, cls.executor_role,
+            "kappa_event_worker_executor",
+            "kappa_event_gmail_integrations_executor",
+        ):
+            if _ensure_role(
+                cls.conn, role,
+                "NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS",
+            ):
+                cls.created_roles.append(role)
         cls.conn.execute(
             sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
         )
@@ -275,17 +281,13 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
             source = source.replace("SCHEMA public", f'SCHEMA "{cls.schema}"')
             cls.conn.execute(source, prepare=False)
 
-        cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login"
+        cls.gmail_runtime_role = "kappa_gmail_integrations_runtime_login_" + uuid.uuid4().hex[:10]
         cls.gmail_runtime_password = "kappa-test-gmail-runtime-only"
-        cls.conn.execute(
-            sql.SQL(
-                "CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB "
-                "NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
-            ).format(
-                sql.Identifier(cls.gmail_runtime_role),
-                sql.Literal(cls.gmail_runtime_password),
-            )
-        )
+        if _ensure_role(
+            cls.conn, cls.gmail_runtime_role,
+            "LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD " + sql.Literal(cls.gmail_runtime_password).as_string(cls.conn),
+        ):
+            cls.created_roles.append(cls.gmail_runtime_role)
         cls.conn.execute(
             sql.SQL(
                 "GRANT kappa_event_gmail_integrations_executor TO {} "
@@ -295,7 +297,8 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
         # Neon grants its administrative owner role to LOGIN roles with
         # ADMIN OPTION but without INHERIT/SET. The worker must allow only
         # this exact platform-managed membership, not arbitrary members.
-        cls.conn.execute("CREATE ROLE neondb_owner NOLOGIN")
+        if _ensure_role(cls.conn, "neondb_owner", "NOLOGIN"):
+            cls.created_roles.append("neondb_owner")
         cls.conn.execute(
             sql.SQL(
                 "GRANT {} TO neondb_owner WITH INHERIT FALSE, SET FALSE, ADMIN TRUE"
@@ -321,19 +324,10 @@ class SessionBoundGmailOAuthCapabilityTests(unittest.TestCase):
                     sql.Identifier(cls.gmail_runtime_role)
                 )
             )
-            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(
-                sql.Identifier(cls.gmail_runtime_role)
-            ))
-            cls.conn.execute("DROP ROLE IF EXISTS neondb_owner")
             cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(
                 sql.Identifier(cls.schema)
             ))
-            for role in (
-                "kappa_event_gmail_integrations_executor",
-                "kappa_event_worker_executor",
-                cls.executor_role,
-                cls.owner_role,
-            ):
+            for role in reversed(cls.created_roles):
                 cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(
                     sql.Identifier(role)
                 ))
