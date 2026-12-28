@@ -27,7 +27,8 @@ _WORK_CARD_LABELLED = re.compile(
 )
 _ADDRESS_LINE = re.compile(
     r"(?im)^\s*(?:endere[cç]o(?:\s+residencial)?|logradouro|rua|r\.|avenida|av\.?|"
-    r"travessa|alameda|rodovia|estrada|bairro|cep|complemento)\b\s*[:#-]?[^\r\n]*"
+    r"travessa|alameda|rodovia|estrada|bairro|cep|complemento|bloco|apto\.?|apartamento)\b"
+    r"\s*[:#-]?[^\r\n]*"
 )
 _STREET_LINE = re.compile(
     r"(?im)^\s*(?:Rua|R\.|Avenida|Av\.?|Travessa|Alameda|Rodovia|Estrada)\s+"
@@ -35,6 +36,15 @@ _STREET_LINE = re.compile(
 )
 _NAME_LINE = re.compile(
     r"(?im)^\s*(?:nome(?:\s+completo)?|nome\s+do\s+titular|titular)\s*[:#-]\s*[^\r\n]*"
+)
+_RG_INLINE = re.compile(r"(?i)\bRG\b\s*(?:n[ºo.]?\s*)?[:#-]?\s*[0-9][0-9.\-/ ]{4,18}[0-9]")
+_WORK_ID_INLINE = re.compile(
+    r"(?i)\b(?:PIS|PASEP|NIT|CTPS)\b\s*(?:n[ºo.]?\s*)?[:#-]?\s*[0-9][0-9.\-/ ]{4,20}"
+)
+_THIRD_PARTY_LINE = re.compile(
+    r"(?im)^\s*(?:recrutador(?:a)?|entrevistador(?:a)?|contato\s+(?:do\s+)?RH|"
+    r"respons[aá]vel\s+(?:pelo\s+)?processo|gestor(?:a)?\s+(?:da\s+)?vaga|"
+    r"terceiro|nome\s+do\s+recrutador)\s*[:#-]\s*[^\r\n]*"
 )
 
 @dataclass(frozen=True)
@@ -90,10 +100,14 @@ def sanitize_document_text(value):
     # Remove complete labelled identity/address lines before inline identifiers.
     replace_pattern("address", _ADDRESS_LINE, "[ENDERECO_REMOVIDO]")
     replace_pattern("street_address", _STREET_LINE, "[ENDERECO_REMOVIDO]")
+    replace_pattern("third_party", _THIRD_PARTY_LINE, "[TERCEIRO_REMOVIDO]")
     replace_pattern("full_name", _NAME_LINE, "[NOME_REMOVIDO]")
     replace_pattern("cpf_labelled", _CPF_LABELLED, "[CPF_REMOVIDO]")
     replace_pattern("rg", _RG_LABELLED, "[DOCUMENTO_REMOVIDO]")
     replace_pattern("work_card", _WORK_CARD_LABELLED, "[DOCUMENTO_REMOVIDO]")
+    # Inline fallbacks run after complete labelled-line removal to preserve CTPS series and suffixes.
+    replace_pattern("rg_inline", _RG_INLINE, "[DOCUMENTO_REMOVIDO]")
+    replace_pattern("work_id_inline", _WORK_ID_INLINE, "[DOCUMENTO_REMOVIDO]")
     replace_pattern("phone_labelled", _PHONE_LABELLED_LINE, "[TELEFONE_REMOVIDO]")
 
     replace_pattern("email", _EMAIL, "[EMAIL_REMOVIDO]")

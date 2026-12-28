@@ -134,7 +134,7 @@ def extract_document_text(
 
     sanitized = sanitize_document_text(document_text)
     meaningful_text = re.sub(
-        r"\[(?:ENDERECO|NOME|CPF|DOCUMENTO|EMAIL|TELEFONE|CEP)_REMOVIDO\]",
+        r"\[(?:ENDERECO|NOME|CPF|DOCUMENTO|EMAIL|TELEFONE|CEP|TERCEIRO)_REMOVIDO\]",
         " ",
         sanitized.text,
     )

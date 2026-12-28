@@ -61,6 +61,33 @@ Curso: Excel avançado e indicadores logísticos
         self.assertEqual(first.redaction_counts["email"], 1)
         self.assertEqual(second.total_redactions, 0)
 
+    def test_redacts_postal_address_apartment_and_third_party_identity(self):
+        source = """Endereço: Avenida das Nações, 120
+Bloco: B
+Apto: 302
+CEP: 20000-000
+RG: 12.345.678-9
+PIS: 123.45678.90-1
+CTPS: 1234567
+Recrutador: Carlos Exemplo
+Entrevistadora: Maria Exemplo
+Experiência: controle de estoque e inventário
+"""
+        result = sanitizer.sanitize_document_text(source)
+        for secret in ("Avenida das Nações", "120", "Bloco: B", "302",
+                       "20000-000", "12.345.678-9", "123.45678.90-1",
+                       "1234567", "Carlos Exemplo", "Maria Exemplo"):
+            self.assertNotIn(secret, result.text)
+        self.assertIn("controle de estoque e inventário", result.text)
+        self.assertGreaterEqual(result.redaction_counts["third_party"], 2)
+
+    def test_redacts_inline_work_document_labels(self):
+        source = "RG: 12.345.678-9 | PIS: 123.45678.90-1 | CTPS: 1234567"
+        result = sanitizer.sanitize_document_text(source)
+        self.assertNotIn("12.345.678-9", result.text)
+        self.assertNotIn("123.45678.90-1", result.text)
+        self.assertNotIn("1234567", result.text)
+
     def test_rejects_non_text_and_oversized_input(self):
         with self.assertRaises(TypeError):
             sanitizer.sanitize_document_text(b"document bytes")
