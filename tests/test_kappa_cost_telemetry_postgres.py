@@ -47,7 +47,7 @@ class CostTelemetryPostgresContractTests(unittest.TestCase):
             (cls.user_id,),
         )
         resolver = sql.SQL(f"""
-            CREATE FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean)
+            CREATE FUNCTION {{}}.kappa_resolve_session_tenant_context(text,uuid,boolean)
             RETURNS TABLE(user_id uuid,tenant_id uuid)
             LANGUAGE SQL AS $ SELECT '{cls.user_id}'::uuid,'{cls.tenant_id}'::uuid $
         """).format(sql.Identifier(cls.schema))
