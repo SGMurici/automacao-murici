@@ -230,15 +230,36 @@ def create_kappa_ai_blueprint(get_db_connection):
         data=request.get_json(silent=True)
         if not isinstance(data,dict) or _contains_raw_document(data):
             return jsonify({"status":"erro","mensagem":"A camada gratuita aceita apenas JSON técnico anonimizado; documentos brutos são bloqueados."}),400
-        allowed={"skills","courses","career_goal","topics","posts_per_week","days","timezone","format"}
+        allowed={"skills","courses","career_goal","topics","posts_per_week","days","timezone","format","manual_metrics"}
         if set(data)-allowed:
             return jsonify({"status":"erro","mensagem":"Campos não permitidos."}),400
         try:
             sanitized=json.loads(json.dumps(data,ensure_ascii=False))
+            metrics=sanitized.get("manual_metrics",[])
+            if not isinstance(metrics,list) or len(metrics)>30:
+                raise ValueError()
+            normalized_metrics=[]
+            for metric in metrics:
+                if not isinstance(metric,dict) or set(metric)-{"impressions","likes","comments","format","recorded_at"}:
+                    raise ValueError()
+                values={}
+                for key_name in ("impressions","likes","comments"):
+                    number=metric.get(key_name,0)
+                    if isinstance(number,bool) or not isinstance(number,int) or not 0<=number<=100000000:
+                        raise ValueError()
+                    values[key_name]=number
+                used_format=metric.get("format")
+                if used_format not in {"text","infographic_png"}:
+                    raise ValueError()
+                recorded_at=metric.get("recorded_at","")
+                if not isinstance(recorded_at,str) or len(recorded_at)>40:
+                    raise ValueError()
+                values.update({"format":used_format,"recorded_at":recorded_at})
+                normalized_metrics.append(values)
+            sanitized["manual_metrics"]=normalized_metrics
             blob=json.dumps(sanitized,ensure_ascii=False)
             if len(blob)>20000:
                 raise ValueError()
-            # Sanitize all textual values recursively before crossing provider boundary.
             def clean(value):
                 if isinstance(value,str): return sanitize_document_text(value).text[:1200]
                 if isinstance(value,list): return [clean(v) for v in value[:50]]
@@ -247,17 +268,42 @@ def create_kappa_ai_blueprint(get_db_connection):
                 raise ValueError()
             clean_data=clean(sanitized)
             key=os.environ.get("GEMINI_API_KEY_FREE","")
-            plan=_gemini_json(key,FREE_MODEL,"Crie planejamento diário de LinkedIn em português brasileiro. Gere texto inédito e prompt visual limpo sem palavras, letras, marcas ou marca d'água. Use apenas os dados técnicos anonimizados fornecidos; não invente experiência. JSON: {posts:[{day,topic,post_text,visual_prompt}]}\n"+json.dumps(clean_data,ensure_ascii=False))
+            prompt=("Crie planejamento de LinkedIn em português brasileiro, usando somente dados técnicos anonimizados. "
+                "Compare métricas manuais de impressões, curtidas e comentários por formato (text versus infographic_png), "
+                "ajustando temas, ganchos e formatos sem alegar causalidade com amostras pequenas. Não invente dados ou experiência. "
+                "Cada post deve incluir day, topic, post_text, visual_prompt e infographic. "
+                "infographic contém category_tag, headline, subheadline, visual_diagram, steps e golden_tip. "
+                "visual_diagram contém type (table_lookup, process_flow, metric_bars ou comparison) e data como objeto JSON prático. "
+                "steps contém 3 ou 4 objetos title e explanation; cada explicação tem 2-3 frases práticas e pode usar [[green:conceito]], "
+                "[[red:formula_ou_alerta]] e [[amber:destaque]]. golden_tip é um resumo acionável para o rodapé. "
+                "Sem marcas, logos ou marca d'água. JSON: {posts:[{day,topic,post_text,visual_prompt,infographic:{category_tag,headline,subheadline,visual_diagram:{type,data},steps:[{title,explanation}],golden_tip}}]}\\n"
+                +json.dumps(clean_data,ensure_ascii=False))
+            plan=_gemini_json(key,FREE_MODEL,prompt)
             posts=plan.get("posts")
             if not isinstance(posts,list) or not 1<=len(posts)<=14:
                 raise GeminiUnavailable("invalid_editorial_plan")
             for post in posts:
-                if not isinstance(post,dict) or set(post)!={"day","topic","post_text","visual_prompt"}:
+                if not isinstance(post,dict) or set(post)!={"day","topic","post_text","visual_prompt","infographic"}:
                     raise GeminiUnavailable("invalid_editorial_plan")
                 for k in ("day","topic","post_text","visual_prompt"):
                     if not isinstance(post[k],str) or not post[k].strip() or len(post[k])>3000:
                         raise GeminiUnavailable("invalid_editorial_plan")
-            return jsonify({"status":"ok","plan":posts,"approval_required":True}),200
+                info=post["infographic"]
+                if not isinstance(info,dict) or set(info)!={"category_tag","headline","subheadline","visual_diagram","steps","golden_tip"}:
+                    raise GeminiUnavailable("invalid_editorial_plan")
+                for k,limit in (("category_tag",40),("headline",120),("subheadline",180),("golden_tip",360)):
+                    if not isinstance(info[k],str) or not info[k].strip() or len(info[k])>limit:
+                        raise GeminiUnavailable("invalid_editorial_plan")
+                diagram=info["visual_diagram"]
+                if not isinstance(diagram,dict) or set(diagram)!={"type","data"} or diagram["type"] not in {"table_lookup","process_flow","metric_bars","comparison"} or not isinstance(diagram["data"],dict) or len(json.dumps(diagram["data"],ensure_ascii=False))>1800:
+                    raise GeminiUnavailable("invalid_editorial_plan")
+                steps=info["steps"]
+                if not isinstance(steps,list) or not 3<=len(steps)<=4:
+                    raise GeminiUnavailable("invalid_editorial_plan")
+                for step in steps:
+                    if not isinstance(step,dict) or set(step)!={"title","explanation"} or not isinstance(step["title"],str) or not 1<=len(step["title"])<=80 or not isinstance(step["explanation"],str) or not 80<=len(step["explanation"])<=650:
+                        raise GeminiUnavailable("invalid_editorial_plan")
+            return jsonify({"status":"ok","plan":posts,"metrics_studied":bool(normalized_metrics),"approval_required":True}),200
         except GeminiUnavailable:
             return jsonify({"status":"indisponivel","mensagem":"Planejamento gratuito temporariamente indisponível."}),503
         except (ValueError,TypeError):
