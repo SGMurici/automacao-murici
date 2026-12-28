@@ -18,7 +18,58 @@ REVOKE ALL ON public.kappa_ai_cost_events FROM PUBLIC;
 GRANT SELECT,INSERT ON public.kappa_ai_cost_events TO kappa_api_oauth_executor;
 GRANT USAGE,SELECT ON SEQUENCE public.kappa_ai_cost_events_id_seq TO kappa_api_oauth_executor;
 REVOKE ALL ON public.kappa_ai_cost_events FROM kappa_linkedin_publish_worker_executor;
-DO $$
+
+CREATE OR REPLACE FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(
+    p_session_token_hash text,
+    p_tenant_id uuid
+) RETURNS TABLE(balance integer,ssv_credits_validated bigint)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $
+DECLARE
+    v_user_id uuid;
+BEGIN
+    IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_api_oauth_executor') THEN
+        RAISE EXCEPTION 'kappa_api_oauth_executor role is required';
+    END IF;
+    IF pg_catalog.has_table_privilege('kappa_linkedin_publish_worker_executor',
+        'public.kappa_ai_cost_events','SELECT') THEN
+        RAISE EXCEPTION 'LinkedIn publisher worker must not read cost telemetry';
+    END IF;
+END;
+$$;
+
+       OR p_tenant_id IS NULL THEN
+        RETURN QUERY SELECT 0,0::bigint;
+        RETURN;
+    END IF;
+    SELECT r.user_id INTO v_user_id
+      FROM public.kappa_resolve_session_tenant_context(
+          p_session_token_hash,p_tenant_id,false
+      ) AS r;
+    IF v_user_id IS NULL THEN
+        RETURN QUERY SELECT 0,0::bigint;
+        RETURN;
+    END IF;
+    RETURN QUERY
+      SELECT COALESCE(b.balance,0),
+             COALESCE((SELECT pg_catalog.sum(l.credits)::bigint
+                         FROM public.kappa_ai_credit_ledger AS l
+                        WHERE l.tenant_id=p_tenant_id
+                          AND l.user_id=v_user_id
+                          AND l.entry_type='reward_credit'),0)
+        FROM (SELECT 1) AS singleton
+        LEFT JOIN public.kappa_ai_credit_balances AS b
+          ON b.tenant_id=p_tenant_id AND b.user_id=v_user_id;
+END;
+$;
+ALTER FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(text,uuid)
+    OWNER TO kappa_oauth_capability_owner;
+REVOKE ALL ON FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(text,uuid)
+    TO kappa_api_oauth_executor;
+
+DO $
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='kappa_api_oauth_executor') THEN
         RAISE EXCEPTION 'kappa_api_oauth_executor role is required';
