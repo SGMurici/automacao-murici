@@ -308,10 +308,13 @@ class LinkedInSessionBoundOAuthPostgresTests(unittest.TestCase):
     def tearDownClass(cls):
         try:
             cls.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(cls.schema))
-            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.worker_login)))
-            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.worker)))
-            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.executor)))
-            cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(cls.owner)))
+            cls.conn.execute(
+                sql.SQL("REVOKE {} FROM {}").format(
+                    sql.Identifier(cls.worker), sql.Identifier(cls.worker_login)
+                )
+            )
+            for role in reversed(cls.created_roles):
+                cls.conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
             cls.conn.commit()
         finally:
             cls.conn.close()
