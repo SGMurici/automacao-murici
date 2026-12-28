@@ -158,9 +158,9 @@ def create_gmail_recruitment_blueprint(get_db_connection):
   try:
    cid,_secret,redirect_uri=_google_config()
    data=request.get_json(silent=True) if request.is_json else {}
-   if not isinstance(data,dict) or set(data)-{"client"} or data.get("client","android") not in {"android","api"}:
+   if not isinstance(data,dict) or set(data)-{"client"} or data.get("client","api") not in {"android","api"}:
     return jsonify({"status":"erro","mensagem":"Cliente OAuth inválido."}),400
-   mobile=data.get("client","android")=="android"
+   mobile=data.get("client","api")=="android"
    state=("m1_" if mobile else "")+secrets.token_urlsafe(32); verifier=secrets.token_urlsafe(64); challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
    with get_db_connection() as conn:
     with conn.cursor() as cur: cur.execute("SELECT public.kappa_create_gmail_recruitment_oauth_state_for_session(%s,%s,%s,%s,%s)",(digest,tenant,hashlib.sha256(state.encode()).hexdigest(),_fernet().encrypt(verifier.encode()),STATE_TTL)); ok=cur.fetchone()[0]
