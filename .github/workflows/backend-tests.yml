@@ -94,6 +94,7 @@ jobs:
             echo "=== PostgreSQL container: ${container_id} ==="
             docker inspect --format '{{json .State.Health}}' "${container_id}" || true
             docker logs --tail 300 "${container_id}" 2>&1 || true
+          done
       - name: Upload regression test output
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
@@ -101,4 +102,3 @@ jobs:
           name: backend-regression-output-postgres-${{ matrix.postgres_version }}
           path: test-output.log
           retention-days: 7
-          done
