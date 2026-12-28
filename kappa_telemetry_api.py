@@ -1,7 +1,7 @@
 """Tenant/session-bound aggregate cost telemetry. No PII or prompt/document content."""
 import os
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from flask import Blueprint, jsonify, request
 import identity_core
@@ -48,6 +48,40 @@ def _auth_context():
     except (ValueError, TypeError, AttributeError):
         return None, None, (jsonify({"status": "erro", "mensagem": "Sessão ou tenant inválido."}), 401)
     return session_hash, tenant_id, None
+
+
+def _admob_margin_ratio():
+    try:
+        value = Decimal(os.environ.get("KAPPA_ADMOB_PLATFORM_MARGIN_RATIO", "0.30"))
+        if value.is_finite() and Decimal("0") <= value <= Decimal("1"):
+            return value
+    except (InvalidOperation, TypeError, ValueError):
+        pass
+    return Decimal("0.30")
+
+
+def _admob_margin_summary(validated_credits):
+    # SSV does not carry impression-level paid revenue; this BRL split is explicitly estimated.
+    try:
+        per_ad_credits = max(1, int(os.environ.get("ADMOB_REWARDED_CREDIT_AMOUNT", "1")))
+    except (TypeError, ValueError):
+        per_ad_credits = 1
+    try:
+        per_ad_revenue = Decimal(os.environ.get("KAPPA_ADMOB_REWARDED_REVENUE_BRL_PER_AD", "0"))
+        if not per_ad_revenue.is_finite() or per_ad_revenue < 0:
+            per_ad_revenue = Decimal("0")
+    except (InvalidOperation, TypeError, ValueError):
+        per_ad_revenue = Decimal("0")
+    ads = max(0, int(validated_credits or 0)) // per_ad_credits
+    gross = (per_ad_revenue * ads).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    ratio = _admob_margin_ratio()
+    retained = (gross * ratio).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return {"platform_margin_ratio": str(ratio), "rewarded_ads_count_estimated": ads,
+            "gross_revenue_brl_estimated": str(gross),
+            "platform_margin_retained_brl_estimated": str(retained),
+            "user_credit_value_brl_estimated": str(gross-retained),
+            "revenue_source": "KAPPA_ADMOB_REWARDED_REVENUE_BRL_PER_AD",
+            "ad_revenue_is_estimate": True, "ssv_callback_contains_paid_revenue": False}
 
 
 def create_cost_telemetry_blueprint(get_db_connection):
@@ -105,6 +139,7 @@ def create_cost_telemetry_blueprint(get_db_connection):
                 "free_tokens": sum(x["input_tokens"] + x["output_tokens"] for x in operations if x["operation"] in {"free_editorial", "free_assistant"}),
                 "ssv_balance": int(balance_row[0]) if balance_row else 0,
                 "ssv_credits_validated": int(balance_row[1]) if balance_row else 0,
+                "ssv_margin": _admob_margin_summary(int(balance_row[1]) if balance_row else 0),
                 "operations": operations,
                 "costs_are_estimates": True,
             }), 200
