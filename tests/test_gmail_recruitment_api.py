@@ -1,0 +1,188 @@
+import unittest
+from unittest.mock import patch, Mock
+from flask import Flask
+from urllib.parse import urlsplit, parse_qs
+
+import gmail_recruitment_api as gmail
+
+
+class GmailRecruitmentClassificationTests(unittest.TestCase):
+    def test_automated_senders_and_ats_are_not_replyable(self):
+        self.assertTrue(gmail._automated("KAPPA <no-reply@example.com>", {}))
+        self.assertTrue(gmail._automated("Hiring <jobs@greenhouse.io>", {}))
+        self.assertTrue(gmail._automated("Recruiting <hr@example.com>", {"auto-submitted": "auto-generated"}))
+        self.assertFalse(gmail._automated("Ana Recruiter <ana@company.com>", {"auto-submitted": "no"}))
+
+    def test_interview_event_extracts_date_and_time(self):
+        event = gmail._event("Sua entrevista será em 28/12/2026 às 14:30")
+        self.assertEqual(event["date"], "28/12/2026")
+        self.assertEqual(event["time"], "14:30")
+        self.assertFalse(event["needs_confirmation"])
+
+    def test_interview_without_time_requires_confirmation(self):
+        event = gmail._event("Vamos marcar uma entrevista em breve")
+        self.assertTrue(event["needs_confirmation"])
+
+    def test_reply_sanitizer_removes_cpf_and_phone(self):
+        result = gmail._sanitize_reply("Confirmo meu CPF 123.456.789-09 e telefone (21) 99999-1234.")
+        self.assertNotIn("123.456.789-09", result)
+        self.assertNotIn("99999-1234", result)
+
+
+class GmailRecruitmentDraftRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.app = Flask(__name__)
+        self.db_factory = Mock(return_value=None)
+        self.app.register_blueprint(gmail.create_gmail_recruitment_blueprint(self.db_factory))
+        self.client = self.app.test_client()
+
+
+    @patch.object(gmail, "_google_config", return_value=("client-id", "client-secret", "https://api.example.test/callback"))
+    @patch.object(gmail, "_fernet")
+    @patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None))
+    def test_oauth_start_marks_android_state_for_deep_link_callback(self, auth, fernet_factory, config):
+        class FakeFernet:
+            def encrypt(self, value):
+                return b"encrypted-verifier"
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def execute(self, *args):
+                return None
+            def fetchone(self):
+                return (True,)
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def cursor(self):
+                return FakeCursor()
+            def commit(self):
+                return None
+
+        self.db_factory.side_effect = lambda: FakeConnection()
+        fernet_factory.return_value = FakeFernet()
+        response = self.client.post("/api/v1/gmail/recruitment/oauth/start", json={"client": "android"})
+        self.assertEqual(response.status_code, 200)
+        authorization = urlsplit(response.json["authorization_url"])
+        state = parse_qs(authorization.query)["state"][0]
+        self.assertTrue(state.startswith("m1_"))
+        self.assertEqual(authorization.scheme, "https")
+        self.assertEqual(authorization.netloc, "accounts.google.com")
+
+    def test_mobile_oauth_denial_redirects_with_only_sanitized_error_flag(self):
+        state = "m1_" + "A" * 43
+        response = self.client.get("/api/v1/gmail/recruitment/oauth/callback",
+            query_string={"state": state, "error": "access_denied"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "kappa://oauth/gmail-recruitment?result=error")
+        self.assertNotIn("access_denied", response.headers["Location"])
+        self.assertNotIn(state, response.headers["Location"])
+
+    def test_api_oauth_denial_keeps_safe_json_fallback(self):
+        response = self.client.get("/api/v1/gmail/recruitment/oauth/callback",
+            query_string={"state": "A" * 43, "error": "access_denied"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json["status"], "erro")
+        self.assertNotIn("access_denied", response.get_data(as_text=True))
+
+    @patch.object(gmail, "_google_config", return_value=("client-id", "client-secret", "https://api.example.test/callback"))
+    @patch.object(gmail, "_post_form")
+    @patch.object(gmail, "_google", return_value={"emailAddress": "user@example.test"})
+    @patch.object(gmail, "_fernet")
+    @patch.object(gmail, "_revoke_google_token")
+    def test_mobile_oauth_success_redirects_only_after_connection_is_saved(
+        self, revoke, fernet_factory, google, post_form, config
+    ):
+        class FakeFernet:
+            def decrypt(self, value):
+                return b"pkce-verifier"
+            def encrypt(self, value):
+                return b"encrypted-token"
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def __init__(self):
+                self.calls = 0
+            def execute(self, *args):
+                self.calls += 1
+            def fetchone(self):
+                return (b"encrypted-verifier",) if self.calls == 1 else (True,)
+
+        class FakeConnection:
+            def __init__(self, cursor):
+                self.cur = cursor
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def cursor(self):
+                return self.cur
+            def commit(self):
+                return None
+
+        shared_cursor = FakeCursor()
+        self.db_factory.side_effect = lambda: FakeConnection(shared_cursor)
+        fernet_factory.return_value = FakeFernet()
+        post_form.return_value = {
+            "access_token": "opaque-access",
+            "refresh_token": "opaque-refresh",
+            "expires_in": 3600,
+            "scope": " ".join(gmail.SCOPES),
+        }
+        state = "m1_" + "B" * 43
+        response = self.client.get("/api/v1/gmail/recruitment/oauth/callback",
+            query_string={"state": state, "code": "one-time-code"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "kappa://oauth/gmail-recruitment?result=connected")
+        self.assertNotIn("opaque-access", response.headers["Location"])
+        self.assertNotIn("opaque-refresh", response.headers["Location"])
+        self.assertEqual(post_form.call_count, 1)
+        self.assertEqual(google.call_count, 1)
+        revoke.assert_not_called()
+
+    @patch.object(gmail, "_google")
+    @patch.object(gmail, "_access_token", return_value="opaque-token")
+    @patch.object(gmail, "_connection", return_value=("connection", "user@example.com", b"a", b"b", None))
+    @patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None))
+    def test_create_reply_draft_creates_draft_without_sending(self, auth, connection, access, google):
+        google.side_effect = [
+            {"id": "message-1", "threadId": "thread-1", "payload": {"headers": [
+                {"name": "From", "value": "Ana Recruiter <ana@company.com>"},
+                {"name": "Subject", "value": "Entrevista"},
+                {"name": "Message-ID", "value": "<msg-1>"},
+            ]}},
+            {"id": "draft-1", "message": {"threadId": "thread-1"}},
+        ]
+        response = self.client.post("/api/v1/gmail/create-reply-draft",
+            json={"message_id": "message-1", "reply_text": "Olá, confirmo minha disponibilidade."})
+        self.assertEqual(response.status_code, 201)
+        self.assertFalse(response.json["sent"])
+        self.assertTrue(response.json["requires_manual_review"])
+        self.assertEqual(google.call_args_list[1].args[1].endswith("/drafts"), True)
+
+    @patch.object(gmail, "_google")
+    @patch.object(gmail, "_access_token", return_value="opaque-token")
+    @patch.object(gmail, "_connection", return_value=("connection", "noreply@example.com", b"a", b"b", None))
+    @patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None))
+    def test_automated_sender_cannot_receive_reply_draft(self, auth, connection, access, google):
+        google.return_value = {"id": "message-1", "threadId": "thread-1", "payload": {"headers": [
+            {"name": "From", "value": "No Reply <noreply@example.com>"},
+            {"name": "Subject", "value": "Atualização"},
+        ]}}
+        response = self.client.post("/api/v1/gmail/create-reply-draft",
+            json={"message_id": "message-1", "reply_text": "Obrigado."})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(google.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

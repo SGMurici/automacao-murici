@@ -1,0 +1,103 @@
+name: Backend regression tests
+
+on:
+  push:
+    branches:
+      - fix/linkedin-api-oauth-runtime-membership-2026-12-09
+      - integration/linkedin-publisher-pr65-66-68-2026-12-13
+      - feat/gmail-visual-kit-pr97
+  pull_request:
+    branches:
+      - main
+      - fix/foundation-batch-2026-11-10
+      - 'fix/**'
+      - 'feat/**'
+      - 'chore/**'
+      - 'integration/**'
+      - 'recovery/**'
+      - 'security/**'
+      - 'test/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  # PR updates are the authoritative validation for proposed feature branches.
+  # Event-scoped groups prevent push validation from cancelling pull_request validation.
+  group: backend-tests-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    name: Backend regression tests (PostgreSQL ${{ matrix.postgres_version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres_version: ["16", "18.7"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres_version }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kappa_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kappa_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kappa_test
+      KAPPA_TEST_ALLOW_PUBLIC_MIGRATIONS: "1"
+      KAPPA_LINKEDIN_PG_TESTS: "1"
+      KAPPA_LINKEDIN_CLEAN_BOOTSTRAP: "1"
+      KAPPA_SYNC_MIGRATION_TESTS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Compile application
+        run: python -m py_compile app.py kappa_telemetry_api.py kappa_ai_api.py kappa_visual_kit_api.py
+      - name: Run regression and PostgreSQL integration tests with stack diagnostics
+        timeout-minutes: 8
+        run: |
+          set -o pipefail
+          python - <<'PY' 2>&1 | tee test-output.log
+          import faulthandler
+          import runpy
+          import sys
+
+          faulthandler.enable()
+          faulthandler.dump_traceback_later(60, repeat=True)
+          sys.argv = ["unittest", "discover", "-s", "tests", "-v"]
+          runpy.run_module("unittest.__main__", run_name="__main__")
+          PY
+      - name: Collect PostgreSQL diagnostics
+        if: ${{ always() }}
+        timeout-minutes: 3
+        run: |
+          echo "=== Docker containers ==="
+          docker ps -a --no-trunc
+          for container_id in $(docker ps -aq --filter "ancestor=postgres:${{ matrix.postgres_version }}"); do
+            echo "=== PostgreSQL container: ${container_id} ==="
+            docker inspect --format '{{json .State.Health}}' "${container_id}" || true
+            docker logs --tail 300 "${container_id}" 2>&1 || true
+          done
+      - name: Upload regression test output
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-regression-output-postgres-${{ matrix.postgres_version }}
+          path: test-output.log
+          retention-days: 7
