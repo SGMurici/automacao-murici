@@ -16,9 +16,9 @@ def create_visual_kit_blueprint(get_db_connection):
  @bp.post("/api/v1/ai/visual-kit/generate")
  def generate():
   auth=request.headers.get("Authorization",""); scheme,sep,token=auth.partition(" ")
+  if not sep or scheme.lower()!="bearer" or not token or token.strip()!=token:return jsonify({"status":"erro","mensagem":"Autenticação necessária."}),401
   try: tenant=str(uuid.UUID(request.headers.get("X-Tenant-ID","")))
   except (ValueError,TypeError): return jsonify({"status":"erro","mensagem":"Tenant inválido."}),400
-  if not sep or scheme.lower()!="bearer" or not token or token.strip()!=token:return jsonify({"status":"erro","mensagem":"Autenticação necessária."}),401
   try: digest=identity_core.hash_session_token(token)
   except Exception:return jsonify({"status":"erro","mensagem":"Sessão inválida."}),401
   data=request.get_json(silent=True) if request.is_json else None
