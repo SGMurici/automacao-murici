@@ -24,7 +24,7 @@ class CostTelemetryPostgresContractTests(unittest.TestCase):
             if not cls.admin.execute(
                 "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s", (role,)
             ).fetchone():
-                cls.admin.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+                cls.admin.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(sql.Identifier(role)))
         cls.admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema)))
         cls.conn = psycopg.connect(DATABASE_URL, autocommit=True)
         cls.conn.execute(sql.SQL("SET search_path TO {}, pg_catalog").format(sql.Identifier(cls.schema)))
@@ -52,7 +52,7 @@ class CostTelemetryPostgresContractTests(unittest.TestCase):
             LANGUAGE SQL AS $$ SELECT %s::uuid,%s::uuid $$
         """).format(sql.Identifier(cls.schema))
         cls.conn.execute(resolver, (str(cls.user_id), str(cls.tenant_id)))
-        cls.conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO kappa_oauth_capability_owner,kappa_api_oauth_executor").format(sql.Identifier(cls.schema)))
+        cls.conn.execute(sql.SQL("GRANT USAGE,CREATE ON SCHEMA {} TO kappa_oauth_capability_owner,kappa_api_oauth_executor").format(sql.Identifier(cls.schema)))
         cls.conn.execute(sql.SQL("GRANT SELECT ON {}.kappa_ai_credit_balances,{}.kappa_ai_credit_ledger TO kappa_oauth_capability_owner").format(sql.Identifier(cls.schema),sql.Identifier(cls.schema)))
         cls.conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {}.kappa_resolve_session_tenant_context(text,uuid,boolean) TO kappa_oauth_capability_owner").format(sql.Identifier(cls.schema)))
         source = MIGRATION.read_text(encoding="utf-8")
