@@ -46,6 +46,10 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
                 return b"encrypted-verifier"
 
         class FakeCursor:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
             def execute(self, *args):
                 return None
             def fetchone(self):
@@ -102,6 +106,10 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
                 return b"encrypted-token"
 
         class FakeCursor:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
             def __init__(self):
                 self.calls = 0
             def execute(self, *args):
