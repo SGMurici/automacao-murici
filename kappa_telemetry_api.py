@@ -112,6 +112,7 @@ def create_cost_telemetry_blueprint(get_db_connection):
                 "paid_tokens": sum(x["input_tokens"] + x["output_tokens"] for x in operations if x["operation"] == "paid_extraction"),
                 "free_tokens": sum(x["input_tokens"] + x["output_tokens"] for x in operations if x["operation"] in {"free_editorial", "free_assistant"}),
                 "ssv_balance": int(balance_row[0]) if balance_row else 0,
+                "ssv_credits_validated": int(balance_row[1]) if balance_row and len(balance_row) > 1 else 0,
                 "operations": operations,
                 "costs_are_estimates": True,
             }), 200
