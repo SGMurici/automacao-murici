@@ -429,3 +429,12 @@ Routes: `POST /api/v1/gmail/recruitment/consent`, `POST /api/v1/gmail/recruitmen
 
 Google OAuth production activation requires a verified consent screen and authorized redirect URI for `GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI`. The `gmail.compose` scope may trigger Google restricted/sensitive-scope verification and legal/privacy review; no production activation is implied by this migration.
 
+
+
+## 0075 — Tenant/session cost telemetry
+
+Migration `0075_kappa_cost_telemetry.sql` adds an append-only aggregate event table keyed by tenant and SHA-256 session hash. It records operation class, provider-reported token counts, SSV credit counts, estimated BRL cost and timestamp only. It must not receive prompts, document text, email content, names, addresses or other PII.
+
+The API reads the aggregate for the authenticated session and obtains SSV balance/reward totals through a SECURITY DEFINER capability function with a fixed `pg_catalog` search path. The LinkedIn publisher worker receives no access. Gemini usage metadata is captured for paid extraction, free editorial planning and free assistant chat; Visual Kit generation records one image operation per successful output.
+
+Estimated prices are configured separately through `KAPPA_GEMINI_PAID_INPUT_BRL_PER_MILLION`, `KAPPA_GEMINI_PAID_OUTPUT_BRL_PER_MILLION`, `KAPPA_GEMINI_FREE_INPUT_BRL_PER_MILLION`, `KAPPA_GEMINI_FREE_OUTPUT_BRL_PER_MILLION`, and `KAPPA_IMAGEN_COST_PER_IMAGE_BRL`. Defaults are zero and mean unconfigured estimates, not free provider usage. This migration is additive and has not been applied to any shared database. PostgreSQL 16/18.7 contract execution remains a required CI gate.
