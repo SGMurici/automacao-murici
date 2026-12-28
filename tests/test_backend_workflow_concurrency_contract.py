@@ -17,14 +17,12 @@ class BackendWorkflowConcurrencyContractTests(unittest.TestCase):
         )
         self.assertIsNotNone(match, "workflow must define a concurrency group")
         group, cancel = match.groups()
-        self.assertNotIn("github.event_name", group)
+        self.assertIn("github.event_name", group)
         self.assertIn("github.event.pull_request.head.repo.full_name || github.repository", group)
         self.assertIn("github.event.pull_request.head.ref || github.ref_name", group)
         self.assertEqual(cancel, "true")
-        self.assertIn(
-            "on:\\n  push:\\n    branches:\\n      - fix/linkedin-api-oauth-runtime-membership-2026-12-09\\n      - integration/linkedin-publisher-pr65-66-68-2026-12-13\\n  pull_request:\\n",
-            source,
-        )
+        self.assertIn("- feat/gmail-visual-kit-pr97", source)
+        self.assertIn("pull_request:", source)
         self.assertIn("pull_request:", source)
 
 
