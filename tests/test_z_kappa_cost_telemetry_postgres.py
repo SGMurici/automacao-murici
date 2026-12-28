@@ -82,7 +82,7 @@ class CostTelemetryPostgresContractTests(unittest.TestCase):
         self.conn.execute("SET ROLE kappa_api_oauth_executor")
         try:
             self.conn.execute(
-                sql.SQL("SELECT {}.kappa_record_ai_cost_event_for_session(%s,%s,%s,%s,%s,%s,%s)").format(sql.Identifier(self.schema)),
+                sql.SQL("SELECT {}.kappa_record_ai_cost_event_for_session(%s,%s,%s,%s::integer,%s::integer,%s::integer,%s::numeric)").format(sql.Identifier(self.schema)),
                 ("a" * 64, self.tenant_id, "paid_extraction", 123, 45, 0, 0.005),
             )
             summary = self.conn.execute(
