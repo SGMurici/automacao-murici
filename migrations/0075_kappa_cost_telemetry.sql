@@ -63,8 +63,10 @@ $$;
           ON b.tenant_id=p_tenant_id AND b.user_id=v_user_id;
 END;
 $;
+GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner;
 ALTER FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(text,uuid)
     OWNER TO kappa_oauth_capability_owner;
+REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
 REVOKE ALL ON FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(text,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(text,uuid)
     TO kappa_api_oauth_executor;
