@@ -31,7 +31,7 @@ def record_cost_event(get_db_connection, tenant_id, session_hash, operation,
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT public.kappa_record_ai_cost_event_for_session(%s,%s,%s,%s,%s,%s,%s)",
+                "SELECT public.kappa_record_ai_cost_event_for_session(%s,%s,%s,%s::integer,%s::integer,%s::integer,%s::numeric)",
                 (session_hash, tenant_id, operation, input_tokens, output_tokens, credits, cost),
             )
         conn.commit()
