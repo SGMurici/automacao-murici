@@ -118,9 +118,9 @@ $welcome$;
 
 ALTER FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)
     OWNER TO kappa_oauth_capability_owner;
-REVOKE ALL ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid)
+REVOKE ALL ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)
     FROM PUBLIC,kappa_linkedin_publish_worker_executor;
-GRANT EXECUTE ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid)
+GRANT EXECUTE ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)
     TO kappa_api_oauth_executor;
 
 DO $guard$
@@ -129,7 +129,7 @@ BEGIN
     SELECT pg_catalog.pg_get_userbyid(p.proowner),p.prosecdef
       INTO v_owner,v_secdef
       FROM pg_catalog.pg_proc AS p
-     WHERE p.oid='public.kappa_grant_signup_welcome_credits(uuid,uuid)'::regprocedure;
+     WHERE p.oid='public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)'::regprocedure;
     IF v_owner IS DISTINCT FROM 'kappa_oauth_capability_owner' OR v_secdef IS DISTINCT FROM true THEN
         RAISE EXCEPTION 'Welcome credit capability owner/security-definer contract failed';
     END IF;
