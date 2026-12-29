@@ -204,6 +204,34 @@ def decrypt_payload(ciphertext):
     return payload
 
 
+
+def claim_challenge(conn, challenge_id):
+    """Atomically claim one pending OTP intent for synchronous request delivery."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """UPDATE otp_email_outbox
+               SET status = 'processing', attempts = attempts + 1,
+                   lease_token = gen_random_uuid(),
+                   lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
+                   updated_at = NOW()
+               WHERE challenge_id = %s AND status = 'pending'
+                 AND available_at <= NOW() AND attempts < %s
+                 AND EXISTS (
+                     SELECT 1 FROM otp_challenges c
+                     WHERE c.id = otp_email_outbox.challenge_id
+                       AND c.expires_at > NOW() AND c.consumed_at IS NULL
+                       AND c.delivery_status = 'pending'
+                 )
+               RETURNING challenge_id, payload_ciphertext, lease_token""",
+            (LEASE_SECONDS, challenge_id, TERMINAL_ATTEMPTS),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    return {"challenge_id": str(row[0]), "ciphertext": row[1],
+            "lease_token": str(row[2])}
+
+
 def mark_dispatching(conn, challenge_id, lease_token):
     """Persist the point after which an SMTP retry could duplicate a delivered message."""
     with conn.cursor() as cur:
