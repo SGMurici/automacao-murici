@@ -61,11 +61,15 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
                 )
             """)
             conn.execute("""
-                CREATE FUNCTION kappa_grant_signup_welcome_credits(p_user_id uuid,p_tenant_id uuid)
+                CREATE FUNCTION kappa_grant_signup_welcome_credits(p_user_id uuid,p_tenant_id uuid,p_signup_challenge_id uuid)
                 RETURNS TABLE(granted boolean,balance integer,reason text)
                 LANGUAGE plpgsql AS $welcome$
                 DECLARE v_entry_id integer; v_balance integer;
                 BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM otp_challenges c WHERE c.id=p_signup_challenge_id AND c.user_id=p_user_id AND c.purpose='signup' AND c.consumed_at IS NOT NULL) THEN
+                        RETURN QUERY SELECT false,NULL::integer,'signup_challenge_not_verified';
+                        RETURN;
+                    END IF;
                     IF NOT EXISTS (
                         SELECT 1 FROM app_users u
                         JOIN tenant_memberships m ON m.user_id=u.id
