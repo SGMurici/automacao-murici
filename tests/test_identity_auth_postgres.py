@@ -112,7 +112,7 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
                     VALUES(p_tenant_id,p_user_id,15)
                     ON CONFLICT(tenant_id,user_id)
                     DO UPDATE SET balance=kappa_ai_credit_balances.balance+15
-                    RETURNING balance INTO v_balance;
+                    RETURNING kappa_ai_credit_balances.balance INTO v_balance;
                     RETURN QUERY SELECT true,v_balance,'granted';
                 END;
                 $welcome$
