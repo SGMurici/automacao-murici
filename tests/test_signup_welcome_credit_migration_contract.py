@@ -34,6 +34,8 @@ class SignupWelcomeCreditMigrationContractTests(unittest.TestCase):
         self.assertIn("OWNER TO kappa_oauth_capability_owner", MIGRATION)
         self.assertIn("FROM PUBLIC,kappa_linkedin_publish_worker_executor", MIGRATION)
         self.assertIn("TO kappa_api_oauth_executor", MIGRATION)
+        self.assertIn("kappa_grant_signup_welcome_credits(uuid,uuid,uuid)", MIGRATION)
+        self.assertNotIn("kappa_grant_signup_welcome_credits(uuid,uuid)", MIGRATION)
         self.assertIn("API executor must use the welcome-credit capability", MIGRATION)
 
 
