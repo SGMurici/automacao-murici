@@ -1761,7 +1761,8 @@ def verify_auth_otp(purpose):
                 if not terms_version or not privacy_version:
                     return jsonify({"status": "erro", "mensagem": "Código inválido ou expirado."}), 400
                 tenant_id = identity_auth_core.activate_verified_signup(
-                    conn, user_id, bytes(identity_hash), data.get("display_name")
+                    conn, user_id, bytes(identity_hash), data.get("display_name"),
+                    signup_challenge_id=challenge_id,
                 )
                 if not tenant_id:
                     return jsonify({"status": "erro", "mensagem": "Código inválido ou expirado."}), 400
