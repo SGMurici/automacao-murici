@@ -32,6 +32,8 @@ class SignupWelcomeCreditMigrationContractTests(unittest.TestCase):
 
     def test_only_api_capability_can_execute_and_cannot_write_ledger_directly(self):
         self.assertIn("OWNER TO kappa_oauth_capability_owner", MIGRATION)
+        self.assertIn("ON public.otp_challenges TO kappa_oauth_capability_owner", MIGRATION)
+        self.assertIn("ON public.tenants TO kappa_oauth_capability_owner", MIGRATION)
         self.assertIn("FROM PUBLIC,kappa_linkedin_publish_worker_executor", MIGRATION)
         self.assertIn("TO kappa_api_oauth_executor", MIGRATION)
         self.assertIn("kappa_grant_signup_welcome_credits(uuid,uuid,uuid)", MIGRATION)
