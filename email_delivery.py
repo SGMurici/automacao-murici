@@ -53,7 +53,7 @@ def _smtp_config():
     try:
         sender = normalize_email_address(_required_env("SMTP_FROM"))
         port = int(os.getenv("SMTP_PORT", "587"))
-        timeout = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+        timeout = float(os.getenv("SMTP_TIMEOUT_SECONDS", "5"))
     except (TypeError, ValueError):
         raise EmailDeliveryError("Configuração SMTP inválida.") from None
     if not 1 <= port <= 65535 or not 1 <= timeout <= 30:
