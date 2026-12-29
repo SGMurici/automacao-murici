@@ -1594,14 +1594,6 @@ def _dispatch_otp_direct(challenge_id):
             conn.commit()
         return False
 
-    with get_db_connection() as conn:
-        dispatching = otp_email_outbox.mark_dispatching(
-            conn, job["challenge_id"], job["lease_token"]
-        )
-        conn.commit()
-    if not dispatching:
-        return False
-
     try:
         delivery = email_delivery.send_otp_email(
             payload["recipient"], payload["code"], payload["purpose"],
