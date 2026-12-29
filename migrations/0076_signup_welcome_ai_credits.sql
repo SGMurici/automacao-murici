@@ -118,6 +118,10 @@ $welcome$;
 
 ALTER FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)
     OWNER TO kappa_oauth_capability_owner;
+GRANT SELECT (id,user_id,purpose,consumed_at)
+    ON public.otp_challenges TO kappa_oauth_capability_owner;
+GRANT SELECT (id,tenant_type)
+    ON public.tenants TO kappa_oauth_capability_owner;
 REVOKE ALL ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)
     FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)
