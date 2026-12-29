@@ -64,7 +64,7 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
                 CREATE FUNCTION kappa_grant_signup_welcome_credits(p_user_id uuid,p_tenant_id uuid)
                 RETURNS TABLE(granted boolean,balance integer,reason text)
                 LANGUAGE plpgsql AS $welcome$
-                DECLARE v_entry_id uuid; v_balance integer;
+                DECLARE v_entry_id integer; v_balance integer;
                 BEGIN
                     IF NOT EXISTS (
                         SELECT 1 FROM app_users u
