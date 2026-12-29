@@ -51,6 +51,72 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
                 for statement in source.split(";"):
                     if statement.strip():
                         connection.execute(statement, prepare=False)
+
+            # Keep this isolated route fixture independent from the production
+            # credit-ledger migrations while exercising the same signup contract.
+            connection.execute("""
+                CREATE TABLE kappa_ai_credit_balances (
+                    tenant_id uuid NOT NULL,
+                    user_id uuid NOT NULL,
+                    balance integer NOT NULL DEFAULT 0,
+                    PRIMARY KEY (tenant_id,user_id)
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE kappa_ai_credit_ledger (
+                    tenant_id uuid NOT NULL,
+                    user_id uuid NOT NULL,
+                    credits integer NOT NULL,
+                    idempotency_key text NOT NULL UNIQUE
+                )
+            """)
+            connection.execute("""
+                CREATE FUNCTION kappa_grant_signup_welcome_credits(
+                    p_user_id uuid,p_tenant_id uuid,p_signup_challenge_id uuid
+                )
+                RETURNS TABLE(granted boolean,balance integer,reason text)
+                LANGUAGE plpgsql AS $welcome$
+                DECLARE v_inserted integer; v_balance integer;
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM otp_challenges c
+                        WHERE c.id=p_signup_challenge_id AND c.user_id=p_user_id
+                          AND c.purpose='signup' AND c.consumed_at IS NOT NULL
+                    ) THEN
+                        RETURN QUERY SELECT false,NULL::integer,'signup_challenge_not_verified';
+                        RETURN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM app_users u
+                        JOIN tenant_memberships m ON m.user_id=u.id
+                        JOIN tenants t ON t.id=m.tenant_id
+                        WHERE u.id=p_user_id AND u.status='active'
+                          AND t.id=p_tenant_id AND t.tenant_type='personal'
+                          AND m.role='owner' AND m.status='active'
+                    ) THEN
+                        RETURN QUERY SELECT false,NULL::integer,'unauthorized';
+                        RETURN;
+                    END IF;
+                    INSERT INTO kappa_ai_credit_ledger(tenant_id,user_id,credits,idempotency_key)
+                    VALUES(p_tenant_id,p_user_id,15,
+                        'welcome-signup:'||p_tenant_id::text||':'||p_user_id::text)
+                    ON CONFLICT(idempotency_key) DO NOTHING
+                    RETURNING 1 INTO v_inserted;
+                    IF v_inserted IS NULL THEN
+                        SELECT b.balance INTO v_balance FROM kappa_ai_credit_balances b
+                        WHERE b.tenant_id=p_tenant_id AND b.user_id=p_user_id;
+                        RETURN QUERY SELECT false,COALESCE(v_balance,0),'already_granted';
+                        RETURN;
+                    END IF;
+                    INSERT INTO kappa_ai_credit_balances(tenant_id,user_id,balance)
+                    VALUES(p_tenant_id,p_user_id,15)
+                    ON CONFLICT(tenant_id,user_id)
+                    DO UPDATE SET balance=kappa_ai_credit_balances.balance+15
+                    RETURNING balance INTO v_balance;
+                    RETURN QUERY SELECT true,v_balance,'granted';
+                END;
+                $welcome$
+            """)
         except Exception:
             cls.admin.execute(
                 sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
