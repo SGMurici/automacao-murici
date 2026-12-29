@@ -20,11 +20,14 @@ class SignupWelcomeCreditMigrationContractTests(unittest.TestCase):
         self.assertIn("t.tenant_type='personal'", MIGRATION)
         self.assertIn("m.role='owner'", MIGRATION)
         self.assertIn("m.status='active'", MIGRATION)
+        self.assertIn("c.purpose='signup'", MIGRATION)
+        self.assertIn("c.consumed_at IS NOT NULL", MIGRATION)
 
     def test_signup_activation_calls_grant_inside_the_signup_transaction(self):
         activation = IDENTITY_AUTH.split("def activate_verified_signup(", 1)[1]
         activation = activation.split("\ndef ", 1)[0]
         self.assertIn("kappa_grant_signup_welcome_credits", activation)
+        self.assertIn("signup_challenge_id", activation)
         self.assertIn('{"granted", "already_granted"}', activation)
 
     def test_only_api_capability_can_execute_and_cannot_write_ledger_directly(self):
