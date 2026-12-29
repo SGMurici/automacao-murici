@@ -58,7 +58,7 @@ def _smtp_config():
         raise EmailDeliveryError("Configuração SMTP inválida.") from None
     if not 1 <= port <= 65535 or not 1 <= timeout <= 30:
         raise EmailDeliveryError("Configuração SMTP inválida.")
-    username = os.getenv("SMTP_USERNAME", "").strip()
+    username = (os.getenv("SMTP_USERNAME", "").strip() or os.getenv("SMTP_USER", "").strip())
     password = os.getenv("SMTP_PASSWORD", "")
     if not username or not password:
         raise EmailDeliveryError("Credenciais SMTP incompletas.")
