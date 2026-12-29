@@ -210,7 +210,7 @@ def claim_challenge(conn, challenge_id):
     with conn.cursor() as cur:
         cur.execute(
             """UPDATE otp_email_outbox
-               SET status = 'processing', attempts = attempts + 1,
+               SET status = 'dispatching', attempts = attempts + 1,
                    lease_token = gen_random_uuid(),
                    lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
                    updated_at = NOW()
