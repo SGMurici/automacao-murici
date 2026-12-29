@@ -44,6 +44,57 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
                 for statement in source.split(";"):
                     if statement.strip():
                         conn.execute(statement, prepare=False)
+            conn.execute("""
+                CREATE TABLE kappa_ai_credit_balances (
+                    tenant_id uuid NOT NULL,
+                    user_id uuid NOT NULL,
+                    balance integer NOT NULL DEFAULT 0,
+                    PRIMARY KEY (tenant_id,user_id)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE kappa_ai_credit_ledger (
+                    tenant_id uuid NOT NULL,
+                    user_id uuid NOT NULL,
+                    credits integer NOT NULL,
+                    idempotency_key text NOT NULL UNIQUE
+                )
+            """)
+            conn.execute("""
+                CREATE FUNCTION kappa_grant_signup_welcome_credits(p_user_id uuid,p_tenant_id uuid)
+                RETURNS TABLE(granted boolean,balance integer,reason text)
+                LANGUAGE plpgsql AS $welcome$
+                DECLARE v_entry_id uuid; v_balance integer;
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM app_users u
+                        JOIN tenant_memberships m ON m.user_id=u.id
+                        JOIN tenants t ON t.id=m.tenant_id
+                        WHERE u.id=p_user_id AND u.status='active'
+                          AND t.id=p_tenant_id AND t.tenant_type='personal'
+                          AND m.role='owner' AND m.status='active'
+                    ) THEN
+                        RETURN QUERY SELECT false,NULL::integer,'unauthorized';
+                        RETURN;
+                    END IF;
+                    INSERT INTO kappa_ai_credit_ledger(tenant_id,user_id,credits,idempotency_key)
+                    VALUES(p_tenant_id,p_user_id,15,'welcome-signup:'||p_tenant_id::text||':'||p_user_id::text)
+                    ON CONFLICT(idempotency_key) DO NOTHING RETURNING 1 INTO v_entry_id;
+                    IF v_entry_id IS NULL THEN
+                        SELECT b.balance INTO v_balance FROM kappa_ai_credit_balances b
+                        WHERE b.tenant_id=p_tenant_id AND b.user_id=p_user_id;
+                        RETURN QUERY SELECT false,COALESCE(v_balance,0),'already_granted';
+                        RETURN;
+                    END IF;
+                    INSERT INTO kappa_ai_credit_balances(tenant_id,user_id,balance)
+                    VALUES(p_tenant_id,p_user_id,15)
+                    ON CONFLICT(tenant_id,user_id)
+                    DO UPDATE SET balance=kappa_ai_credit_balances.balance+15
+                    RETURNING balance INTO v_balance;
+                    RETURN QUERY SELECT true,v_balance,'granted';
+                END;
+                $welcome$
+            """)
         except Exception:
             cls.admin.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(cls.schema)))
             conn.close()
@@ -162,6 +213,21 @@ class EmailOtpAuthRoutePostgresTests(unittest.TestCase):
             self.assertIsNotNone(identity[0])
             self.assertNotIn(b"new.user@example.com", bytes(identity[1]))
             self.assertEqual(membership, ("personal", "owner"))
+            with self._connection() as conn:
+                welcome_balance = conn.execute(
+                    """SELECT balance FROM kappa_ai_credit_balances
+                       WHERE user_id = %s AND tenant_id = (
+                           SELECT tenant_id FROM tenant_memberships WHERE user_id = %s
+                       )""",
+                    (user_id, user_id),
+                ).fetchone()
+                welcome_entries = conn.execute(
+                    """SELECT COUNT(*) FROM kappa_ai_credit_ledger
+                       WHERE user_id = %s AND credits = 15""",
+                    (user_id,),
+                ).fetchone()[0]
+            self.assertEqual(welcome_balance, (15,))
+            self.assertEqual(welcome_entries, 1)
             with self._connection() as conn:
                 terms = conn.execute(
                     """SELECT policy_version, decision FROM consent_events
