@@ -230,7 +230,7 @@ def activate_verified_signup(
         )
         cur.execute(
             """SELECT granted, balance, reason
-               FROM public.kappa_grant_signup_welcome_credits(%s, %s)""",
+               FROM kappa_grant_signup_welcome_credits(%s, %s)""",
             (user_id, tenant_id),
         )
         welcome_result = cur.fetchone()
