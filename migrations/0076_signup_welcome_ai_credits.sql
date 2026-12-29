@@ -25,7 +25,8 @@ ALTER TABLE public.kappa_ai_credit_ledger
 
 CREATE OR REPLACE FUNCTION public.kappa_grant_signup_welcome_credits(
     p_user_id uuid,
-    p_tenant_id uuid
+    p_tenant_id uuid,
+    p_signup_challenge_id uuid
 ) RETURNS TABLE(granted boolean,balance integer,reason text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 AS $welcome$
@@ -34,8 +35,20 @@ DECLARE
     v_balance integer;
     v_idempotency_key text;
 BEGIN
-    IF p_user_id IS NULL OR p_tenant_id IS NULL THEN
+    IF p_user_id IS NULL OR p_tenant_id IS NULL OR p_signup_challenge_id IS NULL THEN
         RETURN QUERY SELECT false,NULL::integer,'invalid_request';
+        RETURN;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+          FROM public.otp_challenges AS c
+         WHERE c.id=p_signup_challenge_id
+           AND c.user_id=p_user_id
+           AND c.purpose='signup'
+           AND c.consumed_at IS NOT NULL
+    ) THEN
+        RETURN QUERY SELECT false,NULL::integer,'signup_challenge_not_verified';
         RETURN;
     END IF;
 
@@ -103,7 +116,7 @@ BEGIN
 END;
 $welcome$;
 
-ALTER FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid)
+ALTER FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid)
     OWNER TO kappa_oauth_capability_owner;
 REVOKE ALL ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid)
     FROM PUBLIC,kappa_linkedin_publish_worker_executor;
