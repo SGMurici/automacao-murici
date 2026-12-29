@@ -1517,7 +1517,14 @@ def auth_routes_ready(require_email_delivery=True):
 
 
 def trusted_auth_client_ip():
-    """Resolve the client IP only through an explicitly allowlisted proxy chain."""
+    """Resolve the client IP from the fixed XFF depth supplied by a trusted ingress peer.
+
+    TRUSTED_PROXY_CIDRS authenticates the immediate socket peer seen by Gunicorn.
+    Render may place public edge/load-balancer addresses in X-Forwarded-For before
+    the final loopback hop; those upstream addresses are not the Gunicorn peer and
+    must not be compared with the socket-peer CIDR allowlist. The configured hop
+    count selects the client address from the right-hand end of the header.
+    """
     try:
         hops = int(os.environ.get("TRUSTED_PROXY_HOPS", ""))
         if not 1 <= hops <= 5:
@@ -1526,20 +1533,22 @@ def trusted_auth_client_ip():
         peer = ipaddress.ip_address(request.remote_addr or "")
         if not any(peer.version == network.version and peer in network for network in networks):
             return None
+
         forwarded = request.headers.get("X-Forwarded-For", "")
         values = [item.strip() for item in forwarded.split(",") if item.strip()]
         if len(values) < hops:
             return None
-        for proxy_value in values[-(hops - 1):] if hops > 1 else []:
-            proxy_ip = ipaddress.ip_address(proxy_value)
-            if not any(
-                proxy_ip.version == network.version and proxy_ip in network
-                for network in networks
-            ):
-                return None
+
+        # The immediate Gunicorn peer is the trust boundary. Render's ingress
+        # constructs/appends the forwarded chain; validating its public edge
+        # addresses against the socket-peer CIDRs incorrectly rejects valid
+        # requests. Keep a fixed, bounded hop depth to prevent fallback to an
+        # attacker-controlled arbitrary leftmost value.
         candidate = ipaddress.ip_address(values[-hops])
         if isinstance(candidate, ipaddress.IPv6Address) and candidate.ipv4_mapped:
             candidate = candidate.ipv4_mapped
+        if candidate.is_unspecified or candidate.is_loopback or candidate.is_multicast:
+            return None
         return candidate.compressed
     except (ValueError, TypeError):
         return None
