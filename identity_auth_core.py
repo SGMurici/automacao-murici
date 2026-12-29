@@ -182,9 +182,11 @@ def latest_sent_challenge(conn, identity_lookup_hash, purpose):
 
 
 def activate_verified_signup(
-    conn, user_id, identity_lookup_hash, display_name=None
+    conn, user_id, identity_lookup_hash, display_name=None, signup_challenge_id=None
 ):
     """Activate a pending user and create their personal owner tenant atomically."""
+    if signup_challenge_id is None:
+        raise ValueError("Desafio de cadastro verificado é obrigatório.")
     if display_name is not None:
         if not isinstance(display_name, str):
             raise ValueError("Nome de exibição inválido.")
@@ -228,4 +230,12 @@ def activate_verified_signup(
                VALUES (%s, %s, 'owner', 'active')""",
             (tenant_id, user_id),
         )
+        cur.execute(
+            """SELECT granted, balance, reason
+               FROM kappa_grant_signup_welcome_credits(%s, %s, %s)""",
+            (user_id, tenant_id, signup_challenge_id),
+        )
+        welcome_result = cur.fetchone()
+        if not welcome_result or welcome_result[2] not in {"granted", "already_granted"}:
+            raise RuntimeError("Não foi possível conceder os créditos de boas-vindas.")
     return tenant_id

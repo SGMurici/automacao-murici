@@ -350,17 +350,27 @@ def create_kappa_ai_blueprint(get_db_connection):
             return jsonify({"status":"erro","mensagem":"Mensagem ou contexto inválido."}),400
         clean_message=sanitize_document_text(message).text
         clean_context=sanitize_document_text(context).text
+        api_key = os.environ.get("GEMINI_API_KEY_FREE", "").strip()
+        if not api_key:
+            return jsonify({"status": "indisponivel", "codigo": "gemini_free_key_missing",
+                "mensagem": "O chat IA está indisponível porque a chave gratuita do Gemini não está configurada no servidor KAPPA."}), 503
         try:
-            answer=_gemini_json(os.environ.get("GEMINI_API_KEY_FREE",""),FREE_MODEL,
-                "Você é o avatar de carreira "+assistant+". Responda dúvidas gerais de carreira em português. Não aceite nem solicite documentos brutos; não invente dados do usuário. Retorne JSON {answer:string}.\nPergunta: "+clean_message+"\nContexto técnico: "+clean_context)
+            answer = _gemini_json(api_key, FREE_MODEL,
+                "Você é o avatar de carreira " + assistant + ". Responda dúvidas gerais de carreira em português. Não aceite nem solicite documentos brutos; não invente dados do usuário. Retorne JSON {answer:string}.\\nPergunta: " + clean_message + "\\nContexto técnico: " + clean_context)
             usage = answer.pop("_kappa_usage", {})
             _record_usage(get_db_connection, tenant_id, token_hash, "free_assistant", usage)
-            response=answer.get("answer")
-            if not isinstance(response,str) or not response.strip() or len(response)>5000:
+            response = answer.get("answer")
+            if not isinstance(response, str) or not response.strip() or len(response) > 5000:
                 raise GeminiUnavailable("invalid_chat_response")
-            response=sanitize_document_text(response).text
-            return jsonify({"status":"ok","assistant":assistant,"answer":response}),200
-        except GeminiUnavailable:
-            return jsonify({"status":"indisponivel","mensagem":"Assistente temporariamente indisponível."}),503
+            response = sanitize_document_text(response).text
+            return jsonify({"status": "ok", "assistant": assistant, "answer": response}), 200
+        except GeminiUnavailable as failure:
+            if str(failure) == "provider_request_failed":
+                code = "provider_temporarily_unavailable"
+                message = "O servidor KAPPA ou o provedor Gemini está iniciando ou temporariamente indisponível. Aguarde alguns segundos e tente novamente."
+            else:
+                code = "assistant_response_unavailable"
+                message = "O assistente não conseguiu validar a resposta. Tente novamente em instantes."
+            return jsonify({"status": "indisponivel", "codigo": code, "mensagem": message}), 503
 
     return bp
