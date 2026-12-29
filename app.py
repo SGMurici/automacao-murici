@@ -1545,6 +1545,96 @@ def trusted_auth_client_ip():
         return None
 
 
+
+@app.get("/internal/admin/proxy-diagnostic")
+def admin_proxy_diagnostic():
+    """Return only a masked Gunicorn peer network and forwarded-hop count."""
+    expected = os.environ.get("ADMIN_BOOTSTRAP_TOKEN", "")
+    supplied = request.headers.get("X-Admin-Bootstrap-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(supplied, expected):
+        return jsonify({"status": "unauthorized"}), 401
+    try:
+        peer = ipaddress.ip_address(request.remote_addr or "")
+        prefix = 24 if peer.version == 4 else 16
+        network = ipaddress.ip_network(f"{peer}/{prefix}", strict=False)
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        hops = len([item for item in forwarded.split(",") if item.strip()])
+        return jsonify({
+            "remote_addr_cidr": str(network),
+            "forwarded_for_hops": hops,
+        })
+    except ValueError:
+        return jsonify({"status": "unavailable"}), 503
+
+
+def _otp_direct_smtp_enabled():
+    return os.environ.get("OTP_DIRECT_SMTP_FALLBACK", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def _dispatch_otp_direct(challenge_id):
+    """Deliver one committed outbox item; never retry after an ambiguous DATA phase."""
+    job = None
+    with get_db_connection() as conn:
+        job = otp_email_outbox.claim_challenge(conn, challenge_id)
+        conn.commit()
+    if not job:
+        return False
+
+    try:
+        payload = otp_email_outbox.decrypt_payload(job["ciphertext"])
+        if payload["challenge_id"] != job["challenge_id"]:
+            raise otp_email_outbox.OutboxPayloadError("OTP challenge mismatch")
+    except Exception:
+        with get_db_connection() as conn:
+            otp_email_outbox.mark_failure(
+                conn, job["challenge_id"], job["lease_token"], 8, True, "payload_invalid"
+            )
+            conn.commit()
+        return False
+
+    with get_db_connection() as conn:
+        dispatching = otp_email_outbox.mark_dispatching(
+            conn, job["challenge_id"], job["lease_token"]
+        )
+        conn.commit()
+    if not dispatching:
+        return False
+
+    try:
+        delivery = email_delivery.send_otp_email(
+            payload["recipient"], payload["code"], payload["purpose"],
+            expires_minutes=payload["expires_minutes"],
+        )
+    except email_delivery.EmailDeliveryUncertain:
+        with get_db_connection() as conn:
+            otp_email_outbox.mark_uncertain(conn, job["challenge_id"], job["lease_token"])
+            conn.commit()
+        return False
+    except email_delivery.EmailDeliveryError:
+        with get_db_connection() as conn:
+            otp_email_outbox.mark_failure(
+                conn, job["challenge_id"], job["lease_token"], 1, False, "provider_transient"
+            )
+            conn.commit()
+        return False
+    except Exception:
+        with get_db_connection() as conn:
+            otp_email_outbox.mark_uncertain(conn, job["challenge_id"], job["lease_token"])
+            conn.commit()
+        return False
+
+    # If finalization fails after SMTP accepted DATA, lease expiry is reconciled
+    # to uncertain; no blind resend is permitted.
+    with get_db_connection() as conn:
+        finalized = otp_email_outbox.mark_sent(
+            conn, job["challenge_id"], job["lease_token"], delivery["message_id"]
+        )
+        conn.commit()
+    return bool(finalized)
+
+
 def _auth_pepper(name):
     return identity_auth_core.required_pepper(name, os.environ)
 
@@ -1676,7 +1766,13 @@ def request_auth_otp(purpose):
         app.logger.exception("Falha interna ao preparar desafio de autenticação")
         return safe_error_response("Não foi possível iniciar a autenticação.")
 
-    # Delivery is asynchronous. The outbox row was committed with the challenge.
+    # The outbox intent is durable before optional in-request SMTP dispatch.
+    if challenge and _otp_direct_smtp_enabled():
+        try:
+            _dispatch_otp_direct(response_challenge_id)
+        except Exception:
+            # Keep the generic accepted response; never expose recipient/provider details.
+            app.logger.exception("Falha controlada na entrega direta de OTP")
     return _auth_accepted_response(response_challenge_id)
 
 
