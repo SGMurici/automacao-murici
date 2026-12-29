@@ -228,4 +228,12 @@ def activate_verified_signup(
                VALUES (%s, %s, 'owner', 'active')""",
             (tenant_id, user_id),
         )
+        cur.execute(
+            """SELECT granted, balance, reason
+               FROM public.kappa_grant_signup_welcome_credits(%s, %s)""",
+            (user_id, tenant_id),
+        )
+        welcome_result = cur.fetchone()
+        if not welcome_result or welcome_result[2] not in {"granted", "already_granted"}:
+            raise RuntimeError("Não foi possível conceder os créditos de boas-vindas.")
     return tenant_id
