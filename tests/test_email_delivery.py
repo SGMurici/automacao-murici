@@ -1,5 +1,8 @@
+import json
 import os
+import socket
 import unittest
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 import email_delivery
@@ -156,6 +159,63 @@ class EmailDeliveryTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.safe_code, "smtp_tls_error")
         self.assertNotIn("private TLS detail", str(raised.exception))
+
+
+    @patch("email_delivery.urllib.request.urlopen")
+    def test_sends_via_brevo_api_and_returns_message_id(self, urlopen):
+        os.environ["BREVO_API_KEY"] = "brevo-test-key"
+        response = MagicMock()
+        response.status = 201
+        response.read.return_value = b'{"messageId":"<brevo-message-id>"}'
+        urlopen.return_value.__enter__.return_value = response
+
+        result = email_delivery.send_otp_email(
+            "User@example.test", "00123456", "signup"
+        )
+
+        self.assertEqual(result["message_id"], "<brevo-message-id>")
+        args, kwargs = urlopen.call_args
+        request = args[0]
+        self.assertEqual(request.full_url, "https://api.brevo.com/v3/smtp/email")
+        self.assertEqual(request.get_header("Api-key"), "brevo-test-key")
+        self.assertEqual(kwargs["timeout"], 10)
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["sender"], {
+            "name": "KAPPA", "email": "no-reply@example.test"
+        })
+        self.assertEqual(payload["to"], [{"email": "user@example.test"}])
+        self.assertIn("textContent", payload)
+        self.assertIn("htmlContent", payload)
+
+    @patch("email_delivery.urllib.request.urlopen")
+    def test_sanitizes_brevo_401_and_400(self, urlopen):
+        os.environ["BREVO_API_KEY"] = "brevo-secret-key"
+        for status, expected in (
+            (401, "brevo_api_401_unauthorized"),
+            (400, "brevo_api_400_bad_request"),
+        ):
+            urlopen.side_effect = urllib.error.HTTPError(
+                "https://api.brevo.com/v3/smtp/email", status,
+                "private response", {}, None
+            )
+            with self.assertRaises(email_delivery.EmailDeliveryError) as raised:
+                email_delivery.send_otp_email(
+                    "user@example.test", "00123456", "signup"
+                )
+            self.assertEqual(raised.exception.safe_code, expected)
+            self.assertNotIn("brevo-secret-key", str(raised.exception))
+            self.assertNotIn("user@example.test", str(raised.exception))
+
+    @patch("email_delivery.urllib.request.urlopen")
+    def test_sanitizes_brevo_api_timeout(self, urlopen):
+        os.environ["BREVO_API_KEY"] = "brevo-secret-key"
+        urlopen.side_effect = socket.timeout("private timeout detail")
+        with self.assertRaises(email_delivery.EmailDeliveryError) as raised:
+            email_delivery.send_otp_email(
+                "user@example.test", "00123456", "signup"
+            )
+        self.assertEqual(raised.exception.safe_code, "brevo_api_timeout")
+        self.assertNotIn("private timeout detail", str(raised.exception))
 
 
 if __name__ == "__main__":

@@ -4,11 +4,15 @@ This module never sends mail at import time. It requires explicit SMTP
 configuration and enforces transport encryption. Exceptions are sanitized so
 provider responses and credentials are not exposed to API callers or logs.
 """
+import html
+import json
 import os
 import re
 import smtplib
 import socket
 import ssl
+import urllib.error
+import urllib.request
 from email.message import EmailMessage
 from email.utils import make_msgid
 
@@ -85,10 +89,92 @@ def _smtp_config():
     }
 
 
+def _brevo_api_config():
+    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    if not api_key:
+        return None
+    try:
+        sender = normalize_email_address(_required_env("SMTP_FROM"))
+    except (EmailDeliveryError, TypeError, ValueError):
+        raise EmailDeliveryError("Serviço de e-mail não configurado.", "smtp_config_missing") from None
+    return {"api_key": api_key, "sender": sender}
+
+
 def validate_email_config():
-    """Validate required SMTP settings without opening a network connection."""
-    _smtp_config()
+    """Validate the selected provider settings without opening a network connection."""
+    if os.getenv("BREVO_API_KEY", "").strip():
+        _brevo_api_config()
+    else:
+        _smtp_config()
     return True
+
+
+def _brevo_safe_error_code(exc):
+    """Map Brevo HTTP/transport failures to bounded codes without provider details."""
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 401:
+            return "brevo_api_401_unauthorized"
+        if exc.code == 400:
+            return "brevo_api_400_bad_request"
+        return "brevo_api_http_error"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "brevo_api_timeout"
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            return "brevo_api_timeout"
+        return "brevo_api_http_error"
+    return "brevo_api_http_error"
+
+
+def _send_brevo_api(recipient, code, purpose, expires_minutes, config):
+    message = build_otp_message(
+        recipient, code, purpose, expires_minutes, sender=config["sender"]
+    )
+    text_content = message.get_content()
+    escaped_body = html.escape(text_content).replace("\n", "<br>")
+    html_content = (
+        '<html><body><p>' + escaped_body + '</p></body></html>'
+    )
+    payload = {
+        "sender": {"name": "KAPPA", "email": config["sender"]},
+        "to": [{"email": recipient}],
+        "subject": PURPOSE_SUBJECTS[purpose],
+        "textContent": text_content,
+        "htmlContent": html_content,
+    }
+    request = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "api-key": config["api_key"],
+            "accept": "application/json",
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            if response.status != 201:
+                raise EmailDeliveryError(
+                    "O provedor recusou a mensagem.", "brevo_api_http_error"
+                )
+            result = json.loads(response.read().decode("utf-8"))
+        message_id = result.get("messageId") if isinstance(result, dict) else None
+        if not isinstance(message_id, str) or not message_id:
+            raise EmailDeliveryError(
+                "Resposta inválida do provedor de e-mail.", "brevo_api_http_error"
+            )
+        return {"message_id": message_id}
+    except urllib.error.HTTPError as exc:
+        safe_code = _brevo_safe_error_code(exc)
+        raise EmailDeliveryError(
+            "O provedor recusou a mensagem.", safe_code
+        ) from None
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        safe_code = _brevo_safe_error_code(exc)
+        raise EmailDeliveryError(
+            "Não foi possível concluir a entrega via API de e-mail.", safe_code
+        ) from None
 
 
 def build_otp_message(to_email, code, purpose, expires_minutes=10, sender=None):
@@ -149,8 +235,11 @@ def _smtp_safe_error_code(exc, phase):
 
 def send_otp_email(to_email, code, purpose, expires_minutes=10):
     """Send one OTP email and expose only stable, non-sensitive diagnostics."""
-    config = _smtp_config()
+    api_config = _brevo_api_config()
     recipient = normalize_email_address(to_email)
+    if api_config is not None:
+        return _send_brevo_api(recipient, code, purpose, expires_minutes, api_config)
+    config = _smtp_config()
     message = build_otp_message(
         recipient, code, purpose, expires_minutes, sender=config["sender"]
     )
