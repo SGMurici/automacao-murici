@@ -96,7 +96,10 @@ class DirectSmtpConfigurationTests(unittest.TestCase):
             "TERMS_POLICY_VERSION": "1.2",
             "PRIVACY_NOTICE_VERSION": "1.2",
         }
-        with patch.dict(os.environ, env, clear=False):
+        with patch.dict(os.environ, env, clear=False), \
+                patch("app._auth_pepper", return_value="test-pepper-value-0123456789-abcdef"), \
+                patch("app.identity_lookup.hash_identity_lookup", return_value="identity-hash"), \
+                patch("app.otp_email_outbox.enqueue"):
             response = client.post(
                 "/api/v1/auth/signup/request",
                 json={
