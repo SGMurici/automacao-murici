@@ -1576,12 +1576,6 @@ def admin_proxy_diagnostic():
         return jsonify({"status": "unavailable"}), 503
 
 
-def _otp_direct_smtp_enabled():
-    return os.environ.get("OTP_DIRECT_SMTP_FALLBACK", "false").strip().lower() in {
-        "1", "true", "yes", "on"
-    }
-
-
 def _dispatch_otp_direct(challenge_id):
     """Deliver one committed outbox item; never retry after an ambiguous DATA phase."""
     job = None
@@ -1608,12 +1602,20 @@ def _dispatch_otp_direct(challenge_id):
             payload["recipient"], payload["code"], payload["purpose"],
             expires_minutes=payload["expires_minutes"],
         )
-    except email_delivery.EmailDeliveryUncertain:
+    except email_delivery.EmailDeliveryUncertain as exc:
+        app.logger.warning(
+            "OTP SMTP delivery uncertain code=%s challenge_id=%s",
+            exc.safe_code, job["challenge_id"],
+        )
         with get_db_connection() as conn:
             otp_email_outbox.mark_uncertain(conn, job["challenge_id"], job["lease_token"])
             conn.commit()
         return False
-    except email_delivery.EmailDeliveryError:
+    except email_delivery.EmailDeliveryError as exc:
+        app.logger.warning(
+            "OTP SMTP delivery failed code=%s challenge_id=%s",
+            exc.safe_code, job["challenge_id"],
+        )
         with get_db_connection() as conn:
             otp_email_outbox.mark_failure(
                 conn, job["challenge_id"], job["lease_token"], 1, False, "provider_transient"
@@ -1767,8 +1769,12 @@ def request_auth_otp(purpose):
         app.logger.exception("Falha interna ao preparar desafio de autenticação")
         return safe_error_response("Não foi possível iniciar a autenticação.")
 
-    # The outbox intent is durable before optional in-request SMTP dispatch.
-    if challenge and _otp_direct_smtp_enabled():
+    # The encrypted outbox intent is durable before the immediate SMTP attempt.
+    # This first attempt runs inside the web request, so the Render web service
+    # does not depend on a separately billed worker for initial OTP delivery.
+    # Definite failures return the item to the outbox; ambiguous DATA failures
+    # are marked uncertain and are never blindly resent.
+    if challenge:
         try:
             _dispatch_otp_direct(response_challenge_id)
         except Exception:
