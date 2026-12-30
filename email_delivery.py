@@ -30,7 +30,7 @@ PURPOSE_SUBJECTS = {
 class EmailDeliveryError(RuntimeError):
     """Definite pre-acceptance or provider-rejection failure; retry policy is safe."""
 
-    def __init__(self, message, safe_code="smtp_delivery_failed"):
+    def __init__(self, message="Falha na entrega de e-mail.", safe_code="smtp_delivery_failed"):
         super().__init__(message)
         self.safe_code = safe_code
 
