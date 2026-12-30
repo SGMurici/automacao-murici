@@ -117,6 +117,46 @@ class EmailDeliveryTests(unittest.TestCase):
         client.send_message.assert_called_once()
         client.quit.assert_called_once()
 
+    @patch("email_delivery.smtplib.SMTP")
+    def test_logs_safe_code_for_brevo_authentication_535(self, smtp_cls):
+        client = MagicMock()
+        client.login.side_effect = email_delivery.smtplib.SMTPAuthenticationError(
+            535, b"private provider detail"
+        )
+        smtp_cls.return_value = client
+
+        with self.assertRaises(email_delivery.EmailDeliveryError) as raised:
+            email_delivery.send_otp_email("user@example.test", "00123456", "signup")
+
+        self.assertEqual(raised.exception.safe_code, "smtp_535_auth_failed")
+        self.assertNotIn("private provider detail", str(raised.exception))
+
+    @patch("email_delivery.smtplib.SMTP")
+    def test_logs_safe_code_for_brevo_sender_550(self, smtp_cls):
+        client = MagicMock()
+        client.send_message.side_effect = email_delivery.smtplib.SMTPSenderRefused(
+            550, b"private provider detail", "private-sender@example.test"
+        )
+        smtp_cls.return_value = client
+
+        with self.assertRaises(email_delivery.EmailDeliveryError) as raised:
+            email_delivery.send_otp_email("user@example.test", "00123456", "signup")
+
+        self.assertEqual(raised.exception.safe_code, "smtp_550_sender_or_account_inactive")
+        self.assertNotIn("private-sender@example.test", str(raised.exception))
+
+    @patch("email_delivery.smtplib.SMTP")
+    def test_logs_safe_code_for_starttls_failure(self, smtp_cls):
+        client = MagicMock()
+        client.starttls.side_effect = email_delivery.ssl.SSLError("private TLS detail")
+        smtp_cls.return_value = client
+
+        with self.assertRaises(email_delivery.EmailDeliveryError) as raised:
+            email_delivery.send_otp_email("user@example.test", "00123456", "signup")
+
+        self.assertEqual(raised.exception.safe_code, "smtp_tls_error")
+        self.assertNotIn("private TLS detail", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

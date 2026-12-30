@@ -67,6 +67,51 @@ class DirectSmtpConfigurationTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(email_delivery._smtp_config()["timeout"], 5.0)
 
+    @patch("app._dispatch_otp_direct")
+    @patch("app.otp_core.create_otp_challenge")
+    @patch("app.identity_auth_core.find_email_identity")
+    @patch("app.identity_auth_core.reserve_request_limits", return_value=True)
+    @patch("app.get_db_connection")
+    @patch("app.trusted_auth_client_ip", return_value="203.0.113.9")
+    @patch("app.auth_routes_ready", return_value=True)
+    def test_signup_request_dispatches_immediately_without_worker_flag(
+        self, auth_ready, client_ip, db_connection, reserve_limits,
+        find_identity, create_challenge, dispatch,
+    ):
+        from unittest.mock import MagicMock
+
+        connection = MagicMock()
+        db_connection.return_value.__enter__.return_value = connection
+        find_identity.return_value = {
+            "user_id": "00000000-0000-0000-0000-000000000001",
+            "user_status": "pending",
+            "verified_at": None,
+        }
+        create_challenge.return_value = {
+            "challenge_id": "00000000-0000-0000-0000-000000000002",
+            "code": "12345678",
+        }
+        client = application.app.test_client()
+        env = {
+            "TERMS_POLICY_VERSION": "1.2",
+            "PRIVACY_NOTICE_VERSION": "1.2",
+        }
+        with patch.dict(os.environ, env, clear=False), \
+                patch("app._auth_pepper", return_value="test-pepper-value-0123456789-abcdef"), \
+                patch("app.identity_lookup.hash_identity_lookup", return_value="identity-hash"), \
+                patch("app.otp_email_outbox.enqueue"):
+            response = client.post(
+                "/api/v1/auth/signup/request",
+                json={
+                    "email": "user@example.test",
+                    "terms_accepted": True,
+                    "privacy_notice_acknowledged": True,
+                },
+            )
+
+        self.assertEqual(response.status_code, 202)
+        dispatch.assert_called_once_with("00000000-0000-0000-0000-000000000002")
+
 
 if __name__ == "__main__":
     unittest.main()
