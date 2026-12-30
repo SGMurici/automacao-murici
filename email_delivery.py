@@ -95,7 +95,7 @@ def _brevo_api_config():
         return None
     try:
         sender = normalize_email_address(_required_env("SMTP_FROM"))
-    except EmailDeliveryError:
+    except (EmailDeliveryError, TypeError, ValueError):
         raise EmailDeliveryError("Serviço de e-mail não configurado.", "smtp_config_missing") from None
     return {"api_key": api_key, "sender": sender}
 
@@ -131,7 +131,7 @@ def _send_brevo_api(recipient, code, purpose, expires_minutes, config):
         recipient, code, purpose, expires_minutes, sender=config["sender"]
     )
     text_content = message.get_content()
-    escaped_body = html.escape(text_content).replace("\\n", "<br>")
+    escaped_body = html.escape(text_content).replace("\n", "<br>")
     html_content = (
         '<html><body><p>' + escaped_body + '</p></body></html>'
     )
