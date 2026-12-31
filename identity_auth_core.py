@@ -232,7 +232,7 @@ def activate_verified_signup(
         )
         cur.execute(
             """SELECT granted, balance, reason
-               FROM kappa_grant_signup_welcome_credits(%s, %s, %s)""",
+               FROM kappa_app.kappa_grant_signup_welcome_credits(%s::uuid, %s::uuid, %s::uuid)""",
             (user_id, tenant_id, signup_challenge_id),
         )
         welcome_result = cur.fetchone()
