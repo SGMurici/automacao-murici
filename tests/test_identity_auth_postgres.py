@@ -41,6 +41,7 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
         cls.admin.execute(
             sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
         )
+        cls.admin.execute("CREATE SCHEMA kappa_app")
         connection = psycopg.connect(DATABASE_URL, autocommit=True)
         connection.execute(
             sql.SQL("SET search_path TO {}").format(sql.Identifier(cls.schema))
@@ -71,7 +72,7 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
                 )
             """)
             connection.execute("""
-                CREATE FUNCTION kappa_grant_signup_welcome_credits(
+                CREATE FUNCTION kappa_app.kappa_grant_signup_welcome_credits(
                     p_user_id uuid,p_tenant_id uuid,p_signup_challenge_id uuid
                 )
                 RETURNS TABLE(granted boolean,balance integer,reason text)
@@ -130,6 +131,7 @@ class IdentityAuthRouteIntegrationTests(unittest.TestCase):
         cls.admin.execute(
             sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(cls.schema))
         )
+        cls.admin.execute("DROP SCHEMA IF EXISTS kappa_app CASCADE")
         cls.admin.close()
 
     def setUp(self):
