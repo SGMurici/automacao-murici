@@ -24,6 +24,15 @@ class IdentityAuthConfigurationTests(unittest.TestCase):
         )
         self.assertEqual(len(networks), 2)
 
+    def test_welcome_credit_function_is_schema_qualified_and_uuid_typed(self):
+        source = (Path(__file__).resolve().parents[1] / "identity_auth_core.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "FROM kappa_app.kappa_grant_signup_welcome_credits(%s::uuid, %s::uuid, %s::uuid)",
+            source,
+        )
+
     def test_required_pepper_requires_at_least_32_bytes(self):
         self.assertEqual(
             identity_auth_core.required_pepper(
