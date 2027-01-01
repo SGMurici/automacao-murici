@@ -19,6 +19,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from flask import Blueprint, jsonify, request
 from psycopg import sql as psql
 from linkedin_http import open_no_redirect
+import linkedin_publication_gate
 
 import identity_core
 from linkedin_envelope_hmac import (EnvelopeHMACError, load_hmac_key,
@@ -263,6 +264,12 @@ def create_linkedin_immediate_publish_blueprint(get_db_connection, safe_error_re
         token, auth, error = _auth()
         if error:
             return error
+        if linkedin_publication_gate.block_if_linkedin_publication_disabled("immediate_publish_api"):
+            return jsonify({
+                "status": "indisponivel",
+                "code": "linkedin_publication_disabled",
+                "mensagem": "Publicação externa LinkedIn desativada; habilite explicitamente LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED=true.",
+            }), 503
         tenant_id, token_hash = auth
         if request.mimetype != "multipart/form-data":
             return jsonify({"status": "erro", "mensagem": "Envie multipart/form-data; imagem PNG é opcional."}), 400

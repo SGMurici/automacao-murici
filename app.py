@@ -18,6 +18,7 @@ import psycopg
 from cryptography.fernet import Fernet
 
 import identity_core
+import linkedin_publication_gate
 import identity_auth_core
 import authorization_core
 import identity_lookup
@@ -810,6 +811,8 @@ def publish_linkedin_text(commentary):
     """
     Publica um post de texto no perfil pessoal autorizado.
     """
+    linkedin_publication_gate.log_legacy_publication_path_blocked("legacy_direct_publish")
+    raise RuntimeError("linkedin_legacy_publication_path_retired")
 
     access_token = linkedin_token_from_database()
     member_id = linkedin_member_id_from_database()
@@ -1169,6 +1172,13 @@ def scheduler_publish_one():
     Mantem uma conexao dedicada aberta durante toda a operacao para que
     o advisory lock continue ativo enquanto a chamada ao LinkedIn ocorre.
     """
+    linkedin_publication_gate.log_legacy_publication_path_blocked("legacy_scheduler")
+    return {
+        "status": "blocked",
+        "code": "linkedin_legacy_path_requires_human_approval",
+        "mensagem": "Rota legada desativada: publicação exige aprovação humana vinculada à sessão e ao tenant.",
+    }
+
     require_scheduler_schema()
 
     lock_conn = get_db_connection()
@@ -1423,10 +1433,8 @@ def readiness():
                 "tenant_linkedin_oauth_enabled": os.environ.get(
                     "LINKEDIN_OAUTH_CONNECTIONS_ENABLED", "false"
                 ).strip().lower() in {"1", "true", "yes", "on"},
-                "tenant_linkedin_publications_enabled": True,
-                "scheduled_dispatch_enabled": os.environ.get(
-                    "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED", "false"
-                ).strip().lower() in {"1", "true", "yes", "on"},
+                "tenant_linkedin_publications_enabled": linkedin_publication_gate.linkedin_publication_enabled(),
+                "scheduled_dispatch_enabled": linkedin_publication_gate.linkedin_publication_enabled(),
                 "scheduled_dispatch_authorization_required": True,
                 "scheduled_dispatch_platform_approval_required": False,
                 "scheduled_dispatch_release_approval_required": True,
@@ -3053,6 +3061,12 @@ def linkedin_publish():
 
     if auth_error:
         return auth_error
+    linkedin_publication_gate.log_legacy_publication_path_blocked("legacy_direct_publish_endpoint")
+    return jsonify({
+        "status": "bloqueado",
+        "code": "linkedin_legacy_path_requires_human_approval",
+        "mensagem": "Rota legada desativada. Use o fluxo autenticado com aprovação humana vinculada à sessão e ao tenant.",
+    }), 403
 
     if not request.is_json:
         return jsonify(
@@ -3628,6 +3642,9 @@ def scheduler_run():
 
         if result["status"] == "busy":
             return jsonify(result), 409
+
+        if result["status"] == "blocked":
+            return jsonify(result), 403
 
         if result["status"] == "incerto":
             return jsonify(result), 202

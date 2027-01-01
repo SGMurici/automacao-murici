@@ -80,6 +80,7 @@ class ImmediatePublishApiTests(unittest.TestCase):
             "LINKEDIN_ENVELOPE_HMAC_KEY": self.key,
             "TOKEN_ENCRYPTION_KEY": self.fernet_key.decode("ascii"),
             "LINKEDIN_API_VERSION": "202608",
+            "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true",
         }, clear=False)
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -136,6 +137,22 @@ class ImmediatePublishApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             immediate._png_dimensions(bytes(corrupt_crc))
 
+
+    def test_disabled_global_gate_blocks_valid_approved_immediate_publication(self):
+        with patch.dict(os.environ, {"LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "false"}), \
+             patch.object(immediate, "_linkedin_request") as provider, \
+             patch.object(immediate, "_mark_dispatch_intent") as dispatch_intent, \
+             self.assertLogs("kappa.linkedin.publication_gate", level="WARNING"):
+            response = self.client.post(
+                "/api/v1/linkedin/publish-approved",
+                data=self._form(),
+                headers=self.headers,
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json()["code"], "linkedin_publication_disabled")
+        provider.assert_not_called()
+        dispatch_intent.assert_not_called()
 
     def test_cross_tenant_or_wrong_connection_denial_never_calls_provider(self):
         self.rows.extend([(False, None, "failed", None, False, None)])
