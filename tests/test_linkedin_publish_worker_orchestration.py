@@ -71,7 +71,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         ]
 
     def test_disabled_flag_blocks_approved_queue_before_claim_or_provider_call(self):
-        with patch.dict("os.environ", {}, clear=True), \
+        with patch.dict("os.environ", {"LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true"}, clear=True), \
              patch.object(worker.capabilities, "recover_expired_leases") as recover, \
              patch.object(worker.capabilities, "claim_one") as claim, \
              patch.object(worker, "_provider_publish") as provider, \
