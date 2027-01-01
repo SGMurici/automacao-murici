@@ -91,9 +91,12 @@ class KappaGeminiApiPolicyTests(unittest.TestCase):
         provider.assert_not_called()
 
 
+    def test_free_model_default_uses_current_lite_model(self):
+        self.assertEqual(kappa_ai_api.FREE_MODEL, "gemini-3.5-flash-lite")
+
     @patch("kappa_ai_api.urllib.request.urlopen")
     @patch("kappa_ai_api.logging.getLogger")
-    def test_retired_model_404_falls_back_to_supported_flash_and_logs_safely(self, get_logger, urlopen):
+    def test_model_404_fails_closed_without_retrying_retired_model(self, get_logger, urlopen):
         import io
         import json
         import urllib.error
@@ -104,17 +107,14 @@ class KappaGeminiApiPolicyTests(unittest.TestCase):
                 "status": "NOT_FOUND", "message": "Requested model is not found."
             }}).encode("utf-8")),
         )
-        response = io.BytesIO(json.dumps({"candidates": [{
-            "content": {"parts": [{"text": '{"ok": true}'}]}
-        }]}).encode("utf-8"))
-        urlopen.side_effect = [provider_error, response]
+        urlopen.side_effect = provider_error
         logger = get_logger.return_value
 
-        result = kappa_ai_api._gemini_json("test-key-not-real", "gemini-1.5-flash", "private prompt")
+        with self.assertRaises(kappa_ai_api.GeminiUnavailable):
+            kappa_ai_api._gemini_json("test-key-not-real", "gemini-3.5-flash-lite", "private prompt")
 
-        self.assertTrue(result["ok"])
-        self.assertEqual(urlopen.call_count, 2)
-        self.assertIn("gemini-2.5-flash", urlopen.call_args_list[1].args[0].full_url)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertIn("gemini-3.5-flash-lite", urlopen.call_args.args[0].full_url)
         extra = logger.warning.call_args.kwargs["extra"]
         self.assertEqual(extra["http_status"], 404)
         self.assertEqual(extra["provider_error_status"], "NOT_FOUND")
