@@ -6,6 +6,11 @@ import app as application
 
 
 class SchedulerTenantIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.publication_flag = patch.dict("os.environ", {"LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true"}, clear=False)
+        self.publication_flag.start()
+        self.addCleanup(self.publication_flag.stop)
+
     def test_legacy_dispatch_selects_only_unscoped_queue_rows(self):
         lock_connection = MagicMock()
         lock_cursor = MagicMock()
