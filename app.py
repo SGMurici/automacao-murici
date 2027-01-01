@@ -811,8 +811,8 @@ def publish_linkedin_text(commentary):
     """
     Publica um post de texto no perfil pessoal autorizado.
     """
-    if linkedin_publication_gate.block_if_linkedin_publication_disabled("legacy_direct_publish"):
-        raise RuntimeError("linkedin_publication_disabled")
+    linkedin_publication_gate.log_legacy_publication_path_blocked("legacy_direct_publish")
+    raise RuntimeError("linkedin_legacy_publication_path_retired")
 
     access_token = linkedin_token_from_database()
     member_id = linkedin_member_id_from_database()
@@ -1172,12 +1172,13 @@ def scheduler_publish_one():
     Mantem uma conexao dedicada aberta durante toda a operacao para que
     o advisory lock continue ativo enquanto a chamada ao LinkedIn ocorre.
     """
-    if linkedin_publication_gate.block_if_linkedin_publication_disabled("legacy_scheduler"):
-        return {
-            "status": "blocked",
-            "code": "linkedin_publication_disabled",
-            "mensagem": "Publicação externa LinkedIn desativada; habilite explicitamente LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED=true.",
-        }
+    linkedin_publication_gate.log_legacy_publication_path_blocked("legacy_scheduler")
+    return {
+        "status": "blocked",
+        "code": "linkedin_legacy_path_requires_human_approval",
+        "mensagem": "Rota legada desativada: publicação exige aprovação humana vinculada à sessão e ao tenant.",
+    }
+
     require_scheduler_schema()
 
     lock_conn = get_db_connection()
@@ -3062,12 +3063,12 @@ def linkedin_publish():
 
     if auth_error:
         return auth_error
-    if linkedin_publication_gate.block_if_linkedin_publication_disabled("legacy_direct_publish_endpoint"):
-        return jsonify({
-            "status": "indisponivel",
-            "code": "linkedin_publication_disabled",
-            "mensagem": "Publicação externa LinkedIn desativada; habilite explicitamente LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED=true.",
-        }), 503
+    linkedin_publication_gate.log_legacy_publication_path_blocked("legacy_direct_publish_endpoint")
+    return jsonify({
+        "status": "bloqueado",
+        "code": "linkedin_legacy_path_requires_human_approval",
+        "mensagem": "Rota legada desativada. Use o fluxo autenticado com aprovação humana vinculada à sessão e ao tenant.",
+    }), 403
 
     if not request.is_json:
         return jsonify(
@@ -3645,7 +3646,7 @@ def scheduler_run():
             return jsonify(result), 409
 
         if result["status"] == "blocked":
-            return jsonify(result), 503
+            return jsonify(result), 403
 
         if result["status"] == "incerto":
             return jsonify(result), 202
