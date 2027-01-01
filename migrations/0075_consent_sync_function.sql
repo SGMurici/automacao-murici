@@ -35,7 +35,8 @@ BEGIN
 
     PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_user::text, 0));
 
-    FOR v_event IN SELECT value FROM jsonb_array_elements(p_events)
+    FOR v_event IN SELECT e.value FROM jsonb_array_elements(p_events) AS e(value)
+        ORDER BY (e.value->>'decided_at')::bigint ASC
     LOOP
         IF jsonb_typeof(v_event) <> 'object'
            OR NOT (v_event ?& ARRAY['event_id','document_id','version','decision','decided_at'])
@@ -56,6 +57,7 @@ BEGIN
         IF v_document_id IS NULL OR length(v_document_id) NOT BETWEEN 1 AND 100
            OR v_version IS NULL OR length(v_version) NOT BETWEEN 1 AND 120
            OR v_decision NOT IN ('granted','denied','revoked','acknowledged')
+           OR v_document_id NOT IN ('core-terms','privacy-notice','academic-documents','document-ocr','gmail-read','microsoft-mail-read','linkedin-publish','linkedin-analytics','career-data-sync','third-party-sharing')
            OR v_decided_at_ms IS NULL OR v_decided_at_ms < 0
            OR v_decided_at_ms > 4102444800000 THEN
             RAISE EXCEPTION 'Invalid consent event values' USING ERRCODE = '22023';
@@ -63,13 +65,14 @@ BEGIN
 
         INSERT INTO kappa_app.consent_events(
             id, user_id, tenant_id, purpose, policy_version, decision,
-            source, decided_at, metadata
-        )
+            source, decided_at, metadata, event_sequence
+        ) OVERRIDING SYSTEM VALUE
         VALUES(
             v_event_id, v_user, v_tenant, v_document_id, v_version, v_decision,
             'android_consent_sync',
             pg_catalog.to_timestamp(v_decided_at_ms::double precision / 1000.0),
-            pg_catalog.jsonb_build_object('event_id', v_event_id::text)
+            pg_catalog.jsonb_build_object('event_id', v_event_id::text),
+            v_decided_at_ms
         )
         ON CONFLICT (id) DO NOTHING;
 
