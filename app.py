@@ -1985,7 +1985,7 @@ def api_sync_consent_events():
 
             with conn.cursor() as cur:
                 cur.execute(
-                    """SELECT public.kappa_sync_consent_events_for_session(
+                    """SELECT kappa_app.kappa_sync_consent_events_for_session(
                            %s,%s,%s::jsonb
                        )""",
                     (session_hash, tenant_id, json.dumps(events, separators=(",", ":"))),
