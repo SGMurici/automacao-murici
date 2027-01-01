@@ -21,7 +21,7 @@ from document_extraction_service import validate_extraction_result
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 MAX_JSON_BYTES = 256 * 1024
 PAID_MODEL = os.environ.get("GEMINI_MODEL_PAID", "gemini-2.5-flash")
-FREE_MODEL = os.environ.get("GEMINI_MODEL_FREE", "gemini-2.5-flash")
+FREE_MODEL = os.environ.get("GEMINI_MODEL_FREE", "gemini-3.5-flash-lite")
 
 
 class GeminiUnavailable(RuntimeError):
@@ -46,8 +46,6 @@ def _gemini_json(api_key, model, prompt, schema=None):
         payload["generationConfig"]["responseSchema"] = schema
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     models = [model]
-    if model != "gemini-2.5-flash":
-        models.append("gemini-2.5-flash")
     result = None
     for candidate_model in models:
         req = urllib.request.Request(
