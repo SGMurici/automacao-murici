@@ -1433,10 +1433,8 @@ def readiness():
                 "tenant_linkedin_oauth_enabled": os.environ.get(
                     "LINKEDIN_OAUTH_CONNECTIONS_ENABLED", "false"
                 ).strip().lower() in {"1", "true", "yes", "on"},
-                "tenant_linkedin_publications_enabled": True,
-                "scheduled_dispatch_enabled": os.environ.get(
-                    "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED", "false"
-                ).strip().lower() in {"1", "true", "yes", "on"},
+                "tenant_linkedin_publications_enabled": linkedin_publication_gate.linkedin_publication_enabled(),
+                "scheduled_dispatch_enabled": linkedin_publication_gate.linkedin_publication_enabled(),
                 "scheduled_dispatch_authorization_required": True,
                 "scheduled_dispatch_platform_approval_required": False,
                 "scheduled_dispatch_release_approval_required": True,
