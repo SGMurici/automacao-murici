@@ -12,7 +12,7 @@ class SchedulerDispatcherTests(unittest.TestCase):
              self.assertLogs("kappa.linkedin.publication_gate", level="WARNING"):
             result = application.scheduler_publish_one()
         self.assertEqual(result["status"], "blocked")
-        self.assertEqual(result["code"], "linkedin_publication_disabled")
+        self.assertEqual(result["code"], "linkedin_legacy_path_requires_human_approval")
         database.assert_not_called()
 
     def test_scheduler_delegates_otp_and_continues_cleanup_and_editorial(self):
