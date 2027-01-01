@@ -3062,6 +3062,12 @@ def linkedin_publish():
 
     if auth_error:
         return auth_error
+    if linkedin_publication_gate.block_if_linkedin_publication_disabled("legacy_direct_publish_endpoint"):
+        return jsonify({
+            "status": "indisponivel",
+            "code": "linkedin_publication_disabled",
+            "mensagem": "Publicação externa LinkedIn desativada; habilite explicitamente LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED=true.",
+        }), 503
 
     if not request.is_json:
         return jsonify(
@@ -3637,6 +3643,9 @@ def scheduler_run():
 
         if result["status"] == "busy":
             return jsonify(result), 409
+
+        if result["status"] == "blocked":
+            return jsonify(result), 503
 
         if result["status"] == "incerto":
             return jsonify(result), 202
