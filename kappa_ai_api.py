@@ -27,6 +27,13 @@ class GeminiUnavailable(RuntimeError):
     pass
 
 
+def _safe_provider_message(value):
+    message = str(value or "")[:512]
+    message = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[redacted]", message)
+    message = re.sub(r"(?i)(key=)[^&\\s]+", r"\\1[redacted]", message)
+    return message
+
+
 def _gemini_json(api_key, model, prompt, schema=None):
     if not isinstance(api_key, str) or not api_key.strip():
         raise GeminiUnavailable("provider_key_missing")
@@ -37,21 +44,65 @@ def _gemini_json(api_key, model, prompt, schema=None):
     if schema:
         payload["generationConfig"]["responseSchema"] = schema
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        GEMINI_ENDPOINT.format(model=model) + "?key=" + urllib.parse.quote(api_key),
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=35) as response:
-            result = json.loads(response.read(1024 * 1024).decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-        raise GeminiUnavailable("provider_request_failed") from None
+    models = [model]
+    if model != "gemini-2.5-flash":
+        models.append("gemini-2.5-flash")
+    result = None
+    for candidate_model in models:
+        req = urllib.request.Request(
+            GEMINI_ENDPOINT.format(model=candidate_model) + "?key=" + urllib.parse.quote(api_key),
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=35) as response:
+                result = json.loads(response.read(1024 * 1024).decode("utf-8"))
+            break
+        except urllib.error.HTTPError as error:
+            try:
+                provider_body = json.loads(error.read(8192).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError, OSError):
+                provider_body = {}
+            provider_error = provider_body.get("error") if isinstance(provider_body, dict) else {}
+            provider_error = provider_error if isinstance(provider_error, dict) else {}
+            error_status = _safe_provider_message(provider_error.get("status"))
+            error_message = _safe_provider_message(provider_error.get("message") or "Provider HTTP error")
+            logging.getLogger(__name__).warning(
+                "gemini_provider_http_error",
+                extra={
+                    "gemini_model": candidate_model,
+                    "http_status": int(error.code),
+                    "provider_error_status": error_status,
+                    "provider_error_message": error_message,
+                },
+            )
+            if int(error.code) == 404 and candidate_model != models[-1]:
+                continue
+            raise GeminiUnavailable("provider_request_failed") from None
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as error:
+            logging.getLogger(__name__).warning(
+                "gemini_provider_transport_error",
+                extra={
+                    "gemini_model": candidate_model,
+                    "http_status": None,
+                    "provider_error_status": "TRANSPORT_ERROR",
+                    "provider_error_message": _safe_provider_message(getattr(error, "reason", error)),
+                },
+            )
+            raise GeminiUnavailable("provider_request_failed") from None
+    if result is None:
+        raise GeminiUnavailable("provider_request_failed")
     try:
         text = result["candidates"][0]["content"]["parts"][0]["text"]
         parsed = json.loads(text)
     except (KeyError, IndexError, TypeError, ValueError):
+        logging.getLogger(__name__).warning(
+            "gemini_provider_response_invalid",
+            extra={"gemini_model": models[-1], "http_status": 200,
+                   "provider_error_status": "INVALID_JSON_RESPONSE",
+                   "provider_error_message": "Missing or invalid JSON candidate"},
+        )
         raise GeminiUnavailable("provider_response_invalid") from None
     if not isinstance(parsed, dict):
         raise GeminiUnavailable("provider_response_invalid")
