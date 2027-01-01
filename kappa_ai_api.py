@@ -69,27 +69,31 @@ def _gemini_json(api_key, model, prompt, schema=None):
             provider_error = provider_error if isinstance(provider_error, dict) else {}
             error_status = _safe_provider_message(provider_error.get("status"))
             error_message = _safe_provider_message(provider_error.get("message") or "Provider HTTP error")
+            log_fields = {
+                "event": "gemini_provider_http_error",
+                "gemini_model": candidate_model,
+                "http_status": int(error.code),
+                "provider_error_status": error_status,
+                "provider_error_message": error_message,
+            }
             logging.getLogger(__name__).warning(
-                "gemini_provider_http_error",
-                extra={
-                    "gemini_model": candidate_model,
-                    "http_status": int(error.code),
-                    "provider_error_status": error_status,
-                    "provider_error_message": error_message,
-                },
+                json.dumps(log_fields, ensure_ascii=False, separators=(",", ":")),
+                extra=log_fields,
             )
             if int(error.code) == 404 and candidate_model != models[-1]:
                 continue
             raise GeminiUnavailable("provider_request_failed") from None
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as error:
+            log_fields = {
+                "event": "gemini_provider_transport_error",
+                "gemini_model": candidate_model,
+                "http_status": None,
+                "provider_error_status": "TRANSPORT_ERROR",
+                "provider_error_message": _safe_provider_message(getattr(error, "reason", error)),
+            }
             logging.getLogger(__name__).warning(
-                "gemini_provider_transport_error",
-                extra={
-                    "gemini_model": candidate_model,
-                    "http_status": None,
-                    "provider_error_status": "TRANSPORT_ERROR",
-                    "provider_error_message": _safe_provider_message(getattr(error, "reason", error)),
-                },
+                json.dumps(log_fields, ensure_ascii=False, separators=(",", ":")),
+                extra=log_fields,
             )
             raise GeminiUnavailable("provider_request_failed") from None
     if result is None:
