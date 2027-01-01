@@ -81,7 +81,12 @@ class AuthenticatedSessionRouteTests(unittest.TestCase):
         self.assertEqual(payload["usuario"]["id"], "user-1")
         self.assertEqual(len(payload["tenants"]), 2)
         self.assertEqual(payload["tenants"][0]["papel"], "owner")
-        query, params = connection.fake_cursor.calls[0]
+        membership_call = next(
+            (call for call in connection.fake_cursor.calls if "FROM tenant_memberships AS m" in call[0]),
+            None,
+        )
+        self.assertIsNotNone(membership_call)
+        query, params = membership_call
         self.assertIn("m.user_id = %s", query)
         self.assertIn("m.status = 'active'", query)
         self.assertEqual(params, ("user-1",))
