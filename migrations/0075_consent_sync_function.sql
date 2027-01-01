@@ -21,8 +21,10 @@ DECLARE
     v_processed integer := 0;
     v_rows integer := 0;
 BEGIN
-    IF p_events IS NULL OR jsonb_typeof(p_events) <> 'array'
-       OR jsonb_array_length(p_events) < 1 OR jsonb_array_length(p_events) > 6 THEN
+    IF p_events IS NULL OR jsonb_typeof(p_events) <> 'array' THEN
+        RAISE EXCEPTION 'Invalid consent event batch' USING ERRCODE = '22023';
+    END IF;
+    IF jsonb_array_length(p_events) < 1 OR jsonb_array_length(p_events) > 6 THEN
         RAISE EXCEPTION 'Invalid consent event batch' USING ERRCODE = '22023';
     END IF;
 
@@ -35,8 +37,7 @@ BEGIN
 
     PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_user::text, 0));
 
-    FOR v_event IN SELECT e.value FROM jsonb_array_elements(p_events) AS e(value)
-        ORDER BY (e.value->>'decided_at')::bigint ASC
+    FOR v_event IN SELECT value FROM jsonb_array_elements(p_events)
     LOOP
         IF jsonb_typeof(v_event) <> 'object'
            OR NOT (v_event ?& ARRAY['event_id','document_id','version','decision','decided_at'])
@@ -54,9 +55,10 @@ BEGIN
             RAISE EXCEPTION 'Invalid consent event fields' USING ERRCODE = '22023';
         END;
 
-        IF v_document_id IS NULL OR length(v_document_id) NOT BETWEEN 1 AND 100
+        IF v_event_id IS NULL
+           OR v_document_id IS NULL OR length(v_document_id) NOT BETWEEN 1 AND 100
            OR v_version IS NULL OR length(v_version) NOT BETWEEN 1 AND 120
-           OR v_decision NOT IN ('granted','denied','revoked','acknowledged')
+           OR v_decision IS NULL OR v_decision NOT IN ('granted','denied','revoked','acknowledged')
            OR v_document_id NOT IN ('core-terms','privacy-notice','academic-documents','document-ocr','gmail-read','microsoft-mail-read','linkedin-publish','linkedin-analytics','career-data-sync','third-party-sharing')
            OR v_decided_at_ms IS NULL OR v_decided_at_ms < 0
            OR v_decided_at_ms > 4102444800000 THEN
