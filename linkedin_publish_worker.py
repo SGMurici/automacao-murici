@@ -22,6 +22,7 @@ import psycopg
 from cryptography.fernet import Fernet, InvalidToken
 
 import linkedin_publish_capabilities as capabilities
+import linkedin_publication_gate
 from linkedin_http import open_no_redirect
 
 
@@ -231,6 +232,8 @@ def _provider_publish(access_token, member_subject, content, api_version):
 
 
 def process_one(connection_factory, *, token_encryption_key, linkedin_api_version=None):
+    if linkedin_publication_gate.block_if_linkedin_publication_disabled("tenant_queue_worker"):
+        return {"status": "blocked", "code": "linkedin_publication_disabled"}
     # Validate local credentials/configuration before claiming a queue row.
     # A malformed key or API version must never strand a post after dispatch intent.
     cipher = _fernet(token_encryption_key)
@@ -354,7 +357,7 @@ def run_forever(connection_factory, *, token_encryption_key, linkedin_api_versio
             token_encryption_key=token_encryption_key,
             linkedin_api_version=linkedin_api_version,
         )
-        if result["status"] == "idle":
+        if result["status"] in {"idle", "blocked"}:
             time.sleep(idle_seconds)
         else:
             logger.info("LinkedIn publication worker result: status=%s queue_id=%s",
@@ -484,9 +487,7 @@ def main(argv=None):
         logger.info("LinkedIn worker database identity preflight passed")
         return {"status": "ready"}
 
-    automatic_publishing_enabled = os.environ.get(
-        "LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED", "false"
-    ).strip().lower() in {"1", "true", "yes", "on"}
+    automatic_publishing_enabled = linkedin_publication_gate.linkedin_publication_enabled()
     if not automatic_publishing_enabled:
         raise RuntimeError(
             "Scheduled LinkedIn publishing is disabled until explicitly authorized for rollout after technical readiness checks"
