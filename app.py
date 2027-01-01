@@ -18,6 +18,7 @@ import psycopg
 from cryptography.fernet import Fernet
 
 import identity_core
+import linkedin_publication_gate
 import identity_auth_core
 import authorization_core
 import identity_lookup
@@ -810,6 +811,8 @@ def publish_linkedin_text(commentary):
     """
     Publica um post de texto no perfil pessoal autorizado.
     """
+    if linkedin_publication_gate.block_if_linkedin_publication_disabled("legacy_direct_publish"):
+        raise RuntimeError("linkedin_publication_disabled")
 
     access_token = linkedin_token_from_database()
     member_id = linkedin_member_id_from_database()
@@ -1169,6 +1172,12 @@ def scheduler_publish_one():
     Mantem uma conexao dedicada aberta durante toda a operacao para que
     o advisory lock continue ativo enquanto a chamada ao LinkedIn ocorre.
     """
+    if linkedin_publication_gate.block_if_linkedin_publication_disabled("legacy_scheduler"):
+        return {
+            "status": "blocked",
+            "code": "linkedin_publication_disabled",
+            "mensagem": "Publicação externa LinkedIn desativada; habilite explicitamente LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED=true.",
+        }
     require_scheduler_schema()
 
     lock_conn = get_db_connection()
