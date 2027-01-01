@@ -1,5 +1,6 @@
 """Two-tier Gemini API for KAPPA. No source documents or prompts are persisted."""
 import hashlib
+import logging
 import json
 import os
 import re
@@ -30,7 +31,7 @@ class GeminiUnavailable(RuntimeError):
 def _safe_provider_message(value):
     message = str(value or "")[:512]
     message = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[redacted]", message)
-    message = re.sub(r"(?i)(key=)[^&\\s]+", r"\\1[redacted]", message)
+    message = re.sub(r"(?i)(key=)[^&\s]+", r"\1[redacted]", message)
     return message
 
 
