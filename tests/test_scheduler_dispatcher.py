@@ -6,6 +6,15 @@ import app as application
 
 
 class SchedulerDispatcherTests(unittest.TestCase):
+    def test_disabled_global_gate_blocks_legacy_scheduler_before_database_access(self):
+        with patch.dict("os.environ", {}, clear=True), \
+             patch.object(application, "get_db_connection") as database, \
+             self.assertLogs("kappa.linkedin.publication_gate", level="WARNING"):
+            result = application.scheduler_publish_one()
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["code"], "linkedin_publication_disabled")
+        database.assert_not_called()
+
     def test_scheduler_delegates_otp_and_continues_cleanup_and_editorial(self):
         events = []
 
