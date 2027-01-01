@@ -11,38 +11,13 @@ class SchedulerTenantIsolationTests(unittest.TestCase):
         self.publication_flag.start()
         self.addCleanup(self.publication_flag.stop)
 
-    def test_legacy_dispatch_selects_only_unscoped_queue_rows(self):
-        lock_connection = MagicMock()
-        lock_cursor = MagicMock()
-        lock_cursor.__enter__.return_value = lock_cursor
-        lock_cursor.__exit__.return_value = False
-        lock_cursor.fetchone.return_value = (True,)
-        lock_connection.cursor.return_value = lock_cursor
-
-        queue_connection = MagicMock()
-        queue_cursor = MagicMock()
-        queue_cursor.__enter__.return_value = queue_cursor
-        queue_cursor.__exit__.return_value = False
-        queue_cursor.fetchone.return_value = None
-        queue_connection.__enter__.return_value = queue_connection
-        queue_connection.__exit__.return_value = False
-        queue_connection.cursor.return_value = queue_cursor
-
-        with (
-            patch.object(application, "require_scheduler_schema"),
-            patch.object(application, "scheduler_recover_expired_processing", return_value=0),
-            patch.object(
-                application,
-                "get_db_connection",
-                side_effect=[lock_connection, queue_connection],
-            ),
-        ):
+    def test_legacy_dispatch_is_retired_even_when_global_flag_is_true(self):
+        with patch.object(application, "get_db_connection") as database:
             result = application.scheduler_publish_one()
 
-        self.assertEqual(result["status"], "idle")
-        selection = queue_cursor.execute.call_args[0][0]
-        self.assertIn("tenant_id IS NULL", selection)
-        lock_connection.close.assert_called_once_with()
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["code"], "linkedin_legacy_path_requires_human_approval")
+        database.assert_not_called()
 
 
 if __name__ == "__main__":
