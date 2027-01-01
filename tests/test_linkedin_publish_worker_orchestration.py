@@ -20,6 +20,9 @@ class _Connection:
 
 class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
     def setUp(self):
+        self.publication_flag = patch.dict("os.environ", {"LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true"}, clear=False)
+        self.publication_flag.start()
+        self.addCleanup(self.publication_flag.stop)
         self.queue_id = 73
         self.lease = uuid4()
         self.tenant_id = uuid4()
@@ -66,6 +69,22 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
             patch.object(worker.capabilities, "retry", return_value=True),
             patch.object(worker.capabilities, "finalize_success", return_value=True),
         ]
+
+    def test_disabled_flag_blocks_approved_queue_before_claim_or_provider_call(self):
+        with patch.dict("os.environ", {}, clear=True), \
+             patch.object(worker.capabilities, "recover_expired_leases") as recover, \
+             patch.object(worker.capabilities, "claim_one") as claim, \
+             patch.object(worker, "_provider_publish") as provider, \
+             self.assertLogs("kappa.linkedin.publication_gate", level="WARNING"):
+            result = worker.process_one(
+                self.connection_factory, token_encryption_key=self.key,
+                linkedin_api_version="202612",
+            )
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["code"], "linkedin_publication_disabled")
+        recover.assert_not_called()
+        claim.assert_not_called()
+        provider.assert_not_called()
 
     def test_ambiguous_provider_outcome_is_quarantined_without_retry(self):
         patches = self._base_patches()
