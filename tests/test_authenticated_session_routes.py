@@ -18,6 +18,9 @@ class FakeCursor:
     def execute(self, query, params=None):
         self.calls.append((query, params))
 
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
     def fetchall(self):
         return self.rows
 
