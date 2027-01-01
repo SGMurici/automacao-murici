@@ -58,7 +58,7 @@ class ConsentSyncRouteTests(unittest.TestCase):
         self.assertEqual(response.get_json()["synced_events"], 1)
         self.assertIn("kappa_app.kappa_sync_consent_events_for_session", captured["sql"])
         self.assertEqual(captured["params"][1], UUID(TENANT_ID))
-        self.assertEqual(captured["params"][2], __import__("json").dumps(events, separators=(",", ":")))
+        self.assertEqual(__import__("json").loads(captured["params"][2]), events)
 
     def test_sync_rejects_empty_batch_before_database_access(self):
         with patch("app.get_db_connection") as database:
