@@ -184,5 +184,46 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
         self.assertEqual(google.call_count, 1)
 
 
+    @patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None))
+    def test_record_consent_calls_schema_qualified_runtime_routine(self, auth):
+        from datetime import datetime, timezone
+
+        captured = {}
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def execute(self, sql, params):
+                captured["sql"] = sql
+                captured["params"] = params
+            def fetchone(self):
+                return ("granted", "gmail-recruitment-draft-v1", 1, datetime.now(timezone.utc))
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def cursor(self):
+                return FakeCursor()
+            def commit(self):
+                return None
+
+        self.db_factory.side_effect = lambda: FakeConnection()
+        response = self.client.post(
+            "/api/v1/gmail/recruitment/consent",
+            json={"decision": "granted"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            "kappa_app.kappa_record_gmail_recruitment_draft_consent_for_session",
+            captured["sql"],
+        )
+        self.assertEqual(captured["params"], ("digest", "tenant", "granted"))
+        self.assertTrue(response.json["draft_only"])
+
 if __name__ == "__main__":
     unittest.main()
