@@ -161,6 +161,43 @@ def ensure_pending_email_identity(
     return find_email_identity(conn, identity_lookup_hash)
 
 
+
+def ensure_personal_owner_tenant(conn, user_id):
+    """Return an active personal tenant, creating one atomically when absent."""
+    with conn.cursor() as cur:
+        # Serialize provisioning for this account without taking broad table locks.
+        cur.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"kappa-personal-tenant:{user_id}",),
+        )
+        cur.execute(
+            """SELECT t.id
+               FROM tenant_memberships AS m
+               JOIN tenants AS t ON t.id = m.tenant_id
+               WHERE m.user_id = %s
+                 AND m.status = 'active'
+                 AND t.tenant_type = 'personal'
+               ORDER BY t.created_at, t.id
+               LIMIT 1""",
+            (user_id,),
+        )
+        existing = cur.fetchone()
+        if existing:
+            return existing[0]
+
+        tenant_id = uuid.uuid4()
+        cur.execute(
+            "INSERT INTO tenants (id, tenant_type, display_name) VALUES (%s, 'personal', %s)",
+            (tenant_id, "Meu espaço KAPPA"),
+        )
+        cur.execute(
+            """INSERT INTO tenant_memberships
+               (tenant_id, user_id, role, status)
+               VALUES (%s, %s, 'owner', 'active')""",
+            (tenant_id, user_id),
+        )
+        return tenant_id
+
 def latest_sent_challenge(conn, identity_lookup_hash, purpose):
     with conn.cursor() as cur:
         cur.execute(

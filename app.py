@@ -2030,6 +2030,9 @@ def api_current_user():
             if not user_id:
                 return jsonify({"status": "erro", "mensagem": "Sessão inválida ou expirada."}), 401
 
+            # Legacy/partially provisioned accounts receive a personal owner tenant
+            # before the tenant list is returned. Provisioning is idempotent per user.
+            identity_auth_core.ensure_personal_owner_tenant(conn, user_id)
             with conn.cursor() as cur:
                 cur.execute(
                     """SELECT t.id, t.tenant_type, t.display_name, m.role
@@ -2037,7 +2040,8 @@ def api_current_user():
                        JOIN tenants AS t ON t.id = m.tenant_id
                        WHERE m.user_id = %s
                          AND m.status = 'active'
-                       ORDER BY t.created_at, t.id""",
+                       ORDER BY CASE WHEN t.tenant_type = 'personal' THEN 0 ELSE 1 END,
+                                t.created_at, t.id""",
                     (user_id,),
                 )
                 memberships = cur.fetchall()
