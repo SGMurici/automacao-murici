@@ -23,3 +23,12 @@ def block_if_linkedin_publication_disabled(component):
         str(component)[:96],
     )
     return True
+
+
+def log_legacy_publication_path_blocked(component):
+    """Audit rejection of legacy paths that cannot prove human approval."""
+    logger.warning(
+        "linkedin_publication_blocked flag=%s component=%s reason=approval_capability_required",
+        FLAG_NAME,
+        str(component)[:96],
+    )
