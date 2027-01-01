@@ -91,5 +91,58 @@ class KappaGeminiApiPolicyTests(unittest.TestCase):
         provider.assert_not_called()
 
 
+    @patch("kappa_ai_api.urllib.request.urlopen")
+    @patch("kappa_ai_api.logging.getLogger")
+    def test_retired_model_404_falls_back_to_supported_flash_and_logs_safely(self, get_logger, urlopen):
+        import io
+        import json
+        import urllib.error
+
+        provider_error = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com/", 404, "Not Found", {},
+            io.BytesIO(json.dumps({"error": {
+                "status": "NOT_FOUND", "message": "Requested model is not found."
+            }}).encode("utf-8")),
+        )
+        response = io.BytesIO(json.dumps({"candidates": [{
+            "content": {"parts": [{"text": '{"ok": true}'}]}
+        }]}).encode("utf-8"))
+        urlopen.side_effect = [provider_error, response]
+        logger = get_logger.return_value
+
+        result = kappa_ai_api._gemini_json("test-key-not-real", "gemini-1.5-flash", "private prompt")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(urlopen.call_count, 2)
+        self.assertIn("gemini-2.5-flash", urlopen.call_args_list[1].args[0].full_url)
+        extra = logger.warning.call_args.kwargs["extra"]
+        self.assertEqual(extra["http_status"], 404)
+        self.assertEqual(extra["provider_error_status"], "NOT_FOUND")
+        self.assertNotIn("private prompt", str(logger.warning.call_args))
+        self.assertNotIn("test-key-not-real", str(logger.warning.call_args))
+
+    @patch("kappa_ai_api.urllib.request.urlopen")
+    @patch("kappa_ai_api.logging.getLogger")
+    def test_gemini_quota_http_error_is_logged_and_fails_closed(self, get_logger, urlopen):
+        import io
+        import json
+        import urllib.error
+
+        provider_error = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com/", 429, "Too Many Requests", {},
+            io.BytesIO(json.dumps({"error": {
+                "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded."
+            }}).encode("utf-8")),
+        )
+        urlopen.side_effect = provider_error
+        with self.assertRaises(kappa_ai_api.GeminiUnavailable):
+            kappa_ai_api._gemini_json("test-key-not-real", "gemini-2.5-flash", "private prompt")
+        extra = get_logger.return_value.warning.call_args.kwargs["extra"]
+        self.assertEqual(extra["http_status"], 429)
+        self.assertEqual(extra["provider_error_status"], "RESOURCE_EXHAUSTED")
+        self.assertEqual(extra["provider_error_message"], "Quota exceeded.")
+        self.assertNotIn("private prompt", str(get_logger.return_value.warning.call_args))
+
+
 if __name__ == "__main__":
     unittest.main()

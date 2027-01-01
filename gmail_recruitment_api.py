@@ -145,7 +145,7 @@ def create_gmail_recruitment_blueprint(get_db_connection):
   try:
    with get_db_connection() as conn:
     with conn.cursor() as cur:
-     cur.execute("SELECT decision,policy_version,event_sequence,decided_at FROM public.kappa_record_gmail_recruitment_draft_consent_for_session(%s,%s,%s)",(digest,tenant,decision))
+     cur.execute("SELECT decision,policy_version,event_sequence,decided_at FROM kappa_app.kappa_record_gmail_recruitment_draft_consent_for_session(%s,%s,%s)",(digest,tenant,decision))
      row=cur.fetchone()
     conn.commit()
    return jsonify({"status":"ok","decision":row[0],"policy_version":row[1],"event_sequence":row[2],"decided_at":row[3].isoformat(),"scope":"gmail.compose","draft_only":True}),200
