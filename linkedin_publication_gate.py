@@ -10,7 +10,7 @@ def linkedin_publication_enabled(environ=None):
     """Only an explicit normalized 'true' enables external publication."""
     source = os.environ if environ is None else environ
     value = source.get(FLAG_NAME)
-    return isinstance(value, str) and value.strip().lower() == "true"
+    return isinstance(value, str) and value.strip() == "true"
 
 
 def block_if_linkedin_publication_disabled(component):
