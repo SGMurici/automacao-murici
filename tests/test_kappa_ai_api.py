@@ -105,7 +105,7 @@ class KappaGeminiApiPolicyTests(unittest.TestCase):
             }}).encode("utf-8")),
         )
         response = io.BytesIO(json.dumps({"candidates": [{
-            "content": {"parts": [{"text": "{\\"ok\\": true}"}]}
+            "content": {"parts": [{"text": '{"ok": true}'}]}
         }]}).encode("utf-8"))
         urlopen.side_effect = [provider_error, response]
         logger = get_logger.return_value
