@@ -71,7 +71,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         ]
 
     def test_disabled_flag_blocks_approved_queue_before_claim_or_provider_call(self):
-        with patch.dict("os.environ", {"LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true"}, clear=True), \
+        with patch.dict("os.environ", {}, clear=True), \
              patch.object(worker.capabilities, "recover_expired_leases") as recover, \
              patch.object(worker.capabilities, "claim_one") as claim, \
              patch.object(worker, "_provider_publish") as provider, \
@@ -280,7 +280,7 @@ class LinkedInPublishWorkerOrchestrationTests(unittest.TestCase):
         claim.assert_not_called()
 
     def test_missing_api_version_fails_before_claiming_a_publication(self):
-        with patch.dict("os.environ", {}, clear=True), \
+        with patch.dict("os.environ", {"LINKEDIN_AUTOMATIC_PUBLISHING_ENABLED": "true"}, clear=True), \
              patch.object(worker.capabilities, "recover_expired_leases") as recover, \
              patch.object(worker.capabilities, "claim_one") as claim:
             with self.assertRaisesRegex(ValueError, "LINKEDIN_API_VERSION is required"):
