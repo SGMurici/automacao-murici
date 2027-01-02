@@ -328,6 +328,12 @@ def linkedin_oauth_start():
         return response
     except Exception as error:
         _log_oauth_start_failure(error)
+        database_reason = getattr(getattr(error, "diag", None), "message_primary", "")
+        if database_reason == "Active recently authenticated session and tenant membership required":
+            return _error(
+                "A sessão não atende ao requisito de autenticação recente ou o vínculo com o espaço de trabalho está inativo. Entre novamente com o código OTP e tente outra vez.",
+                428,
+            )
         return _error("Não foi possível iniciar a autorização LinkedIn. Verifique sessão, membership e configuração OAuth.", 503)
 
 
