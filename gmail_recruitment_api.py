@@ -92,6 +92,14 @@ def _log_oauth_start_failure(error):
  logger.error(json.dumps({"event":"oauth_start_failed","provider":"gmail_recruitment",
   "error_type":type(error).__name__,"reason":reason},ensure_ascii=False))
 
+def _log_recruitment_messages_failure(error):
+ status=getattr(error,"code",None)
+ logger.error(json.dumps({
+  "event":"gmail_recruitment_messages_failed",
+  "error_type":type(error).__name__,
+  "upstream_status":status if isinstance(status,int) else None
+ },ensure_ascii=False))
+
 def _post_form(url,values):
  req=urllib.request.Request(url,data=urllib.parse.urlencode(values).encode(),headers={"Content-Type":"application/x-www-form-urlencoded"},method="POST")
  with _opener().open(req,timeout=20) as res: return json.loads(res.read(262144).decode())
@@ -192,7 +200,12 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    mobile=data.get("client","api")=="android"
    state=("m1_" if mobile else "")+secrets.token_urlsafe(32); verifier=secrets.token_urlsafe(64); challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
    with get_db_connection() as conn:
-    with conn.cursor() as cur: cur.execute("SELECT public.kappa_create_gmail_recruitment_oauth_state_for_session(%s,%s,%s,%s,%s)",(digest,tenant,hashlib.sha256(state.encode()).hexdigest(),_fernet().encrypt(verifier.encode()),STATE_TTL)); ok=cur.fetchone()[0]
+    with conn.cursor() as cur:
+     cur.execute("SELECT user_id FROM kappa_app.kappa_resolve_session_tenant_context(%s,%s,true)",(digest,tenant))
+     if not cur.fetchone():
+      return jsonify({"status":"reauth_required","mensagem":"A sessão não atende ao requisito de autenticação recente ou o vínculo com o espaço de trabalho está inativo. Entre novamente com o código OTP e tente outra vez."}),428
+     cur.execute("SELECT public.kappa_create_gmail_recruitment_oauth_state_for_session(%s,%s,%s,%s,%s)",(digest,tenant,hashlib.sha256(state.encode()).hexdigest(),_fernet().encrypt(verifier.encode()),STATE_TTL))
+     ok=cur.fetchone()[0]
     conn.commit()
    if not ok:return jsonify({"status":"erro","mensagem":"Conceda o consentimento específico para leitura de recrutamento e criação de rascunhos antes de conectar o Google."}),403
    params={"client_id":cid,"redirect_uri":redirect_uri,"response_type":"code","scope":" ".join(SCOPES),"access_type":"offline","prompt":"consent","include_granted_scopes":"false","state":state,"code_challenge":challenge,"code_challenge_method":"S256"}
@@ -274,7 +287,9 @@ def create_gmail_recruitment_blueprint(get_db_connection):
       "triage":{"requires_human_review":True,"external_action_allowed":False,"categories":["entrevista"] if event else ["contato_recrutador"],"priority":"normal"},
       "process_details":{"stage":"entrevista" if event else "contato_inicial","event_date":event.get("date") if event else None,"event_time":event.get("time") if event else None,"summary":sanitize_document_text(text).text[:1200],"company":None,"role":None,"response_deadline":None,"location":None,"link":None,"vacancy_description":None},"reply_draft":None})
    return jsonify({"status":"ok","mode":"gmail_readonly_recruitment_triage","provider":"google_gmail","external_action_allowed":False,"server_persisted_message_content":False,"messages":items,"count":len(items),"max_results":20})
-  except Exception:return jsonify({"status":"indisponivel","mensagem":"Não foi possível consultar mensagens de recrutamento."}),503
+  except Exception as error:
+   _log_recruitment_messages_failure(error)
+   return jsonify({"status":"indisponivel","mensagem":"Não foi possível consultar mensagens de recrutamento."}),503
 
  @bp.post("/api/v1/gmail/create-reply-draft")
  def create_reply_draft():

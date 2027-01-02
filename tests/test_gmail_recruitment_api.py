@@ -47,14 +47,16 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
                 return b"encrypted-verifier"
 
         class FakeCursor:
+            def __init__(self):
+                self.calls = 0
             def __enter__(self):
                 return self
             def __exit__(self, *args):
                 return False
             def execute(self, *args):
-                return None
+                self.calls += 1
             def fetchone(self):
-                return (True,)
+                return ("user-id",) if self.calls == 1 else (True,)
 
         class FakeConnection:
             def __enter__(self):
@@ -75,6 +77,38 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
         self.assertTrue(state.startswith("m1_"))
         self.assertEqual(authorization.scheme, "https")
         self.assertEqual(authorization.netloc, "accounts.google.com")
+
+    @patch.object(gmail, "_google_config", return_value=("client-id", "client-secret", gmail.GMAIL_RECRUITMENT_REDIRECT_URI))
+    @patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None))
+    def test_oauth_start_requires_recent_authentication_before_creating_state(self, auth, config):
+        captured = {"statements": []}
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def execute(self, sql, params):
+                captured["statements"].append(sql)
+            def fetchone(self):
+                return None
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def cursor(self):
+                return FakeCursor()
+            def commit(self):
+                return None
+
+        self.db_factory.side_effect = lambda: FakeConnection()
+        response = self.client.post("/api/v1/gmail/recruitment/oauth/start", json={"client": "android"})
+        self.assertEqual(response.status_code, 428)
+        self.assertEqual(response.json["status"], "reauth_required")
+        self.assertIn("kappa_resolve_session_tenant_context", captured["statements"][0])
+        self.assertEqual(len(captured["statements"]), 1)
 
     def test_mobile_oauth_denial_redirects_with_only_sanitized_error_flag(self):
         state = "m1_" + "A" * 43
