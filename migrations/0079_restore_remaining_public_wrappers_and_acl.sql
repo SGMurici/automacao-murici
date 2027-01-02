@@ -222,6 +222,7 @@ GRANT EXECUTE ON FUNCTION public.kappa_mark_linkedin_reauthorization_required_fo
 -- Restore the AdMob reward-intent status capability from migration 0071.
 -- Its exact historical contract is retained; only moved tables/functions are qualified under kappa_app.
 GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET TRUE;
+GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner;
 SET ROLE kappa_oauth_capability_owner;
 CREATE OR REPLACE FUNCTION public.kappa_get_admob_reward_intent_status_for_session(
     p_session_token_hash text,
@@ -291,12 +292,14 @@ REVOKE ALL ON FUNCTION public.kappa_get_admob_reward_intent_status_for_session(t
     FROM PUBLIC,kappa_linkedin_publish_worker_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_get_admob_reward_intent_status_for_session(text,uuid,uuid)
     TO kappa_api_oauth_executor;
+REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
 RESET ROLE;
 GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET FALSE;
 
 -- Restore the two historical key-rotation worker functions from migration 0069.
 -- They operate on the current kappa_app domain-record table and remain restricted to the sync worker.
 GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET TRUE;
+GRANT CREATE ON SCHEMA public TO kappa_oauth_capability_owner;
 SET ROLE kappa_oauth_capability_owner;
 CREATE OR REPLACE FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(
     p_target_key_version smallint
@@ -369,6 +372,7 @@ GRANT EXECUTE ON FUNCTION public.kappa_read_android_sync_domain_record_for_rekey
     TO kappa_sync_worker_executor;
 GRANT EXECUTE ON FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(uuid,uuid,text,text,bigint,smallint,bytea,text,smallint)
     TO kappa_sync_worker_executor;
+REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
 REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
 RESET ROLE;
 GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET FALSE;
