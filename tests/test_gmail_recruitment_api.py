@@ -225,5 +225,49 @@ class GmailRecruitmentDraftRouteTests(unittest.TestCase):
         self.assertEqual(captured["params"], ("digest", "tenant", "granted"))
         self.assertTrue(response.json["draft_only"])
 
+
+class GmailOAuthConfigurationTests(unittest.TestCase):
+    def test_google_config_accepts_legacy_oauth_aliases_and_trims_values(self):
+        with patch.dict(os.environ, {
+            "GOOGLE_CLIENT_ID": "   ",
+            "GOOGLE_OAUTH_CLIENT_ID": " legacy-client ",
+            "GOOGLE_CLIENT_SECRET": "",
+            "GOOGLE_OAUTH_CLIENT_SECRET": " legacy-secret ",
+            "GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI": "  ",
+        }, clear=True):
+            self.assertEqual(gmail._google_config(), (
+                "legacy-client",
+                "legacy-secret",
+                gmail.GMAIL_RECRUITMENT_REDIRECT_URI,
+            ))
+
+    def test_google_config_prefers_primary_names_and_trims_redirect(self):
+        with patch.dict(os.environ, {
+            "GOOGLE_CLIENT_ID": " primary-client ",
+            "GOOGLE_OAUTH_CLIENT_ID": "legacy-client",
+            "GOOGLE_CLIENT_SECRET": " primary-secret ",
+            "GOOGLE_OAUTH_CLIENT_SECRET": "legacy-secret",
+            "GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI": (
+                "  " + gmail.GMAIL_RECRUITMENT_REDIRECT_URI + "  "
+            ),
+        }, clear=True):
+            self.assertEqual(gmail._google_config(), (
+                "primary-client",
+                "primary-secret",
+                gmail.GMAIL_RECRUITMENT_REDIRECT_URI,
+            ))
+
+    def test_oauth_start_logs_structured_reason_when_configuration_fails(self):
+        app = Flask(__name__)
+        app.register_blueprint(gmail.create_gmail_recruitment_blueprint(Mock()))
+        client = app.test_client()
+        with patch.object(gmail, "_auth", return_value=("raw", "digest", "tenant", None)), \
+             patch.object(gmail, "_google_config", side_effect=RuntimeError("google_oauth_credentials_unavailable")), \
+             self.assertLogs(gmail.logger, level="ERROR") as captured:
+            response = client.post("/api/v1/gmail/recruitment/oauth/start", json={"client": "android"})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('"provider": "gmail_recruitment"', captured.output[0])
+        self.assertIn("google_oauth_credentials_unavailable", captured.output[0])
+
 if __name__ == "__main__":
     unittest.main()
