@@ -6,6 +6,7 @@ returns access-token material to the Android client.
 """
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -99,6 +100,7 @@ TICKET_TTL_SECONDS = 600
 STATE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 TICKET_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MAX_PROVIDER_JSON_BYTES = 64 * 1024
+logger = logging.getLogger(__name__)
 
 
 def _app_link_redirect(result, ticket=None):
@@ -168,15 +170,17 @@ def _linkedin_oauth_connections_enabled():
 
 
 def _required_config():
-    client_id = os.environ.get("LINKEDIN_CLIENT_ID")
-    client_secret = os.environ.get("LINKEDIN_CLIENT_SECRET")
-    # The redirect URI is part of the registered LinkedIn application contract.
-    # Keep one canonical value in code so an otherwise valid legacy Render
-    # credential pair does not require a redundant environment variable.
-    # If an override is present, fail closed unless it is byte-for-byte canonical.
-    redirect_uri = os.environ.get("LINKEDIN_CUSTOMER_REDIRECT_URI", CUSTOMER_REDIRECT_URI)
+    client_id = os.environ.get("LINKEDIN_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("LINKEDIN_CLIENT_SECRET", "").strip()
+    # Accept the deployed legacy redirect variable, but keep the callback
+    # contract pinned to the single registered HTTPS URI.
+    redirect_uri = (
+        os.environ.get("LINKEDIN_CUSTOMER_REDIRECT_URI", "").strip()
+        or os.environ.get("LINKEDIN_REDIRECT_URI", "").strip()
+        or CUSTOMER_REDIRECT_URI
+    )
     if not client_id or not client_secret:
-        raise RuntimeError("Customer LinkedIn OAuth credentials unavailable")
+        raise RuntimeError("linkedin_oauth_credentials_unavailable")
     try:
         parsed = urllib.parse.urlsplit(redirect_uri)
         parsed_port = parsed.port
@@ -192,6 +196,20 @@ def _required_config():
     ):
         raise RuntimeError("Customer LinkedIn redirect URI must match the canonical HTTPS callback")
     return client_id, client_secret, CUSTOMER_REDIRECT_URI
+
+
+def _log_oauth_start_failure(error):
+    reason = " ".join(str(error).split())[:240] or "unspecified"
+    for key in ("LINKEDIN_CLIENT_SECRET", "DATABASE_URL", "TOKEN_ENCRYPTION_KEY"):
+        secret = os.environ.get(key, "").strip()
+        if secret:
+            reason = reason.replace(secret, "[REDACTED]")
+    logger.error(json.dumps({
+        "event": "oauth_start_failed",
+        "provider": "linkedin",
+        "error_type": type(error).__name__,
+        "reason": reason,
+    }, ensure_ascii=False))
 
 
 def _read_provider_json(response):
@@ -308,7 +326,8 @@ def linkedin_oauth_start():
         })
         response.headers["Cache-Control"] = "no-store"
         return response
-    except Exception:
+    except Exception as error:
+        _log_oauth_start_failure(error)
         return _error("Não foi possível iniciar a autorização LinkedIn. Verifique sessão, membership e configuração OAuth.", 503)
 
 
