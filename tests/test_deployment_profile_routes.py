@@ -148,11 +148,14 @@ class DeploymentProfileRouteTests(unittest.TestCase):
         missing = set(result["readiness_payload"]["missing_settings"])
         self.assertIn("LINKEDIN_CUSTOMER_REDIRECT_URI_CANONICAL", missing)
 
-    def test_full_profile_preserves_existing_google_and_legacy_route_registration(self):
+    def test_full_profile_uses_session_bound_gmail_recruitment_routes(self):
         result = run_profile(None)
         routes = set(result["rules"])
         self.assertEqual(result["profile"], "full")
-        self.assertIn("/api/v1/gmail/oauth/start", routes)
+        self.assertNotIn("/api/v1/gmail/oauth/start", routes)
+        self.assertIn("/api/v1/gmail/recruitment/oauth/start", routes)
+        self.assertIn("/api/v1/gmail/recruitment-messages", routes)
+        self.assertIn("/api/v1/gmail/create-reply-draft", routes)
         self.assertIn("/api/v1/linkedin/oauth/start", routes)
         self.assertIn("/api/v1/sync/capabilities", routes)
         self.assertIn("/api/v1/sync/operations", routes)
