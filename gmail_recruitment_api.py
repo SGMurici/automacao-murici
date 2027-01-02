@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -26,6 +27,8 @@ GOOGLE_AUTH="https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL="https://oauth2.googleapis.com/token"
 GMAIL_BASE="https://gmail.googleapis.com/gmail/v1/users/me"
 STATE_TTL=600
+GMAIL_RECRUITMENT_REDIRECT_URI="https://automacao-murici.onrender.com/api/v1/gmail/recruitment/oauth/callback"
+logger=logging.getLogger(__name__)
 
 def _fernet():
  key=os.environ.get("TOKEN_ENCRYPTION_KEY","")
@@ -58,10 +61,36 @@ def _revoke_google_token(token):
   _opener().open(req,timeout=10).close()
  except Exception:pass
 
+def _first_nonblank_env(*names):
+ for name in names:
+  value=os.environ.get(name,"").strip()
+  if value:return value
+ return ""
+
 def _google_config():
- cid=os.environ.get("GOOGLE_CLIENT_ID",""); secret=os.environ.get("GOOGLE_CLIENT_SECRET",""); redirect_uri=os.environ.get("GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI","")
- if not cid or not secret or not redirect_uri or urllib.parse.urlsplit(redirect_uri).scheme!="https": raise RuntimeError("google_oauth_config_unavailable")
- return cid,secret,redirect_uri
+ cid=_first_nonblank_env("GOOGLE_CLIENT_ID","GOOGLE_OAUTH_CLIENT_ID")
+ secret=_first_nonblank_env("GOOGLE_CLIENT_SECRET","GOOGLE_OAUTH_CLIENT_SECRET")
+ redirect_uri=_first_nonblank_env("GOOGLE_GMAIL_RECRUITMENT_REDIRECT_URI") or GMAIL_RECRUITMENT_REDIRECT_URI
+ try:
+  parsed=urllib.parse.urlsplit(redirect_uri); port=parsed.port
+ except ValueError:
+  raise RuntimeError("google_oauth_redirect_uri_invalid") from None
+ if not cid or not secret:
+  raise RuntimeError("google_oauth_credentials_unavailable")
+ if (redirect_uri!=GMAIL_RECRUITMENT_REDIRECT_URI or parsed.scheme!="https" or
+     parsed.hostname!="automacao-murici.onrender.com" or
+     parsed.path!="/api/v1/gmail/recruitment/oauth/callback" or port not in (None,443) or
+     parsed.username or parsed.password or parsed.query or parsed.fragment):
+  raise RuntimeError("google_oauth_redirect_uri_invalid")
+ return cid,secret,GMAIL_RECRUITMENT_REDIRECT_URI
+
+def _log_oauth_start_failure(error):
+ reason=" ".join(str(error).split())[:240] or "unspecified"
+ for key in ("GOOGLE_CLIENT_SECRET","GOOGLE_OAUTH_CLIENT_SECRET","TOKEN_ENCRYPTION_KEY","DATABASE_URL"):
+  secret=os.environ.get(key,"").strip()
+  if secret:reason=reason.replace(secret,"[REDACTED]")
+ logger.error(json.dumps({"event":"oauth_start_failed","provider":"gmail_recruitment",
+  "error_type":type(error).__name__,"reason":reason},ensure_ascii=False))
 
 def _post_form(url,values):
  req=urllib.request.Request(url,data=urllib.parse.urlencode(values).encode(),headers={"Content-Type":"application/x-www-form-urlencoded"},method="POST")
@@ -168,7 +197,9 @@ def create_gmail_recruitment_blueprint(get_db_connection):
    if not ok:return jsonify({"status":"erro","mensagem":"Conceda o consentimento específico para leitura de recrutamento e criação de rascunhos antes de conectar o Google."}),403
    params={"client_id":cid,"redirect_uri":redirect_uri,"response_type":"code","scope":" ".join(SCOPES),"access_type":"offline","prompt":"consent","include_granted_scopes":"false","state":state,"code_challenge":challenge,"code_challenge_method":"S256"}
    return jsonify({"status":"ok","authorization_url":GOOGLE_AUTH+"?"+urllib.parse.urlencode(params),"purpose":"gmail_recruitment_draft","scopes":SCOPES,"expires_in_seconds":STATE_TTL}),200
-  except Exception:return jsonify({"status":"indisponivel","mensagem":"OAuth Gmail de recrutamento não está configurado."}),503
+  except Exception as error:
+   _log_oauth_start_failure(error)
+   return jsonify({"status":"indisponivel","mensagem":"OAuth Gmail de recrutamento não está configurado."}),503
 
  def _is_mobile_oauth_state(state):
   return isinstance(state,str) and re.fullmatch(r"m1_[A-Za-z0-9_-]{40,128}",state) is not None
