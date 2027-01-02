@@ -43,14 +43,9 @@ DEPLOYMENT_PROFILE = os.environ.get("KAPPA_DEPLOYMENT_PROFILE", "full").strip().
 if DEPLOYMENT_PROFILE not in {"full", "linkedin_publisher"}:
     raise RuntimeError("KAPPA_DEPLOYMENT_PROFILE must be 'full' or 'linkedin_publisher'")
 
-if DEPLOYMENT_PROFILE == "full":
-    from gmail_oauth import gmail_oauth_bp
-
-
 app = Flask(__name__)
 
-if DEPLOYMENT_PROFILE == "full":
-    app.register_blueprint(gmail_oauth_bp)
+# Legacy gmail_oauth.py is retired; the supported session-bound adapter is gmail_recruitment_api.
 app.register_blueprint(linkedin_oauth_bp)
 
 

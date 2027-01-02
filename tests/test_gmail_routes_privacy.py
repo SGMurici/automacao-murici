@@ -39,6 +39,14 @@ class GmailPrivacyRouteTests(unittest.TestCase):
         application.app.config.update(TESTING=True)
         self.client = application.app.test_client()
 
+    def test_only_session_bound_gmail_recruitment_adapter_is_registered(self):
+        paths = {rule.rule for rule in application.app.url_map.iter_rules()}
+        self.assertNotIn("/api/v1/gmail/oauth/start", paths)
+        self.assertNotIn("/api/v1/gmail/oauth/complete", paths)
+        self.assertIn("/api/v1/gmail/recruitment/oauth/start", paths)
+        self.assertIn("/api/v1/gmail/recruitment-messages", paths)
+        self.assertIn("/api/v1/gmail/create-reply-draft", paths)
+
     def test_unconfigured_monitor_fails_closed_without_database_or_gmail_access(self):
         with (
             patch.object(application, "GMAIL_MONITOR_SECRET", ""),
