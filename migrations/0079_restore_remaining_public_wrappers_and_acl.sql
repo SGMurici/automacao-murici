@@ -184,3 +184,191 @@ COMMENT ON FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uu
 REVOKE CREATE ON SCHEMA public FROM kappa_identity_capability_owner;
 RESET ROLE;
 GRANT kappa_identity_capability_owner TO CURRENT_USER WITH SET FALSE;
+
+-- Preserve the dedicated executor ACLs already present on the internal implementations.
+GRANT EXECUTE ON FUNCTION public.kappa_apply_admob_ssv_reward(text,text,text,text,integer,bigint) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_begin_linkedin_immediate_publish_for_session(text,uuid,uuid,uuid,text,text,uuid,boolean) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_create_admob_reward_intent_for_session(text,uuid,uuid,text,text,text,integer,integer,integer) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_create_linkedin_publication_for_session(text,uuid,uuid,text,integer,text,text,timestamptz) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_debit_paid_ai_credit_for_session(text,uuid,uuid,integer) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_enqueue_android_sync_operation_for_session(text,uuid,uuid,text,text,text,text,integer,bytea,text,smallint) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_finalize_linkedin_editorial_generation_for_session(text,uuid,uuid,text,text,integer,integer,integer) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_finish_linkedin_immediate_publish(text,uuid,uuid,text) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_get_ai_cost_credit_summary_for_session(text,uuid) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_get_ai_cost_summary_for_session(text,uuid) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_get_android_sync_operation_status_for_session(text,uuid,uuid) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_get_paid_ai_credit_balance_for_session(text,uuid) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_grant_signup_welcome_credits(uuid,uuid,uuid) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_list_linkedin_publications_for_session(text,uuid,integer) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_mark_linkedin_immediate_dispatch_intent(text,uuid,uuid) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_record_ai_cost_event_for_session(text,uuid,text,integer,integer,integer,numeric) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_refund_paid_ai_credit_for_session(text,uuid,uuid,integer) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_reserve_linkedin_editorial_generation_for_session(text,uuid,uuid,integer,integer,text) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_resolve_linkedin_publication_uncertain_for_session(text,uuid,bigint,text,text,text,text) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_set_linkedin_immediate_publish_status(text,uuid,uuid,text,text) TO kappa_api_oauth_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_apply_android_sync_domain_operation_for_worker(uuid,bigint,bytea,text,smallint) TO kappa_sync_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_claim_android_sync_operation_for_worker() TO kappa_sync_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_purge_android_sync_retention_for_worker() TO kappa_sync_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_recover_expired_linkedin_publication_leases() TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_claim_linkedin_publication_for_worker(uuid,integer) TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_read_linkedin_token_for_publication(bigint,uuid) TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_mark_linkedin_publication_dispatch_intent(bigint,uuid) TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_finalize_linkedin_publication_success(bigint,uuid,text,text) TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_mark_linkedin_publication_uncertain(bigint,uuid,text) TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_retry_linkedin_publication(bigint,uuid,text,integer) TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_fail_linkedin_publication(bigint,uuid,text) TO kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_mark_linkedin_reauthorization_required_for_publication(bigint,uuid) TO kappa_linkedin_publish_worker_executor;
+
+-- Restore the AdMob reward-intent status capability from migration 0071.
+-- Its exact historical contract is retained; only moved tables/functions are qualified under kappa_app.
+GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET TRUE;
+SET ROLE kappa_oauth_capability_owner;
+CREATE OR REPLACE FUNCTION public.kappa_get_admob_reward_intent_status_for_session(
+    p_session_token_hash text,
+    p_tenant_id uuid,
+    p_intent_id uuid
+) RETURNS TABLE(
+    authorized boolean,
+    intent_status text,
+    credited_amount integer,
+    expires_at timestamptz,
+    reason text
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+AS $function$
+DECLARE
+    v_user_id uuid;
+    v_tenant_id uuid;
+    v_status text;
+    v_credit_amount integer;
+    v_expires_at timestamptz;
+BEGIN
+    IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+       OR p_tenant_id IS NULL OR p_intent_id IS NULL
+    THEN
+        RETURN QUERY SELECT false,NULL::text,NULL::integer,NULL::timestamptz,'invalid_request';
+        RETURN;
+    END IF;
+
+    SELECT r.user_id,r.tenant_id INTO v_user_id,v_tenant_id
+      FROM kappa_app.kappa_resolve_session_tenant_context(
+          p_session_token_hash,p_tenant_id,false
+      ) AS r;
+    IF v_user_id IS NULL OR v_tenant_id IS NULL THEN
+        RETURN QUERY SELECT false,NULL::text,NULL::integer,NULL::timestamptz,'unauthorized';
+        RETURN;
+    END IF;
+
+    UPDATE kappa_app.kappa_admob_reward_intents AS i
+       SET status='expired'
+     WHERE i.id=p_intent_id
+       AND i.tenant_id=v_tenant_id
+       AND i.user_id=v_user_id
+       AND i.status='pending'
+       AND i.expires_at<=pg_catalog.now();
+
+    SELECT i.status,i.credit_amount,i.expires_at
+      INTO v_status,v_credit_amount,v_expires_at
+      FROM kappa_app.kappa_admob_reward_intents AS i
+     WHERE i.id=p_intent_id
+       AND i.tenant_id=v_tenant_id
+       AND i.user_id=v_user_id;
+
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT true,NULL::text,NULL::integer,NULL::timestamptz,'not_found';
+        RETURN;
+    END IF;
+
+    RETURN QUERY SELECT
+        true,
+        v_status,
+        CASE WHEN v_status='credited' THEN v_credit_amount ELSE 0 END,
+        v_expires_at,
+        'ok'::text;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.kappa_get_admob_reward_intent_status_for_session(text,uuid,uuid)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_get_admob_reward_intent_status_for_session(text,uuid,uuid)
+    TO kappa_api_oauth_executor;
+RESET ROLE;
+GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET FALSE;
+
+-- Restore the two historical key-rotation worker functions from migration 0069.
+-- They operate on the current kappa_app domain-record table and remain restricted to the sync worker.
+GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET TRUE;
+SET ROLE kappa_oauth_capability_owner;
+CREATE OR REPLACE FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(
+    p_target_key_version smallint
+) RETURNS TABLE(
+    tenant_id uuid,
+    user_id uuid,
+    aggregate_type text,
+    aggregate_id text,
+    server_revision bigint,
+    payload_ciphertext bytea,
+    payload_sha256 text,
+    encryption_key_version smallint
+)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog
+AS $function$
+    SELECT record.tenant_id,record.user_id,record.aggregate_type::text,record.aggregate_id::text,
+           record.server_revision,record.payload_ciphertext,record.payload_sha256::text,
+           record.encryption_key_version
+      FROM kappa_app.kappa_android_sync_domain_records AS record
+     WHERE NOT record.is_deleted
+       AND record.payload_ciphertext IS NOT NULL
+       AND record.encryption_key_version <> p_target_key_version
+       AND p_target_key_version IN (1,2)
+     ORDER BY record.updated_at,record.tenant_id,record.aggregate_type,record.aggregate_id
+     LIMIT 1
+$function$;
+CREATE OR REPLACE FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(
+    p_tenant_id uuid,
+    p_user_id uuid,
+    p_aggregate_type text,
+    p_aggregate_id text,
+    p_server_revision bigint,
+    p_old_key_version smallint,
+    p_ciphertext bytea,
+    p_sha256 text,
+    p_new_key_version smallint
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
+AS $function$
+DECLARE
+    v_rows integer;
+BEGIN
+    IF p_tenant_id IS NULL OR p_user_id IS NULL
+       OR p_aggregate_type NOT IN ('CAREER_PROFILE','COMPETENCY','CAREER_GOAL','APPLICATION')
+       OR p_aggregate_id IS NULL OR p_server_revision <= 0
+       OR p_old_key_version NOT IN (1,2) OR p_new_key_version NOT IN (1,2)
+       OR p_old_key_version = p_new_key_version
+       OR p_ciphertext IS NULL OR pg_catalog.octet_length(p_ciphertext) NOT BETWEEN 1 AND 90000
+       OR p_sha256 IS NULL OR p_sha256 !~ '^[0-9a-f]{64}$'
+    THEN
+        RAISE EXCEPTION 'Invalid Android sync rekey request';
+    END IF;
+
+    UPDATE kappa_app.kappa_android_sync_domain_records
+       SET payload_ciphertext=p_ciphertext,payload_sha256=p_sha256,
+           encryption_key_version=p_new_key_version,updated_at=pg_catalog.now()
+     WHERE tenant_id=p_tenant_id AND user_id=p_user_id
+       AND aggregate_type=p_aggregate_type AND aggregate_id=p_aggregate_id
+       AND server_revision=p_server_revision
+       AND encryption_key_version=p_old_key_version AND NOT is_deleted;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    RETURN v_rows=1;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+REVOKE ALL ON FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(uuid,uuid,text,text,bigint,smallint,bytea,text,smallint)
+    FROM PUBLIC,kappa_linkedin_publish_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_read_android_sync_domain_record_for_rekey(smallint)
+    TO kappa_sync_worker_executor;
+GRANT EXECUTE ON FUNCTION public.kappa_update_android_sync_domain_record_key_for_worker(uuid,uuid,text,text,bigint,smallint,bytea,text,smallint)
+    TO kappa_sync_worker_executor;
+REVOKE CREATE ON SCHEMA public FROM kappa_oauth_capability_owner;
+RESET ROLE;
+GRANT kappa_oauth_capability_owner TO CURRENT_USER WITH SET FALSE;
