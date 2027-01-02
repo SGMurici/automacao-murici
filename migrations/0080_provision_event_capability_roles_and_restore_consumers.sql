@@ -961,7 +961,7 @@ REVOKE ALL ON FUNCTION public.kappa_ack_event_delivery_lyla_assistant(bigint,uui
 REVOKE ALL ON FUNCTION public.kappa_retry_event_delivery_lyla_assistant(bigint,uuid,integer,text) FROM PUBLIC,kappa_runtime;
 REVOKE ALL ON FUNCTION public.kappa_recover_exhausted_event_leases_lyla_assistant() FROM PUBLIC,kappa_runtime;
 RESET ROLE;
-GRANT kappa_event_capability_owner TO CURRENT_USER WITH SET FALSE;
+REVOKE kappa_event_capability_owner FROM CURRENT_USER;
 
 DO $kappa$ DECLARE missing integer; BEGIN
  SELECT count(*) INTO missing FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
