@@ -125,6 +125,28 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertNotIn("client-secret", response.get_data(as_text=True))
 
 
+    def test_start_maps_recent_authentication_guard_to_reauthentication_required(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        cursor = MagicMock()
+        database_error = RuntimeError("Active recently authenticated session and tenant membership required")
+        database_error.diag = type("Diagnostic", (), {
+            "message_primary": "Active recently authenticated session and tenant membership required"
+        })()
+        cursor.fetchone.return_value = (True,)
+        cursor.execute.side_effect = [None, database_error]
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(linkedin_oauth, "_bearer_and_tenant",
+                          return_value=("valid-session-token", "22222222-2222-4222-8222-222222222222")), \\
+             patch.object(linkedin_oauth, "_required_config",
+                          return_value=("client-id", "client-secret", linkedin_oauth.CUSTOMER_REDIRECT_URI)), \\
+             patch.object(linkedin_oauth, "_db_connection", return_value=connection):
+            response = self.client.post("/api/v1/linkedin/oauth/start")
+        self.assertEqual(response.status_code, 428)
+        self.assertIn("código OTP", response.json["mensagem"])
+        self.assertEqual(cursor.execute.call_count, 2)
+        connection.commit.assert_not_called()
+
     def test_required_config_accepts_trimmed_redirect_alias_and_credentials(self):
         with patch.dict(os.environ, {
             "LINKEDIN_CLIENT_ID": " client-id ",
