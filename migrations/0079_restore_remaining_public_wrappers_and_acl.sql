@@ -140,7 +140,8 @@ REVOKE ALL ON FUNCTION kappa_app.kappa_audit_android_sync_retention_policy_chang
 REVOKE ALL ON FUNCTION kappa_app.kappa_prevent_consent_event_mutation() FROM PUBLIC;
 
 -- Restore the historical narrow account-deletion capability exactly as defined in 0062.
--- It is intentionally granted only to the dedicated API identity executor, never kappa_runtime.
+-- Create it as the dedicated NOLOGIN capability owner; only the API identity executor receives EXECUTE.
+GRANT kappa_identity_capability_owner TO CURRENT_USER WITH SET TRUE;
 GRANT USAGE ON SCHEMA public TO kappa_identity_capability_owner;
 GRANT CREATE ON SCHEMA public TO kappa_identity_capability_owner;
 GRANT SELECT (user_id,status,revoked_at),
@@ -148,6 +149,7 @@ GRANT SELECT (user_id,status,revoked_at),
     ON TABLE public.global_administrators
     TO kappa_identity_capability_owner;
 
+SET ROLE kappa_identity_capability_owner;
 CREATE OR REPLACE FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(
     p_user_id uuid
 )
@@ -173,13 +175,12 @@ BEGIN
     RETURN v_status='revoked' AND v_revoked_at IS NOT NULL;
 END;
 $function$;
-
-ALTER FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
-    OWNER TO kappa_identity_capability_owner;
-REVOKE CREATE ON SCHEMA public FROM kappa_identity_capability_owner;
 REVOKE ALL ON FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
     FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid)
     TO kappa_api_identity_executor;
 COMMENT ON FUNCTION public.kappa_is_global_admin_revoked_for_account_deletion(uuid) IS
     'Atomically locks/checks a global-admin grant for account deletion; execution is restricted to the dedicated API identity executor.';
+REVOKE CREATE ON SCHEMA public FROM kappa_identity_capability_owner;
+RESET ROLE;
+GRANT kappa_identity_capability_owner TO CURRENT_USER WITH SET FALSE;
