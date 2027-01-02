@@ -124,6 +124,42 @@ class LinkedInCustomerOAuthAdapterTests(unittest.TestCase):
         self.assertEqual(params["state"], ["S" * 48])
         self.assertNotIn("client-secret", response.get_data(as_text=True))
 
+
+    def test_required_config_accepts_trimmed_redirect_alias_and_credentials(self):
+        with patch.dict(os.environ, {
+            "LINKEDIN_CLIENT_ID": " client-id ",
+            "LINKEDIN_CLIENT_SECRET": " client-secret ",
+            "LINKEDIN_CUSTOMER_REDIRECT_URI": " ",
+            "LINKEDIN_REDIRECT_URI": "  " + linkedin_oauth.CUSTOMER_REDIRECT_URI + "  ",
+        }, clear=True):
+            self.assertEqual(linkedin_oauth._required_config(), (
+                "client-id", "client-secret", linkedin_oauth.CUSTOMER_REDIRECT_URI
+            ))
+
+    def test_required_config_uses_canonical_redirect_when_environment_values_are_blank(self):
+        with patch.dict(os.environ, {
+            "LINKEDIN_CLIENT_ID": "client-id",
+            "LINKEDIN_CLIENT_SECRET": "client-secret",
+            "LINKEDIN_CUSTOMER_REDIRECT_URI": "  ",
+            "LINKEDIN_REDIRECT_URI": "   ",
+        }, clear=True):
+            self.assertEqual(linkedin_oauth._required_config(), (
+                "client-id", "client-secret", linkedin_oauth.CUSTOMER_REDIRECT_URI
+            ))
+
+    def test_start_logs_structured_reason_when_database_start_fails(self):
+        with patch.object(linkedin_oauth, "_bearer_and_tenant",
+                          return_value=("valid-session-token", "22222222-2222-4222-8222-222222222222")), \
+             patch.object(linkedin_oauth, "_required_config",
+                          return_value=("client-id", "client-secret", linkedin_oauth.CUSTOMER_REDIRECT_URI)), \
+             patch.object(linkedin_oauth, "_db_connection",
+                          side_effect=RuntimeError("kappa_runtime_membership_missing")), \
+             self.assertLogs(linkedin_oauth.logger, level="ERROR") as captured:
+            response = self.client.post("/api/v1/linkedin/oauth/start")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('"provider": "linkedin"', captured.output[0])
+        self.assertIn("kappa_runtime_membership_missing", captured.output[0])
+
     def test_callback_rejects_invalid_state_before_provider_exchange(self):
         with patch.object(linkedin_oauth, "_post_form") as provider:
             response = self.client.get("/api/v1/linkedin/oauth/callback?state=bad&code=code")
